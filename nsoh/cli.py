@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import urllib.request
+from pathlib import Path
+
+from .config import HarnessConfig
+from .index.graph import CodeGraph
+from .index.repomap import render_repo_map
+from .index.spec import check_readme
+from .index.store import Index
+from .llm.client import OllamaLLM
+from .memory.constitution import Constitution
+from .retrieval.hybrid import Searcher
+from .textio import read_patch, setup_stdio, write_json
+
+PROFILES = Path(__file__).resolve().parent / "profiles"
+
+
+def _load(args):
+    cfg = HarnessConfig.load(args.repo, model=getattr(args, "model", None))
+    con = Constitution.load(cfg.repo)
+    idx = Index(cfg.repo, cfg.state_dir / "index.db", con.ignore)
+    st = idx.update()
+    return cfg, con, idx, CodeGraph(idx), st
+
+
+def cmd_init(a):
+    cfg = HarnessConfig.load(a.repo)
+    d = cfg.state_dir
+    write_json(d / "config.json", {"model": cfg.model, "num_ctx": cfg.num_ctx, "pack_budget": cfg.pack_budget,
+                                   "n_samples": cfg.n_samples, "max_repairs": cfg.max_repairs}, indent=2)
+    prof = PROFILES / a.profile if a.profile else None
+    if prof and prof.exists():
+        shutil.copy(prof / "constitution.json", d / "constitution.json")
+        (d / "contracts").mkdir(exist_ok=True)
+        for f in (prof / "contracts").glob("*.py"):
+            shutil.copy(f, d / "contracts" / f.name)
+        print(f"initialised {d} with profile '{a.profile}'")
+    else:
+        Constitution().save(cfg.repo)
+        print(f"initialised {d} (empty constitution; edit {d/'constitution.json'})")
+    print("tip: add '.nsoh/' to .gitignore")
+
+
+def cmd_index(a):
+    _, _, _, g, st = _load(a)
+    print(f"{st['files']} files, {st['symbols']} symbols, {sum(len(v) for v in g.out.values())} edges, reindexed {st['reindexed']}")
+    for e in st["parse_errors"][:10]:
+        print("  parse error:", e)
+
+
+def cmd_map(a):
+    cfg, _, idx, g, _ = _load(a)
+    focus = [h.id for f in (a.focus or []) for h in idx.find(f)[:1]]
+    print(render_repo_map(g, a.budget, focus))
+
+
+def cmd_find(a):
+    cfg, _, idx, g, _ = _load(a)
+    for sid, sc in Searcher(idx).query(" ".join(a.query), a.k, include_tests=a.tests):
+        s = idx.symbols[sid]
+        print(f"{sc:.4f}  {sid}\n         {s.signature[:100]}")
+
+
+def cmd_reach(a):
+    _, con, idx, g, _ = _load(a)
+    rows = g.reach_report(a.name, con.entry_points)
+    if not rows:
+        print("no such symbol")
+    for r in rows:
+        print(f"{r['symbol']}: {r['status']}")
+        if r["path"]:
+            print("   path: " + "  ->  ".join(p.split("::")[-1] if i else p for i, p in enumerate(r["path"])))
+        elif r["callers"]:
+            print("   referenced by: " + ", ".join(r["callers"][:5]))
+
+
+def cmd_dead(a):
+    _, con, idx, g, _ = _load(a)
+    rows = g.dead_code(con.entry_points, a.min_lines)
+    for kind, s in rows[: a.limit]:
+        print(f"{kind:11} {s.file}:{s.lineno}  {s.signature[:80]}  ({s.end_lineno - s.lineno + 1} lines)")
+    print(f"-- {len(rows)} candidates (heuristic: dynamic dispatch / getattr / registries are invisible to static analysis)")
+
+
+def cmd_impact(a):
+    _, _, idx, g, _ = _load(a)
+    hit = idx.find(a.symbol)
+    if not hit:
+        return print("no such symbol")
+    imp = sorted(g.impact([hit[0].id], a.depth) - {hit[0].id})
+    tests = g.tests_for([hit[0].id])
+    print(f"{hit[0].id}: {len(imp)} dependents; impacted test files: {tests[:8]}")
+    for i in imp[:20]:
+        print("  ", i)
+
+
+def cmd_spec(a):
+    cfg, con, idx, g, _ = _load(a)
+    bad = 0
+    for sf in con.spec_files:
+        rep = check_readme(idx, g, cfg.repo / sf)
+        for f in rep.findings:
+            print(f"[{f.severity}] {f.kind}: {f.message}")
+            bad += f.severity == "error"
+        if a.claims:
+            for c in rep.claims:
+                print("claim:", c)
+    print(f"-- {bad} spec error(s)")
+    sys.exit(1 if bad else 0)
+
+
+def cmd_summarize(a):
+    from .index.summaries import Summarizer
+    cfg, _, idx, _, _ = _load(a)
+    n = Summarizer(idx, OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx), cfg.state_dir / "summaries.db").build(a.limit)
+    print(f"summarized {n} files")
+
+
+def cmd_doctor(a):
+    cfg = HarnessConfig.load(a.repo, model=getattr(a, "model", None))
+    ok = lambda b: "ok " if b else "MISSING"
+    print(ok(shutil.which("git")), "git"), print(ok(shutil.which("ruff")), "ruff (optional lint verifier)")
+    try:
+        import pytest  # noqa: F401
+        print(ok(True), "pytest")
+    except Exception:
+        print(ok(False), "pytest")
+    try:
+        tags = json.loads(urllib.request.urlopen(cfg.ollama_url + "/api/tags", timeout=5).read())
+        names = [m["name"] for m in tags.get("models", [])]
+        print(ok(True), f"ollama @ {cfg.ollama_url}")
+        print(ok(any(n.split(":")[0] == cfg.model.split(":")[0] and (":" not in cfg.model or n == cfg.model) for n in names)), f"model {cfg.model} (have: {names[:6]})")
+    except Exception as e:
+        print(ok(False), f"ollama @ {cfg.ollama_url}: {e}")
+
+
+def cmd_baseline(a):
+    """Run the test suite once; record currently-failing node ids as tolerated `known_failures`."""
+    from .util import run
+    from .verify.traceback import failed_ids
+    cfg = HarnessConfig.load(a.repo)
+    con = Constitution.load(cfg.repo)
+    rc, out = run([sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-rfE", *a.paths],
+                  cfg.repo, cfg.test_timeout, env={"PYTHONPATH": str(cfg.repo)})
+    ids = failed_ids(out)
+    con.known_failures = sorted(set(con.known_failures) | set(ids))
+    con.save(cfg.repo)
+    print(f"pytest rc={rc}; recorded {len(ids)} known failure(s) in .nsoh/constitution.json")
+    for i in ids[:15]:
+        print("  ", i)
+
+
+def _llm(cfg, tel=None):
+    return OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx, cfg.embed_model, telemetry=tel)
+
+
+def cmd_run(a):
+    from .orchestrator.machine import Orchestrator
+    from .telemetry import Telemetry
+    cfg = HarnessConfig.load(a.repo, model=a.model, n_samples=a.samples, num_ctx=a.num_ctx or None, pack_budget=a.budget)
+    tel = Telemetry(listener=lambda s: print(f"      \x1b[90m⏱ {s.line()}\x1b[0m", flush=True))
+    rep = Orchestrator(cfg, _llm(cfg, tel)).run(" ".join(a.goal), apply=a.apply)
+    print("\n" + rep.to_markdown() + "\n\n" + tel.render())
+    sys.exit(0 if rep.ok else 2)
+
+
+def _spec(x: str) -> str:
+    import re
+    return x if re.match(r"^(shell|write)(\(.*\))?$", x) else f"shell({x})"
+
+
+def cmd_chat(a):
+    from .permissions import Permissions
+    from .repl import Repl
+    from .session import Session
+    from .telemetry import Telemetry
+    cfg = HarnessConfig.load(a.repo, model=a.model, num_ctx=a.num_ctx or None)
+    if getattr(a, "max_steps", 0):
+        cfg.max_steps = a.max_steps
+    tel = Telemetry()
+    sess = Session.resolve(cfg.state_dir, None) if getattr(a, "cont", False) else (
+        Session.resolve(cfg.state_dir, a.resume) if getattr(a, "resume", None) else None)
+    if (getattr(a, "cont", False) or getattr(a, "resume", None)) and sess is None:
+        print("no saved session to resume; starting a new one")
+    mode = "auto" if getattr(a, "allow_all_tools", False) else "plan" if getattr(a, "plan", False) else "ask"
+    perms = Permissions(cfg.state_dir / "permissions.json", mode=mode, allow=[_spec(x) for x in (getattr(a, "allow_tool", None) or [])],
+                        deny=[_spec(x) for x in (getattr(a, "deny_tool", None) or [])])
+    color = False if (getattr(a, "no_color", False) or os.environ.get("NO_COLOR")) else None
+    Repl(cfg, _llm(cfg, tel), tel, session=sess, perms=perms, color=color).start(warm=not getattr(a, "no_warm", False))
+
+
+def cmd_runs(a):
+    from .patches import PatchStore
+    st = PatchStore(HarnessConfig.load(a.repo))
+    runs = st.runs()
+    for i, e in enumerate(runs, 1):
+        print(f"{i:>2}  {e.line()}")
+    if not runs:
+        print("no verified /run patches yet")
+
+
+def cmd_apply_run(a):
+    from .patches import PatchStore
+    st = PatchStore(HarnessConfig.load(a.repo))
+    runs = st.runs()
+    ref = a.id
+    e = (runs[0] if not ref and runs else None) or next((x for x in runs if ref and (x.id == ref or x.id.startswith(ref))), None) \
+        or (runs[int(ref) - 1] if ref and ref.isdigit() and 1 <= int(ref) <= len(runs) else None)
+    if not e:
+        return print("no such run; `nsoh runs` lists them") or sys.exit(1)
+    if a.diff:
+        return print(e.patch)
+    if e.applied:
+        return print(f"{e.id} was already applied to your repo")
+    ok, msg = st.check(e)
+    if not ok:
+        print(f"cannot apply {e.id} cleanly:\n{msg}")
+        sys.exit(1)
+    if a.check:
+        return print(f"{e.id} applies cleanly ({e.counts[0]} added / {e.counts[1]} removed lines in {', '.join(e.files)})")
+    ok, msg = st.apply(e)
+    print(msg)
+    sys.exit(0 if ok else 1)
+
+
+def cmd_learn(a):
+    from .learn import learn
+    from .memory.manager import MemoryManager
+    cfg = HarnessConfig.load(a.repo)
+    r = learn(cfg, MemoryManager(cfg), a.sessions)
+    print(f"learned from {r['sessions']} new session(s): {r['calls']} tool calls replayed, {r['skills']} recipe(s) distilled, {r['notes']} lesson note(s) saved")
+    for tool, n, sig, tip in r["pitfalls"][:12]:
+        print(f"  pitfall {tool} ({n}x): {sig[:70]}" + (f"  ->  {tip}" if tip else ""))
+    print("the playbook is injected into every agent prompt; `/playbook` shows it")
+
+
+def cmd_demo(a):
+    from .demo import run_demo
+    run_demo(fast=a.fast, color=True if a.color else None)
+
+
+def cmd_rpc(a):
+    from .rpc import RpcServer
+    from .telemetry import Telemetry
+    cfg = HarnessConfig.load(a.repo, model=a.model, num_ctx=a.num_ctx or None)
+    tel = Telemetry()
+    RpcServer(cfg, _llm(cfg, tel), tel).serve()
+
+
+def cmd_mcp(a):
+    from .mcp_server import McpServer
+    cfg = HarnessConfig.load(a.repo, model=a.model, num_ctx=a.num_ctx or None)
+    McpServer(cfg, None if a.tools_only else _llm(cfg)).serve()
+
+
+def cmd_models(a):
+    from .models import ModelManager
+    cfg = HarnessConfig.load(a.repo, model=a.model)
+    mm = ModelManager(cfg.ollama_url)
+    if a.action == "list":
+        for m in mm.tags():
+            print(f"{m['name']:<28} {m.get('size', 0) / 1e9:5.1f} GB")
+    elif a.action == "pull":
+        mm.pull(a.name or cfg.model, lambda ev: print("\r" + ev.get("status", "").ljust(50), end="", flush=True))
+        print()
+    elif a.action == "load":
+        print(json.dumps(mm.ensure(a.name or cfg.model, cfg.num_ctx, auto_pull=a.pull), indent=2, default=str))
+    elif a.action == "unload":
+        print("unloaded" if mm.unload(a.name or cfg.model) else "failed")
+    elif a.action == "info":
+        print(json.dumps(mm.show(a.name or cfg.model), indent=2))
+
+
+def cmd_gate(a):
+    from .zenith import CodexEngine
+    r = CodexEngine(a.repo).gate(read_patch(a.patch))
+    print(json.dumps(r, indent=2))
+    sys.exit(0 if r["approved"] else 3)
+
+
+def main(argv=None):
+    setup_stdio()          # never crash on output encoding (Windows cp1252 consoles/pipes), whatever the repo contains
+    p = argparse.ArgumentParser(prog="nsoh", description="Dynamic Neuro-Symbolic Orchestration Harness")
+    from . import __version__
+    p.add_argument("--version", action="version", version=f"nsoh {__version__}")
+    p.add_argument("--repo", default=".", help="repository root (default: cwd)")
+    p.add_argument("--model", default=None)
+    p.add_argument("--num-ctx", type=int, default=0, help="context window to plan against")
+    p.add_argument("-c", "--continue", dest="cont", action="store_true", help="continue the most recent chat session")
+    p.add_argument("--resume", nargs="?", const="last", default=None, metavar="ID", help="resume a saved session (id, prefix or list number)")
+    p.add_argument("--allow-all-tools", "--yolo", dest="allow_all_tools", action="store_true", help="never ask before running shell commands")
+    p.add_argument("--allow-tool", action="append", metavar="SPEC", help="e.g. 'shell(git)' or pytest; repeatable")
+    p.add_argument("--deny-tool", action="append", metavar="SPEC", help="e.g. 'shell(rm)'; repeatable")
+    p.add_argument("--plan", action="store_true", help="start in read-only plan mode")
+    p.add_argument("--no-color", action="store_true")
+    p.add_argument("--max-steps", type=int, default=0, help="model turns per message (default 40)")
+    sub = p.add_subparsers(dest="cmd")
+    s = sub.add_parser("init"); s.add_argument("--profile", default=None, help="e.g. chimera"); s.set_defaults(f=cmd_init)
+    s = sub.add_parser("index"); s.set_defaults(f=cmd_index)
+    s = sub.add_parser("map"); s.add_argument("--budget", type=int, default=1500); s.add_argument("--focus", nargs="*"); s.set_defaults(f=cmd_map)
+    s = sub.add_parser("find"); s.add_argument("query", nargs="+"); s.add_argument("-k", type=int, default=8); s.add_argument("--tests", action="store_true"); s.set_defaults(f=cmd_find)
+    s = sub.add_parser("reach"); s.add_argument("name"); s.set_defaults(f=cmd_reach)
+    s = sub.add_parser("dead"); s.add_argument("--min-lines", type=int, default=15); s.add_argument("--limit", type=int, default=40); s.set_defaults(f=cmd_dead)
+    s = sub.add_parser("impact"); s.add_argument("symbol"); s.add_argument("--depth", type=int, default=3); s.set_defaults(f=cmd_impact)
+    s = sub.add_parser("spec-diff"); s.add_argument("--claims", action="store_true"); s.set_defaults(f=cmd_spec)
+    s = sub.add_parser("summarize"); s.add_argument("--limit", type=int, default=50); s.set_defaults(f=cmd_summarize)
+    s = sub.add_parser("doctor"); s.set_defaults(f=cmd_doctor)
+    s = sub.add_parser("baseline"); s.add_argument("paths", nargs="*", default=["tests"]); s.set_defaults(f=cmd_baseline)
+    s = sub.add_parser("chat", help="interactive terminal agent (default)"); s.add_argument("--no-warm", action="store_true"); s.set_defaults(f=cmd_chat)
+    s = sub.add_parser("runs", help="list verified /run patches"); s.set_defaults(f=cmd_runs)
+    s = sub.add_parser("apply-run", help="apply a verified /run patch to your repo"); s.add_argument("id", nargs="?"); s.add_argument("--diff", action="store_true"); s.add_argument("--check", action="store_true"); s.set_defaults(f=cmd_apply_run)
+    s = sub.add_parser("demo", help="show the terminal UI with a scripted model (no Ollama needed)"); s.add_argument("--fast", action="store_true"); s.add_argument("--color", action="store_true"); s.set_defaults(f=cmd_demo)
+    s = sub.add_parser("learn", help="mine past sessions into the tool playbook, recipes and lessons"); s.add_argument("--sessions", type=int, default=50); s.set_defaults(f=cmd_learn)
+    s = sub.add_parser("rpc", help="JSON-lines server for the VS Code extension"); s.set_defaults(f=cmd_rpc)
+    s = sub.add_parser("mcp", help="MCP stdio server (VS Code Copilot / Claude Code / Continue)"); s.add_argument("--tools-only", action="store_true", help="expose structural tools only, no model-backed nsoh_ask"); s.set_defaults(f=cmd_mcp)
+    s = sub.add_parser("models"); s.add_argument("action", choices=["list", "pull", "load", "unload", "info"]); s.add_argument("name", nargs="?"); s.add_argument("--pull", action="store_true"); s.set_defaults(f=cmd_models)
+    s = sub.add_parser("run"); s.add_argument("goal", nargs="+"); s.add_argument("--apply", action="store_true")
+    s.add_argument("--samples", type=int, default=None); s.add_argument("--budget", type=int, default=None)
+    s.set_defaults(f=cmd_run)
+    s = sub.add_parser("gate"); s.add_argument("patch"); s.set_defaults(f=cmd_gate)
+    a = p.parse_args(argv)
+    if not getattr(a, "f", None):
+        a.cmd, a.no_warm, a.f = "chat", False, cmd_chat
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

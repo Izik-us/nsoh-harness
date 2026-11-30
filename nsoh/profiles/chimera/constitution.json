@@ -1,0 +1,19 @@
+{
+  "invariants": [
+    "Canonical model is chimera.architecture.CanonicalCHIMERAv2 (exported as CHIMERAv2). chimera/chimera_v2.py and chimera/legacy_*.py are LEGACY: do not edit them unless the task says so.",
+    "EvoFormer, the flow-matching backbone and ProteinMPNN are FROZEN pretrained components; only connectors and heads are trainable.",
+    "Importing the chimera package must stay side-effect free (no weight loading, no network, no module mutation at import time).",
+    "Fail closed: untrained or unverified checkpoints must raise, never silently fall back.",
+    "Tensor shapes and dtypes are part of the public contract; keep them stable unless the task explicitly changes them.",
+    "Keep edits minimal and local; add or update a test in tests/ for every behavior change."
+  ],
+  "protected_paths": ["production-evidence/*", "data/*.jsonl", "data/*.csv", ".github/workflows/*", "LICENSE"],
+  "ignore": [],
+  "entry_points": [],
+  "contracts": [
+    {"name": "import-smoke", "cmd": "python .nsoh/contracts/import_smoke.py", "applies_to": ["chimera/*.py", "chimera/*/*.py"], "blocking": true, "timeout": 180},
+    {"name": "param-accounting", "cmd": "python .nsoh/contracts/param_accounting.py", "applies_to": ["chimera/architecture.py", "chimera/components.py", "chimera/evoformer*.py", "chimera/se3_flow.py", "chimera/sequence_design.py"], "blocking": true, "timeout": 300}
+  ],
+  "spec_files": ["README.md"],
+  "notes": ["Tests marked requires_weights/external need opt-in resources; do not rely on them for verification."]
+}

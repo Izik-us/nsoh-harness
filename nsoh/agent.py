@@ -1,0 +1,398 @@
+"""AgentLoop: ReAct-style tool loop hardened for small models, a CONTINUING session (v0.4: evidence-preserving).
+
+* The session (turns, reasoning graph, every step in full) persists across messages and restarts; every tool output is
+  also stored immutably in the evidence store and addressable by id.
+* PROMPTS ARE ASSEMBLED, NOT SLICED: sections with priorities shrink in explicit levels (apcm.fit_sections). Whatever is
+  reduced is listed in a CONTEXT MANIFEST with the exact call that brings it back. The v0.3 blind `clip_mid` is gone.
+* A deterministic controller outside the model (apcm.Sufficiency) shows an EVIDENCE STATUS, refuses edits to code the
+  model never read, and asks for a test run before finishing an edit.
+* Arguments are normalised by the ToolBook (aliases, Windows paths, `add()` -> `add`), calls are recorded, and what
+  works on this repo is fed back as a TOOL PLAYBOOK. Decoding is constrained per tool (unknown tools/args cannot be emitted).
+* Verified turns are distilled into reusable recipes (SkillLibrary).
+* Loop detection is state-aware; the step budget is soft; one turn may batch up to `max_also` READ-ONLY calls.
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+
+from .apcm import Section, Sufficiency, classify_task, fit_sections, manifest_block
+from .memory.manager import MemoryManager
+from .prompting import GRAPH_SCHEMA, build_system, tool_schema
+from .session import Session
+from .skills import SkillLibrary
+from .toolbook import ToolBook
+from .tools.registry import Registry, ToolContext, ToolResult
+from .util import clip, est_tokens
+
+LONG_OUT = ("shell", "run_tests", "python_eval")
+RETRIEVAL_TOOLS = {
+    "find_callers", "find_callees", "grep", "impact", "list_dir", "list_symbols",
+    "overview", "reach", "read_file", "read_symbol", "repo_map", "retrieve",
+    "search_code", "spec_check",
+}
+
+
+def step_schema(names: list[str], max_also: int = 3) -> dict:
+    """v0.3-compatible loose schema (kept for callers that only have tool names)."""
+    call = {"type": "object", "required": ["tool"], "properties": {"tool": {"type": "string", "enum": names + ["final"]}, "args": {"type": "object"}}}
+    props = {"thought": {"type": "string"},
+             "graph": GRAPH_SCHEMA,
+             "action": call}
+    if max_also > 0:
+        props["also"] = {"type": "array", "maxItems": max_also, "items": {"type": "object", "required": ["tool"], "properties": {"tool": {"type": "string", "enum": names}, "args": {"type": "object"}}}}
+    return {"type": "object", "required": ["thought", "action"], "properties": props}
+
+
+@dataclass
+class Step:
+    n: int
+    thought: str
+    tool: str
+    args: dict
+    ok: bool
+    obs: str
+    secs: float = 0.0
+    stats: object = None
+    turn: int = 0
+    display: str | None = None       # untruncated output for the terminal
+    streamed: bool = False           # output was already printed live
+    batch: bool = False              # came from `also`
+    cached: int = 0                  # nonzero: answered from the cached result of that earlier step
+    ev: str = ""                     # evidence-store id of the COMPLETE output (never truncated)
+
+    @property
+    def summary(self) -> str:        # the model's compact view of older steps (prompt only); failures keep more of the error
+        first = self.obs.strip().split("\n")[0]
+        return first[:220] if not self.ok else first[:160]
+
+    @property
+    def text(self) -> str:           # what the human sees: everything
+        return self.display if self.display is not None else self.obs
+
+
+@dataclass
+class AgentResult:
+    final: str
+    ok: bool
+    steps: list = field(default_factory=list)
+    patch: str = ""
+    stopped: str = "final"
+
+
+class AgentLoop:
+    def __init__(self, ws, llm, registry: Registry, mem: MemoryManager, cfg, on_event=None, use_rag: bool = True,
+                 session: Session | None = None, perms=None, ask_user=None, confirm_continue=None):
+        self.ws, self.llm, self.reg, self.mem, self.cfg = ws, llm, registry, mem, cfg
+        self.on_event = on_event or (lambda kind, data: None)
+        self.use_rag, self.cancelled = use_rag, False
+        self.session = session or Session()
+        self.perms, self.ask_user, self.confirm_continue = perms, ask_user, confirm_continue
+        self.names = registry.names()
+        self.strict = bool(getattr(cfg, "strict_schema", True))
+        self.schema = tool_schema(registry, cfg.max_also, self.strict)
+        self.book: ToolBook = getattr(ws, "toolbook", None) or ToolBook()
+        self.skills = SkillLibrary(cfg.state_dir / "skills.json") if getattr(cfg, "use_skills", True) else None
+        self.policy = classify_task("")
+        self.suff = Sufficiency(self.policy)
+        self.state_v = 0
+
+    @property
+    def got(self):
+        return self.session.got
+
+    # ------------------------------------------------------------------ prompt
+    def _system(self, task: str = "") -> str:
+        rules = list(self.ws.con.invariants) + list(self.ws.con.notes)
+        mode = self.perms.mode if self.perms is not None else "ask"
+        return build_system(self.reg, mode, rules, self.policy if task else None, self.book, self.cfg.num_ctx)
+
+    @staticmethod
+    def _view(s: Step, limit: int) -> str:
+        o = s.obs
+        if len(o) <= limit:
+            return o
+        if s.tool in LONG_OUT:                                   # errors/summaries live at the END of command output
+            h = int(limit * 0.35)
+            return f"{o[:h]}\n…[{len(o) - limit} chars omitted from your view; full text: recall_step(n={s.n})]…\n{o[-(limit - h):]}"
+        return f"{o[:limit]}…[+{len(o) - limit} chars not shown; full text: recall_step(n={s.n})]"
+
+    def _history(self, steps: list[Step], full_last: int, keep: int, view: int = 1400) -> str:
+        out = []
+        if len(steps) > keep:
+            out.append(f"[{len(steps) - keep} earlier step(s) this turn omitted; recall_step(n) reads any of them in full]")
+            steps = steps[-keep:]
+        for i, s in enumerate(steps):
+            tag = f" [cached from step {s.cached}]" if s.cached else ""
+            head = f"step {s.n}: {s.tool}({clip(json.dumps(s.args, ensure_ascii=False), 140)}) {'ok' if s.ok else 'FAILED'}{tag}"
+            out.append(head + ("\n" + self._view(s, view) if i >= len(steps) - full_last else
+                              f" -> {s.summary}" + (f"  [full: recall_step({s.n})]" if len(s.obs) > len(s.summary) + 40 else "")))
+        return "\n".join(out)
+
+    @staticmethod
+    def _retrieval_memory(steps: list[Step]) -> str:
+        """Keep a compact index of successful exploration results visible as the detailed history shrinks."""
+        rows, seen = [], set()
+        for s in steps:
+            if s.cached or not s.ok or s.tool not in RETRIEVAL_TOOLS:
+                continue
+            args = json.dumps(s.args, ensure_ascii=False, sort_keys=True, default=str)
+            key = (s.tool, args)
+            if key in seen:
+                continue
+            seen.add(key)
+            result = " ".join(s.obs.split())
+            limit = 180 if s.tool in ("read_file", "read_symbol") else 260
+            result = clip(result, limit)
+            rows.append(f"- step {s.n} {s.tool}({clip(args, 150)}): {result} [full result: recall_step(n={s.n})]")
+        if not rows:
+            return ""
+        return ("# GATHERED EVIDENCE INDEX\n"
+                "Successful exploration results stay available here even when older history is summarized. "
+                "Check this index before repeating a read/search. If details are omitted, use the listed "
+                "recall_step(n=...) instead of rerunning the same request.\n" + "\n".join(rows))
+
+    def _sections(self, task, editor, cards, steps, n, max_steps, note) -> list[Section]:
+        sess, got = self.session, self.got
+        S: list[Section] = []
+        S.append(Section("conversation", [sess.conversation_block(m) for m in (1400, 900, 400)] + [""], 4,
+                         labels=["", "earlier turns shortened (recall_step n for detail)", "earlier turns heavily shortened (recall_step n)",
+                                 "earlier turns not shown (recall_step n)"]))
+        if cards:
+            S.append(Section("cards", ["# RETRIEVED CARDS (structured RAG)\n" + clip(cards, m) for m in (2400, 1000)] + [""], 3,
+                             labels=["", "retrieval cards shortened (use retrieve for more)", "retrieval cards not shown (use retrieve / search_code)"]))
+        sym = self.ws.book.block(task, 900)
+        S.append(Section("symbols", [sym, self.ws.book.block(task, 350), ""], 2, labels=["", "symbol hints shortened (list_symbols)", "symbol hints not shown (list_symbols)"]))
+        S.append(Section("playbook", [self.book.block(m) for m in (900, 450)] + [""], 3,
+                         labels=["", "tool playbook shortened (tool_help tool)", "tool playbook not shown (tool_help tool)"]))
+        if self.skills is not None:
+            S.append(Section("recipes", [self.skills.block(task, self.policy.name, 600), ""], 2, labels=["", "proven recipes not shown"]))
+        S.append(Section("task", [f"# TASK\n{task}"], 10, essential=True))
+        if editor:
+            S.append(Section("editor", [f"# EDITOR CONTEXT\n{clip(editor, m)}" for m in (3000, 1500, 700, 400)], 6,
+                             labels=["", "editor context shortened", "editor context shortened", "editor context cut to its first 400 chars"]))
+        S.append(Section("status", [self.suff.block(), ""], 8, labels=["", "evidence status not shown"]))
+        gathered = self._retrieval_memory(steps)
+        if gathered:
+            S.append(Section("gathered", [gathered, clip(gathered, 1800), ""], 9,
+                             labels=["", "some retrieval receipts omitted; use recall_step(n=...) for details",
+                                     "retrieval receipts not shown; use recall_step(n=...)"]))
+        if steps:
+            lv = [(2, 14, 1400), (2, 9, 1400), (1, 6, 1200), (1, 4, 900), (1, 3, 600), (0, 2, 300)]
+            S.append(Section("history", ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv], 7,
+                             labels=["", "older steps this turn shown as one-liners (recall_step n)", "older steps this turn shown as one-liners (recall_step n)",
+                                     "only the newest steps shown in full (recall_step n for any step)", "only the newest steps shown in full (recall_step n)",
+                                     "only one-line summaries of the newest steps (recall_step n for the rest)"]))
+        focus = got.focus()
+        q = task + " " + (focus.text if focus else "")
+        S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
+                         labels=["", "memory notes/facts shortened (recall tool)", "memory notes/facts not shown (recall tool)"]))
+        S.append(Section("graph", ["# REASONING GRAPH\n" + got.render(m) for m in (1500, 700, 300)], 6,
+                         labels=["", "reasoning graph shortened (/graph shows all)", "reasoning graph reduced to its focus"]))
+        return S
+
+    ORDER = ["conversation", "cards", "symbols", "playbook", "recipes", "task", "editor", "status", "gathered", "history", "memory", "graph"]
+
+    def _fit(self, system, task, editor, cards, steps, n, max_steps, note) -> str:
+        """Section-aware fit: nothing is sliced blindly; what was reduced is listed in a CONTEXT MANIFEST."""
+        footer = (f"# NOTE\n{note}\n\n" if note else "") + f"Step {n} of {max_steps}. Reply with the JSON object."
+        budget = self.cfg.num_ctx - self.cfg.gen_reserve - est_tokens(system) - est_tokens(footer) - 110    # 110 = manifest reserve
+        text, notes = fit_sections(self._sections(task, editor, cards, steps, n, max_steps, note), budget, self.ORDER)
+        man = manifest_block(notes)
+        self._last_manifest = notes
+        return "\n\n".join(x for x in (text, man, footer) if x)
+
+    def _gate(self, tool: str, args: dict) -> str:
+        """APCM read-before-edit: an edit that quotes code the model never saw is a guess; refuse it with the fix."""
+        if not self.cfg.require_read_before_edit or tool not in ("edit", "write_file"):
+            return ""
+        if self.perms is not None and self.perms.mode == "plan":
+            return ""
+        root = self.ws.sb.path
+        if tool == "edit":
+            files = [str(e.get("file", "")).strip().replace("\\", "/").lstrip("./") for e in (args.get("edits") or []) if isinstance(e, dict)]
+        else:
+            files = [str(args.get("path", "")).strip().replace("\\", "/").lstrip("./")]
+        files = [f for f in dict.fromkeys(files) if f and (root / f).is_file()]
+        un = self.suff.unread(files)
+        if not un:
+            return ""
+        return (f"READ FIRST: you have not read {', '.join(un)} in this session, so the text you want to replace would be a guess. "
+                f"Call read_symbol(symbol=<the function/class you will change>) or read_file(path=\"{un[0]}\", start=1, end=120), "
+                f"then repeat the edit with `search` copied exactly from that result.")
+
+    # ------------------------------------------------------------------ run
+    def run(self, task: str, max_steps: int | None = None, editor: str = "") -> AgentResult:
+        cfg, sess, emit = self.cfg, self.session, self.on_event
+        limit = max_steps or cfg.max_steps
+        got = sess.graph(task)
+        got.new_turn(task, sess.step_no)
+        turn = sess.begin_turn(task)
+        t_start, commits_before = time.time(), len(self.ws.commits)
+        self.mem.ledger.invalidate(self.ws.index, self.ws.graph)
+        ctx = ToolContext(self.ws, self.mem, cfg, self.llm, got, self.perms, sess, self.ask_user, emit)
+        self.policy = classify_task(task)
+        self.suff = Sufficiency(self.policy)
+        self.suff.seed(editor)                                    # attached/active files were shown to the model in full
+        system = self._system(task)
+        steps: list[Step] = []
+        cards = ""
+        finish_blocks = 0
+
+        def finish(answer: str, ok: bool, stopped: str) -> AgentResult:
+            sess.end_turn(answer, stopped, time.time() - t_start, list(self.ws.commits[commits_before:]))
+            self.mem.ledger.save()
+            self.book.save()
+            if self.skills is not None and ok and stopped == "final":
+                try:
+                    sk = self.skills.distill(task, self.policy.name, [{"tool": x.tool, "args": x.args, "ok": x.ok} for x in steps if not x.cached],
+                                             len(self.ws.commits) > commits_before, ok)
+                    if sk:
+                        emit("skill", {"recipe": sk["recipe"], "wins": sk["wins"]})
+                except Exception:
+                    pass
+            return AgentResult(answer, ok, steps, self.ws.patch() if (self.ws.commits or not ok) else "", stopped)
+
+        if self.use_rag:
+            try:
+                emit("planning", {})
+                plan = self.ws.srag.plan(self.llm, task)
+                cards, _ = self.ws.srag.execute(plan, 1100)
+                emit("plan", {"plan": plan, "cards": cards})
+            except KeyboardInterrupt:
+                emit("interrupted", {})
+                return finish("Interrupted by you before the agent started.", False, "interrupted")
+        seen: dict[tuple, tuple] = {}
+        repeats = invalid = unreachable = turn_i = 0
+        temp, note = 0.2, ""
+        try:
+            while True:
+                if self.cancelled:
+                    return finish("cancelled", False, "cancelled")
+                if turn_i >= limit:
+                    extra = self.confirm_continue(turn_i) if self.confirm_continue else 0
+                    if extra and extra > 0:
+                        limit += extra
+                        continue
+                    return finish("Reached the step limit without finishing. Everything so far is kept: ask me to continue.", False, "max-steps")
+                turn_i += 1
+                user = self._fit(system, task, editor, cards, steps, turn_i, limit, note)
+                msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+                emit("thinking", {"turn": turn_i, "limit": limit, "prompt_tokens": est_tokens(system) + est_tokens(user)})
+                if self._last_manifest and turn_i == 1 or (self._last_manifest and self._last_manifest != getattr(self, "_shown_manifest", None)):
+                    emit("context", {"notes": self._last_manifest})
+                    self._shown_manifest = list(self._last_manifest)
+                res = self.llm.chat(msgs, schema=self.schema, temperature=temp, purpose="agent",
+                                    on_token=lambda t: emit("token", {"text": t}))
+                if not res.ok:
+                    turn_i -= 1                                   # a bad reply does not eat the step budget
+                    if self.strict and res.error.startswith("ollama:") and ("HTTP Error 4" in res.error or "HTTP Error 5" in res.error):
+                        # the server rejected the per-tool schema (older Ollama / llama.cpp grammar limits): degrade, do not die
+                        self.strict, self.schema = False, tool_schema(self.reg, cfg.max_also, False)
+                        emit("schema_fallback", {"error": res.error})
+                        continue
+                    if res.error.startswith("ollama:"):
+                        unreachable += 1
+                        if unreachable >= 2:
+                            return finish(f"The model server is unreachable ({res.error}). Is Ollama running?", False, "model-unreachable")
+                    else:
+                        invalid += 1
+                    temp = min(0.8, temp + 0.2)
+                    note = f"Your previous reply was rejected ({res.error[:200]}). Reply with exactly ONE JSON object matching the format."
+                    emit("invalid", {"n": turn_i + 1, "error": res.error, "count": invalid})
+                    if invalid >= cfg.invalid_limit:
+                        return finish(f"The model could not produce valid actions ({invalid} invalid replies in a row).", False, "invalid-json")
+                    continue
+                invalid = unreachable = 0
+                temp, note = 0.2, ""
+                d = res.data
+                thought = str(d.get("thought", ""))
+                graph_errs = got.apply_ops(d.get("graph", []), sess.step_no)     # evidence may only cite EXECUTED steps
+                if got.changes or graph_errs:
+                    emit("graph", {"changes": list(got.changes), "errors": graph_errs})
+                tool = d["action"]["tool"]
+                args = d["action"].get("args") or {}
+                if tool == "final":
+                    ans = str(args.get("answer") or thought) if isinstance(args, dict) else thought
+                    gate = self.suff.finish_gate() if finish_blocks < 1 else ""
+                    if gate:                                       # APCM: an unverified edit may not be declared finished (once)
+                        finish_blocks += 1
+                        note = gate
+                        emit("gate", {"message": gate})
+                        continue
+                    emit("final", {"answer": ans})
+                    return finish(ans, True, "final")
+                calls = [(tool, args, False)] + [(str(c.get("tool")), c.get("args") or {}, True) for c in (d.get("also") or [])[:cfg.max_also]]
+                skipped = []
+                for idx, (tool, args, is_also) in enumerate(calls):
+                    args = args if isinstance(args, dict) else {}
+                    spec = self.reg.tools.get(tool)
+                    if is_also and (spec is None or not spec.readonly or spec.local_only):
+                        skipped.append(tool)
+                        continue
+                    args, fixes = self.book.normalize(tool, args, spec, self.ws.sb.path)
+                    n = sess.step_no + 1
+                    emit("action", {"n": n, "tool": tool, "args": args, "also": is_also, "thought": thought if idx == 0 else ""})
+                    t0 = time.time()
+                    sig = (tool, json.dumps(args, sort_keys=True, default=str), self.state_v)
+                    cached = 0
+                    ev = ""
+                    if sig in seen:
+                        repeats += 1
+                        k, p_ok, _, p_disp = seen[sig]
+                        if repeats >= cfg.loop_limit:
+                            return finish(f"Stopped: {repeats} consecutive repeats of calls that changed nothing. The agent was going in circles; rephrase the task or give it a hint.", False, "loop")
+                        r_ok = p_ok
+                        obs = (f"[DUPLICATE REQUEST #{repeats}] {tool} with these exact arguments already ran at step {k}; "
+                               "nothing has changed since. Check GATHERED EVIDENCE INDEX or call "
+                               f"recall_step(n={k}) if you need the full result. Do not repeat this request; "
+                               "continue with a different missing item or synthesize the answer.")
+                        disp, cached = p_disp, k
+                        note = (f"You repeated {tool} with the same arguments as step {k}. The result is already "
+                                f"available in GATHERED EVIDENCE INDEX; use recall_step(n={k}) only if necessary. "
+                                "Do not reread it. Continue to the next missing item or synthesize your findings.")
+                        streamed = False
+                        emit("nudge", {"n": n, "repeats": repeats, "of": k})
+                    else:
+                        repeats = 0
+                        blocked = self._gate(tool, args)
+                        if blocked:
+                            r = ToolResult(False, blocked, mutated=False)
+                            emit("gate", {"message": blocked})
+                        else:
+                            r = self.reg.call(tool, args, ctx)
+                        r_ok, obs, disp, streamed = r.ok, r.output, r.display, r.streamed
+                        mutated = r.mutated if r.mutated is not None else bool(spec and not spec.readonly)
+                        if mutated:
+                            self.state_v += 1
+                            self.mem.ledger.invalidate(self.ws.index, self.ws.graph)
+                        sha = lambda files: {f: self.ws.index.files[f].sha for f in files if f in self.ws.index.files}
+                        for text, files in r.facts:
+                            self.mem.ledger.add(text, f"step {n} {tool}", sha(files))
+                        for subj, verb, obj, files, *ids in r.relations:
+                            self.mem.ledger.add(f"{subj} {verb} {obj}", f"step {n} {tool}", sha(files), "relation",
+                                                {"a": ids[0][0], "b": ids[0][1]} if ids else None)
+                        if not blocked:                            # a refusal is not a result: the same call may be right after reading
+                            seen[sig] = (n, r_ok, obs, disp)
+                        self.book.record(tool, args, r_ok, obs)
+                        self.suff.note(tool, args, r_ok, obs)
+                        try:                                       # the COMPLETE output, immutable, addressable by id
+                            files = {f: sha1v for f, sha1v in sha([m for _, fs in r.facts for m in fs]).items()}
+                            ev = self.ws.evidence.put("step", f"session {sess.id} step {n} {tool}", disp if disp is not None else obs, files)
+                        except Exception:
+                            ev = ""
+                    if fixes:
+                        obs = "[args fixed: " + "; ".join(fixes) + "]\n" + obs
+                    if idx == 0 and graph_errs:
+                        obs += "\n[graph] " + "; ".join(graph_errs[:3])
+                    st = Step(n, thought if idx == 0 else "", tool, args, r_ok, obs, time.time() - t0, res.stats if idx == 0 else None,
+                              turn["n"], disp, streamed, is_also, cached, ev)
+                    steps.append(st)
+                    sess.record_step(st)
+                    emit("step", {"step": st})
+                if skipped:
+                    steps[-1].obs += f"\n[also] skipped {skipped}: only read-only calls can be batched with `also`." if steps else ""
+        except KeyboardInterrupt:
+            emit("interrupted", {})
+            return finish("Interrupted by you. The session is saved; the work so far (graph, facts, steps) is kept.", False, "interrupted")

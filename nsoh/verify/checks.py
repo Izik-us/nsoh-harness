@@ -1,0 +1,184 @@
+"""Verifier stack, cheap -> expensive: syntax, scope, lint, graph (signature-break), tests, contracts."""
+from __future__ import annotations
+
+import fnmatch
+import os
+import json
+import shutil
+import sys
+from pathlib import Path
+
+from ..index.symbols import index_source
+from ..patching.edits import changed_line_count, diff_symbols
+from ..util import run
+from .base import Verdict, Verifier
+from .traceback import compress_output, failed_ids
+
+
+class SyntaxVerifier(Verifier):
+    name, cost = "syntax", 0
+
+    def run(self, ctx):
+        errs = []
+        for f in ctx.py_changed:
+            fi = index_source(f, ctx.changes[f][1])
+            if fi.error:
+                errs.append(f"{f}: {fi.error}")
+        return Verdict(self.name, not errs, summary="; ".join(errs) if errs else "all changed files parse")
+
+
+class ScopeVerifier(Verifier):
+    name, cost = "scope", 0
+
+    def run(self, ctx):
+        errs = []
+        total = 0
+        for f, (old, new) in ctx.changes.items():
+            if ctx.allowed_files and f not in ctx.allowed_files and not (f.startswith("tests/") and old is None):
+                errs.append(f"edited {f}, outside allowed files {sorted(ctx.allowed_files)[:6]}")
+            if any(fnmatch.fnmatch(f, g) for g in ctx.constitution.protected_paths):
+                errs.append(f"{f} is a protected path")
+            total += changed_line_count(old, new)
+            if f.endswith(".py") and old and new and not ctx.allow_removals:
+                gone = [q for q in diff_symbols(f, old, new)["removed"]
+                        if not q.split(".")[-1].startswith("_") and "." not in q]
+                if gone:
+                    errs.append(f"{f}: removed public symbol(s) {gone}")
+        if total > ctx.cfg.max_changed_lines:
+            errs.append(f"patch changes {total} lines (limit {ctx.cfg.max_changed_lines}); make it smaller")
+        return Verdict(self.name, not errs, summary="; ".join(errs) if errs else f"{total} changed lines, in scope")
+
+
+class LintVerifier(Verifier):
+    name, cost = "lint", 1
+
+    def run(self, ctx):
+        if not ctx.py_changed:
+            return Verdict(self.name, True, skipped=True, summary="no python changes")
+        if shutil.which("ruff") is None:
+            return Verdict(self.name, True, skipped=True, summary="ruff not installed")
+        ranges = ctx.sandbox.changed_ranges()
+        rc, out = run(["ruff", "check", "--select", "E9,F63,F7,F82,F811,F841", "--output-format", "json", "--no-cache", *ctx.py_changed], ctx.root, 120)
+        try:
+            items = json.loads(out)
+        except Exception:
+            return Verdict(self.name, False, summary="ruff output unreadable", detail=out, raw=out)
+        if rc not in (0, 1):
+            return Verdict(self.name, False, summary=f"ruff exited with status {rc}", detail=out, raw=out)
+        hits = []
+        for it in items:
+            f = Path(it["filename"]).resolve().relative_to(ctx.root.resolve()).as_posix()
+            ln = it["location"]["row"]
+            if any(a <= ln <= b for a, b in ranges.get(f, [(0, 10**9)])):
+                hits.append(f"{f}:{ln} {it['code']} {it['message']}")
+        return Verdict(self.name, not hits, summary="; ".join(hits[:6]) if hits else "no new lint errors in changed lines")
+
+
+def _breaking(old_params: list[dict], new_params: list[dict]) -> str | None:
+    on, nn = [p["name"] for p in old_params], [p["name"] for p in new_params]
+    if any(p["kind"] in ("kwarg", "vararg") for p in new_params):
+        return None if set(on) <= set(nn) or any(p["kind"] == "kwarg" for p in new_params) else None
+    removed = [n for n in on if n not in nn]
+    if removed:
+        return f"removed/renamed parameter(s) {removed}"
+    new_required = [p["name"] for p in new_params if p["name"] not in on and not p["default"]]
+    if new_required:
+        return f"new required parameter(s) {new_required}"
+    old_pos = [p["name"] for p in old_params if p["kind"] == "pos"]
+    new_pos = [p["name"] for p in new_params if p["kind"] == "pos" and p["name"] in old_pos]
+    if new_pos != old_pos:
+        return "positional parameter order changed"
+    return None
+
+
+class GraphVerifier(Verifier):
+    """Symbolic guard: a signature change must not strand callers that were not updated."""
+    name, cost = "graph", 1
+
+    def run(self, ctx):
+        problems = []
+        idx, g = ctx.index, ctx.graph
+        for f in ctx.py_changed:
+            old, new = ctx.changes[f]
+            if old is None:
+                continue
+            o = {s.qualname: s for s in index_source(f, old).symbols if s.kind in ("function", "method", "class")}
+            n = {s.qualname: s for s in index_source(f, new).symbols if s.kind in ("function", "method", "class")}
+            for q, so in o.items():
+                sn = n.get(q)
+                if sn is None or so.kind == "class":
+                    continue
+                why = _breaking(so.params, sn.params)
+                if not why:
+                    continue
+                sid = f"{f}::{q}"
+                callers = [c for c in g.callers(sid) if idx.symbols[c].file not in ctx.changes and idx.symbols[c].kind != "module"]
+                if callers:
+                    problems.append(f"{q}: {why}; callers not updated: {sorted(callers)[:4]}")
+        return Verdict(self.name, not problems, summary="; ".join(problems) if problems else "no breaking signature changes")
+
+
+class TestVerifier(Verifier):
+    name, cost = "tests", 2
+
+    def _pytest(self, ctx, args):
+        return run([sys.executable, "-m", "pytest", "-x", "-q", "--no-header", "-p", "no:cacheprovider", "-rfE", *args],
+                   ctx.root, ctx.cfg.test_timeout, env={"PYTHONPATH": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"})
+
+    def run(self, ctx):
+        idx, g = ctx.index, ctx.graph
+        touched = []
+        for f in ctx.py_changed:
+            old, new = ctx.changes[f]
+            d = diff_symbols(f, old, new)
+            touched += [f"{f}::{q}" for q in d["modified"] + d["removed"] if f"{f}::{q}" in idx.symbols]
+            touched.append(f"{f}::<module>") if f"{f}::<module>" in idx.symbols else None
+        files = [f for f in ctx.py_changed if f in idx.files and idx.symbols.get(f"{f}::<module>") and idx.symbols[f"{f}::<module>"].is_test]
+        files += [f for f in g.tests_for(touched) if f not in files]
+        files += [f for f in ctx.py_changed if f.startswith("tests/") and f not in files]
+        files = [f for f in files if (ctx.root / f).exists()][:6]
+        if not files:
+            return Verdict(self.name, True, skipped=True, summary="no impacted tests found via call graph")
+        rc, out = self._pytest(ctx, files)
+        if rc in (0, 5):
+            return Verdict(self.name, True, summary=f"{len(files)} impacted test file(s) passed" if rc == 0 else "no tests collected", detail="")
+        ids = failed_ids(out)
+        new = [i for i in ids if not any(fnmatch.fnmatch(i, g) for g in ctx.constitution.known_failures)]
+        if ids and not new:
+            return Verdict(self.name, True, summary=f"only known failures: {ids[:3]}")
+        return Verdict(self.name, False, summary=f"tests failed ({len(new or ids)}): {(new or ids)[:3]}", detail=compress_output(out, 3600), raw=out)
+
+
+class ContractVerifier(Verifier):
+    """Runs project-defined contract scripts (shape dry-runs, param-group accounting...). Exit 77 = skip."""
+    name, cost = "contracts", 3
+
+    def run(self, ctx):
+        res, failed = [], []
+        nsoh_root = str(Path(__file__).resolve().parents[2])
+        for c in ctx.constitution.contracts:
+            pats = c.get("applies_to") or []
+            if pats and not any(fnmatch.fnmatch(f, p) for f in ctx.changes for p in pats):
+                continue
+            cmd = c["cmd"] if isinstance(c["cmd"], list) else c["cmd"].split()
+            if cmd and cmd[0] == "python":
+                cmd[0] = sys.executable
+            cmd = [str(ctx.cfg.state_dir / t[len(".nsoh/"):]) if t.startswith(".nsoh/") else t for t in cmd]
+            rc, out = run(cmd, ctx.root, c.get("timeout", ctx.cfg.contract_timeout),
+                          env={"PYTHONPATH": os.pathsep.join([str(ctx.root), nsoh_root]), "NSOH_ROOT": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"})
+            if rc == 77:
+                res.append(f"{c['name']}: skipped")
+            elif rc != 0:
+                failed.append((c, compress_output(out, 2000), out))
+                res.append(f"{c['name']}: FAILED")
+            else:
+                res.append(f"{c['name']}: ok")
+        if not res:
+            return Verdict(self.name, True, skipped=True, summary="no applicable contracts")
+        blocking = any(c.get("blocking", True) for c, *_ in failed)
+        return Verdict(self.name, not failed, blocking=blocking or not failed, summary="; ".join(res),
+                       detail="\n".join(d for _, d, _ in failed), raw="\n".join(r for *_, r in failed))
+
+
+def default_verifiers() -> list[Verifier]:
+    return [SyntaxVerifier(), ScopeVerifier(), LintVerifier(), GraphVerifier(), TestVerifier(), ContractVerifier()]

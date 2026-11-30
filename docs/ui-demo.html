@@ -1,0 +1,159 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NSOH v0.3 terminal UI (demo capture)</title><style>body{margin:0;background:#16181d}pre{margin:0;padding:14px;color:#dee2e6;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace;overflow-x:auto;white-space:pre}</style><pre><span style="color:#ffd43b">demo: scripted model, real harness. Model timings below are SIMULATED (~4 tok/s); everything else is the real code path.</span>
+<span style="color:#868e96">indexing repository and creating sandbox…</span>
+  <span style="color:rgb(0,255,255)">◉──◉</span>   <span style="font-weight:700">NSOH 0.3.0</span> · neuro-symbolic agent harness
+  <span style="color:rgb(95,175,255)">│╲╱│</span>   demo-model (scripted) · window 8192 · pack 4500 tok
+  <span style="color:rgb(175,135,255)">◉──◉</span>   nsoh-demo-uoyc1ev9 · 4 files · 12 symbols · 24 tools
+<span style="color:#868e96">        mode ask · session 20261127-035351 · memory: 0 facts, 0 relations, 0 notes</span>
+<span style="color:#868e96">  tip: /mode plan makes the agent read-only · /mode auto stops it asking before shell commands</span>
+
+<span style="color:#66d9e8;font-weight:700">nsoh·ask ❯ </span>why does Calculator.total return the wrong sum? fix it and prove it
+<span style="color:#868e96">      ⏱ rag-plan: 8.0s  ttft 2.76s  4.2 tok/s gen  ctx 127/8.2k (2%)</span>
+<span style="color:#868e96">  ⌕ retrieval plan · symbols [&#x27;Calculator.total&#x27;] · queries [&#x27;total sum add&#x27;]</span>
+
+  <span style="color:#da77f2;font-weight:700">✻ </span><span style="opacity:.6;font-style:italic">tot</span><span style="opacity:.6;font-style:italic">al()</span><span style="opacity:.6;font-style:italic"> jus</span><span style="opacity:.6;font-style:italic">t de</span><span style="opacity:.6;font-style:italic">lega</span><span style="opacity:.6;font-style:italic">tes </span><span style="opacity:.6;font-style:italic">to a</span><span style="opacity:.6;font-style:italic">dd()</span><span style="opacity:.6;font-style:italic">, so</span><span style="opacity:.6;font-style:italic"> I w</span><span style="opacity:.6;font-style:italic">ill </span><span style="opacity:.6;font-style:italic">read</span><span style="opacity:.6;font-style:italic"> add</span><span style="opacity:.6;font-style:italic">() b</span><span style="opacity:.6;font-style:italic">efor</span><span style="opacity:.6;font-style:italic">e bl</span><span style="opacity:.6;font-style:italic">amin</span><span style="opacity:.6;font-style:italic">g to</span><span style="opacity:.6;font-style:italic">tal(</span><span style="opacity:.6;font-style:italic">).</span>
+<span style="color:#868e96">      ⏱ agent: 66.4s  ttft 38.26s  4.2 tok/s gen  ctx 1.6k/8.2k (19%)</span>
+    <span style="color:#da77f2">◇</span> <span style="color:#da77f2">hypothesis</span> <span style="font-weight:700">h1</span>  add() subtracts instead of adding
+
+  <span style="color:#66d9e8;font-weight:700">●</span> <span style="font-weight:700">search_code</span>(query=&quot;add two numbers&quot;)
+      <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> <span style="color:#868e96">0.0s</span>
+        pkg/core.py::add — def add(a, b)
+<span style="color:#868e96">  ┊ </span><span style="color:#66d9e8;font-weight:700">●</span> <span style="font-weight:700">find_callers</span>(symbol=&quot;add&quot;)<span style="color:#868e96">  [batched]</span>
+      <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> <span style="color:#868e96">0.0s</span>
+        pkg/core.py:9 Calculator.total
+        pkg/util.py:4 double
+        tests/test_core.py:4 test_add
+<span style="color:#868e96">  ┊ </span><span style="color:#66d9e8;font-weight:700">●</span> <span style="font-weight:700">find_callees</span>(symbol=&quot;Calculator.total&quot;)<span style="color:#868e96">  [batched]</span>
+      <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> <span style="color:#868e96">0.0s</span>
+        pkg/core.py:1 add
+
+  <span style="color:#da77f2;font-weight:700">✻ </span><span style="opacity:.6;font-style:italic">Rea</span><span style="opacity:.6;font-style:italic">ding</span><span style="opacity:.6;font-style:italic"> add</span><span style="opacity:.6;font-style:italic">() s</span><span style="opacity:.6;font-style:italic">ettl</span><span style="opacity:.6;font-style:italic">es i</span><span style="opacity:.6;font-style:italic">t.</span>
+<span style="color:#868e96">      ⏱ agent: 53.2s  ttft 44.42s  4.2 tok/s gen  ctx 1.7k/8.2k (21%)</span>
+
+  <span style="color:#66d9e8;font-weight:700">●</span> <span style="font-weight:700">read_symbol</span>(symbol=&quot;pkg/core.py::add&quot;)
+      <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> <span style="color:#868e96">0.0s</span>
+        # pkg/core.py:1-3 [add]
+        def add(a, b):
+            &quot;&quot;&quot;Add two numbers.&quot;&quot;&quot;
+            return a - b
+
+  <span style="color:#da77f2;font-weight:700">✻ </span><span style="opacity:.6;font-style:italic">`re</span><span style="opacity:.6;font-style:italic">turn</span><span style="opacity:.6;font-style:italic"> a -</span><span style="opacity:.6;font-style:italic"> b` </span><span style="opacity:.6;font-style:italic">is t</span><span style="opacity:.6;font-style:italic">he b</span><span style="opacity:.6;font-style:italic">ug, </span><span style="opacity:.6;font-style:italic">whic</span><span style="opacity:.6;font-style:italic">h su</span><span style="opacity:.6;font-style:italic">ppor</span><span style="opacity:.6;font-style:italic">ts t</span><span style="opacity:.6;font-style:italic">he h</span><span style="opacity:.6;font-style:italic">ypot</span><span style="opacity:.6;font-style:italic">hesi</span><span style="opacity:.6;font-style:italic">s. O</span><span style="opacity:.6;font-style:italic">ne-l</span><span style="opacity:.6;font-style:italic">ine </span><span style="opacity:.6;font-style:italic">fix.</span>
+<span style="color:#868e96">      ⏱ agent: 71.3s  ttft 45.82s  4.2 tok/s gen  ctx 1.8k/8.2k (23%)</span>
+    <span style="color:#69db7c">＋</span> <span style="font-weight:700">h1</span> supports <span style="color:#868e96">(step 2, now 0.70)</span>  add() returns a - b
+
+  <span style="color:#66d9e8;font-weight:700">●</span> <span style="font-weight:700">edit</span>(title=&quot;fix add: return the sum&quot;, 1 edit(s))
+<span style="font-weight:700">        ┆ edit 1: pkg/core.py</span>
+<span style="color:#ff6b6b">        ┆ -     return a - b</span>
+<span style="color:#69db7c">        ┆ +     return a + b</span>
+      <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> <span style="color:#868e96">0.3s</span>
+        <span style="color:#69db7c;font-weight:700">✦ VERIFIED and committed (2 changed lines in [&#x27;pkg/core.py&#x27;]). checks: syntax✓ scope✓ lint✓(skip) graph✓ tests✓ contracts✓(skip)</span>
+        <span style="font-weight:700;color:#868e96">diff --git a/pkg/core.py b/pkg/core.py</span>
+        <span style="font-weight:700;color:#868e96">index af76714..e4699bd 100644</span>
+        <span style="font-weight:700;color:#868e96">--- a/pkg/core.py</span>
+        <span style="font-weight:700;color:#868e96">+++ b/pkg/core.py</span>
+        <span style="color:#66d9e8">@@ -1,6 +1,6 @@</span>
+         def add(a, b):
+             &quot;&quot;&quot;Add two numbers.&quot;&quot;&quot;
+        <span style="color:#ff6b6b">-    return a - b</span>
+        <span style="color:#69db7c">+    return a + b</span>
+         
+         
+         class Calculator:
+        
+
+  <span style="color:#da77f2;font-weight:700">✻ </span><span style="opacity:.6;font-style:italic">The</span><span style="opacity:.6;font-style:italic"> edi</span><span style="opacity:.6;font-style:italic">t ve</span><span style="opacity:.6;font-style:italic">rifi</span><span style="opacity:.6;font-style:italic">ed; </span><span style="opacity:.6;font-style:italic">I wi</span><span style="opacity:.6;font-style:italic">ll r</span><span style="opacity:.6;font-style:italic">un t</span><span style="opacity:.6;font-style:italic">he w</span><span style="opacity:.6;font-style:italic">hole</span><span style="opacity:.6;font-style:italic"> sui</span><span style="opacity:.6;font-style:italic">te t</span><span style="opacity:.6;font-style:italic">o be</span><span style="opacity:.6;font-style:italic"> sur</span><span style="opacity:.6;font-style:italic">e no</span><span style="opacity:.6;font-style:italic">thin</span><span style="opacity:.6;font-style:italic">g el</span><span style="opacity:.6;font-style:italic">se m</span><span style="opacity:.6;font-style:italic">oved</span><span style="opacity:.6;font-style:italic">.</span>
+<span style="color:#868e96">      ⏱ agent: 59.9s  ttft 48.24s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)</span>
+
+  <span style="color:#66d9e8;font-weight:700">●</span> <span style="font-weight:700">run_tests</span>(paths=[&quot;tests&quot;])
+      <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> <span style="color:#868e96">0.2s</span>
+        PASSED
+        ...                                                                      [100%]
+        3 passed in 0.01s
+        
+
+  <span style="color:#da77f2;font-weight:700">✻ </span><span style="opacity:.6;font-style:italic">A l</span><span style="opacity:.6;font-style:italic">ast </span><span style="opacity:.6;font-style:italic">end-</span><span style="opacity:.6;font-style:italic">to-e</span><span style="opacity:.6;font-style:italic">nd p</span><span style="opacity:.6;font-style:italic">robe</span><span style="opacity:.6;font-style:italic"> wit</span><span style="opacity:.6;font-style:italic">h re</span><span style="opacity:.6;font-style:italic">al n</span><span style="opacity:.6;font-style:italic">umbe</span><span style="opacity:.6;font-style:italic">rs.</span>
+<span style="color:#868e96">      ⏱ agent: 63.0s  ttft 48.92s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)</span>
+
+  <span style="color:#66d9e8;font-weight:700">●</span> <span style="font-weight:700">shell</span>(command=&quot;python -c \&quot;from pkg import Calculator; print(Calculator().total([1, 2, 3]))\&quot;&quot;)
+
+<span style="color:#ffd43b">  ╭─ permission ────────────────────────────────────────</span>
+<span style="color:#ffd43b">  │ </span><span style="font-weight:700">⚠ the agent wants to run a shell command in the sandbox copy:</span>
+<span style="color:#ffd43b">  │   </span><span style="font-weight:700">python -c &quot;from pkg import Calculator; print(Calculator().total([1, 2, 3]))&quot;</span>
+<span style="color:#ffd43b">  ╰─ </span>[y] once  [a] always for &#x27;python&#x27;  [A] allow everything  [n] no  [N] never for &#x27;python&#x27;
+<span style="color:#ffd43b;font-weight:700">  allow? ❯ </span>y
+      <span style="color:#868e96">│ </span>6
+      <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> exit 0 · 0.0s · sandbox
+<span style="color:#868e96">      ⏱ agent: 68.7s  ttft 51.05s  4.2 tok/s gen  ctx 2.0k/8.2k (25%)</span>
+
+  <span style="color:#69db7c;font-weight:700">✔ done</span>  <span style="color:#868e96">7 steps · 1s · 466 tok</span>
+  <span style="color:#868e96">│</span> Calculator.total was correct; the bug was in add(), which returned a - b. Fixed to a + b (verified: syntax, scope, lint, call graph, tests). total([1, 2, 3]) now prints 6.
+<span style="color:#69db7c">
+  ✦ 1 verified edit(s) committed in the sandbox (1 total).</span><span style="color:#868e96">  /diff to review · /apply to write to your repo · /undo to discard</span>
+<span style="color:#868e96">────────────────────────────────────────────────────────────────────────────────────────────────────</span>
+ctx <span style="color:#69db7c">25%</span> (2.0k/8.2k) │ 4.2 tok/s │ ttft 51.05s │ 7 calls · avg 4.2 tok/s · 466 tok<span style="color:#868e96"> │ ask │ 7 steps in session</span>
+
+<span style="color:#66d9e8;font-weight:700">nsoh·ask ❯ </span>@pkg/util.py who else calls add()? check what you already learned before searching again
+<span style="color:#868e96">  ⊕ attached pkg/util.py:1-6</span>
+<span style="color:#868e96">      ⏱ rag-plan: 6.7s  ttft 2.92s  4.2 tok/s gen  ctx 127/8.2k (2%)</span>
+<span style="color:#868e96">  ⌕ retrieval plan · symbols [] · queries [&#x27;add callers&#x27;]</span>
+
+  <span style="color:#da77f2;font-weight:700">✻ </span><span style="opacity:.6;font-style:italic">Ear</span><span style="opacity:.6;font-style:italic">lier</span><span style="opacity:.6;font-style:italic"> I l</span><span style="opacity:.6;font-style:italic">earn</span><span style="opacity:.6;font-style:italic">ed w</span><span style="opacity:.6;font-style:italic">ho u</span><span style="opacity:.6;font-style:italic">ses </span><span style="opacity:.6;font-style:italic">add(</span><span style="opacity:.6;font-style:italic">); I</span><span style="opacity:.6;font-style:italic"> wil</span><span style="opacity:.6;font-style:italic">l re</span><span style="opacity:.6;font-style:italic">-rea</span><span style="opacity:.6;font-style:italic">d st</span><span style="opacity:.6;font-style:italic">ep 2</span><span style="opacity:.6;font-style:italic"> in </span><span style="opacity:.6;font-style:italic">full</span><span style="opacity:.6;font-style:italic"> ins</span><span style="opacity:.6;font-style:italic">tead</span><span style="opacity:.6;font-style:italic"> of </span><span style="opacity:.6;font-style:italic">sear</span><span style="opacity:.6;font-style:italic">chin</span><span style="opacity:.6;font-style:italic">g ag</span><span style="opacity:.6;font-style:italic">ain.</span>
+<span style="color:#868e96">      ⏱ agent: 57.7s  ttft 45.79s  4.2 tok/s gen  ctx 1.8k/8.2k (22%)</span>
+
+  <span style="color:#66d9e8;font-weight:700">●</span> <span style="font-weight:700">recall_step</span>(n=2)
+      <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> <span style="color:#868e96">0.0s</span>
+        # step 2: find_callers({&quot;symbol&quot;: &quot;add&quot;}) ok
+        pkg/core.py:9 Calculator.total
+        pkg/util.py:4 double
+        tests/test_core.py:4 test_add
+<span style="color:#868e96">      ⏱ agent: 63.7s  ttft 47.32s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)</span>
+
+  <span style="color:#69db7c;font-weight:700">✔ done</span>  <span style="color:#868e96">1 step · 0s · 135 tok</span>
+  <span style="color:#868e96">│</span> From what I learned earlier (no new search needed): test_add uses add; double uses add; Calculator.total uses add. add() itself is now fixed and verified.
+<span style="color:#868e96">────────────────────────────────────────────────────────────────────────────────────────────────────</span>
+ctx <span style="color:#69db7c">23%</span> (1.9k/8.2k) │ 4.2 tok/s │ ttft 47.32s │ 10 calls · avg 4.2 tok/s · 601 tok<span style="color:#868e96"> │ ask │ 8 steps in session</span>
+
+<span style="color:#66d9e8;font-weight:700">nsoh·ask ❯ </span>!ls pkg
+<span style="color:#868e96">  $ ls pkg</span><span style="color:#868e96">   (in /tmp/nsoh-demo-uoyc1ev9)</span>
+  <span style="color:#868e96">│ </span>__init__.py
+  <span style="color:#868e96">│ </span>core.py
+  <span style="color:#868e96">│ </span>util.py
+  <span style="color:#868e96">⎿</span> <span style="color:#69db7c">✓</span> exit 0 · 0.0s
+
+<span style="color:#66d9e8;font-weight:700">nsoh·ask ❯ </span>/diff
+<span style="font-weight:700"># agent — 1 verified edit(s) in this session: fix add: return the sum</span>
+diff --git a/pkg/core.py b/pkg/core.py
+index af76714..e4699bd 100644
+--- a/pkg/core.py
++++ b/pkg/core.py
+<span style="color:#66d9e8">@@ -1,6 +1,6 @@</span>
+ def add(a, b):
+     &quot;&quot;&quot;Add two numbers.&quot;&quot;&quot;
+<span style="color:#ff6b6b">-    return a - b</span>
+<span style="color:#69db7c">+    return a + b</span>
+ 
+ 
+ class Calculator:
+
+
+<span style="color:#66d9e8;font-weight:700">nsoh·ask ❯ </span>/apply
+<span style="color:#69db7c">✔ applied agent: +1/-1 in pkg/core.py</span>
+
+<span style="color:#66d9e8;font-weight:700">nsoh·ask ❯ </span>/mode plan
+plan: the agent is strictly read-only and ends with a plan
+
+<span style="color:#74c0fc;font-weight:700">nsoh·plan ◇ </span>/facts
+- `python -c &quot;from pkg import Calculator; print(Calculator().total([1, 2, 3]))&quot;` exited 0 (sandbox)  (step 7 shell)
+- edited pkg/core.py — fix add: return the sum (verified)  (step 5 edit)
+- [3 earlier item(s) invalidated because files changed]
+<span style="font-weight:700">
+learned relationships</span>
+- test_add uses add  (step 2 find_callers)
+- double uses add  (step 2 find_callers)
+- Calculator.total uses add  (step 2 find_callers)
+
+<span style="color:#74c0fc;font-weight:700">nsoh·plan ◇ </span>/sessions
+* 1  20261127-035351  2 turns · 8 steps   why does Calculator.total return the wrong sum? fix it and p
+
+<span style="color:#74c0fc;font-weight:700">nsoh·plan ◇ </span>/quit
+<span style="color:#868e96">bye. session 20261127-035351 saved — `nsoh -c` continues it (the agent keeps what it learned).</span>
+</pre>

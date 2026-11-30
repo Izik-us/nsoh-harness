@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "nsoh": {
+      "type": "stdio",
+      "command": "nsoh",
+      "args": ["--repo", "${workspaceFolder}", "mcp"]
+    }
+  }
+}

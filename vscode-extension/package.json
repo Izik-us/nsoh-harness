@@ -1,0 +1,34 @@
+{
+  "name": "nsoh-vscode",
+  "displayName": "NSOH Agent",
+  "description": "Local-model coding agent with verified edits, live metrics, and structural code tools (via the NSOH harness).",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "nsoh.ask", "title": "NSOH: Ask Agent" },
+      { "command": "nsoh.askSelection", "title": "NSOH: Ask About Selection / Diagnostics" },
+      { "command": "nsoh.run", "title": "NSOH: Run Verified Task (full pipeline)" },
+      { "command": "nsoh.status", "title": "NSOH: Show Status & Metrics" },
+      { "command": "nsoh.showPatch", "title": "NSOH: Show Sandbox Patch" },
+      { "command": "nsoh.applyPatch", "title": "NSOH: Apply Verified Edits to Workspace" },
+      { "command": "nsoh.undo", "title": "NSOH: Discard Sandbox Edits" },
+      { "command": "nsoh.restart", "title": "NSOH: Restart Harness" }
+    ],
+    "keybindings": [
+      { "command": "nsoh.ask", "key": "ctrl+alt+n", "mac": "cmd+alt+n" },
+      { "command": "nsoh.askSelection", "key": "ctrl+alt+m", "mac": "cmd+alt+m", "when": "editorHasSelection" }
+    ],
+    "configuration": {
+      "title": "NSOH",
+      "properties": {
+        "nsoh.command": { "type": "string", "default": "nsoh", "description": "Path to the nsoh executable (pip install -e . puts it on PATH)." },
+        "nsoh.model": { "type": "string", "default": "", "description": "Ollama model, e.g. gemma4:12b. Empty = .nsoh/config.json default." },
+        "nsoh.numCtx": { "type": "number", "default": 8192, "description": "Context window the harness plans against." }
+      }
+    }
+  }
+}

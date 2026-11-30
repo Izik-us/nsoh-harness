@@ -1,0 +1,177 @@
+"""Disposable git sandbox: private copy of the repo + private git history for reset/diff/commit."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import stat
+from pathlib import Path
+
+from ..index.store import SKIP_DIRS
+from ..textio import normalize_newlines, read_text, write_patch
+from ..util import run
+
+MAX_COPY_BYTES = 3_000_000
+
+
+def _remove_readonly(func, path, _exc_info):
+    os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    func(path)
+
+
+class SandboxError(RuntimeError):
+    pass
+
+
+class Sandbox:
+    def __init__(self, repo: Path, state_dir: Path, name: str):
+        if not name or name in (".", "..") or "/" in name or "\\" in name or Path(name).name != name:
+            raise SandboxError(f"invalid sandbox name: {name!r}")
+        self.repo, self.path = Path(repo), Path(state_dir) / "sandboxes" / name
+        self.skipped_big: list[str] = []
+        self.skipped_symlinks: list[str] = []
+        self.base = ""
+
+    def _git(self, *args, check=True, exact=False) -> str:
+        rc, out = run(["git", *args], self.path, timeout=120, exact=exact)
+        if check and rc != 0:
+            raise SandboxError(f"git {' '.join(args)} failed: {out[:300]}")
+        return out
+
+    def create(self) -> "Sandbox":
+        if shutil.which("git") is None:
+            raise SandboxError("git is required for the sandbox")
+        if self.path.exists() or self.path.is_symlink():
+            raise SandboxError(f"sandbox path already exists; refusing to replace it: {self.path}")
+        try:
+            return self._create()
+        except Exception:
+            self.cleanup()
+            raise
+
+    def _create(self) -> "Sandbox":
+        state_dir = self.path.parent.parent.resolve()   # never copy the harness's own state dir (any name)
+        for dp, dn, fn in os.walk(self.repo):
+            kept = []
+            for d in dn:
+                src_dir = Path(dp) / d
+                if src_dir.is_symlink():
+                    self.skipped_symlinks.append(src_dir.relative_to(self.repo).as_posix())
+                elif d not in SKIP_DIRS and not d.endswith(".egg-info") and src_dir.resolve() != state_dir:
+                    kept.append(d)
+            dn[:] = kept
+            out = self.path / Path(dp).relative_to(self.repo)
+            out.mkdir(parents=True, exist_ok=True)
+            for f in fn:
+                src = Path(dp) / f
+                try:
+                    if src.is_symlink():
+                        self.skipped_symlinks.append(src.relative_to(self.repo).as_posix())
+                        continue
+                    if src.stat().st_size > MAX_COPY_BYTES:
+                        self.skipped_big.append(src.relative_to(self.repo).as_posix())
+                        continue
+                    shutil.copy2(src, out / f)
+                except OSError as e:
+                    raise SandboxError(f"unable to copy {src} into sandbox: {e}") from e
+        self._git("init", "-q")
+        self._git("config", "user.email", "nsoh@local")
+        self._git("config", "user.name", "nsoh")
+        for k, v in (("core.quotepath", "false"), ("core.autocrlf", "false"), ("core.safecrlf", "false"),
+                     ("core.precomposeunicode", "false"), ("i18n.commitEncoding", "utf-8")):
+            self._git("config", k, v, check=False)      # unicode filenames stay readable; CRLF files are not rewritten
+        self._git("add", "-A")
+        self._git("commit", "-qm", "base", "--no-gpg-sign", "--allow-empty")
+        self.base = self.head()
+        return self
+
+    def head(self) -> str:
+        return self._git("rev-parse", "HEAD").strip()
+
+    def reset(self):
+        self._git("reset", "-q", "--hard", "HEAD")
+        self._git("clean", "-fdq")
+
+    def stage(self):
+        self._git("add", "-A")
+
+    def diff(self) -> str:
+        self.stage()
+        files = self.changed_files()
+        return self._git("diff", "--cached", "HEAD", "--", *files) if files else ""
+
+    def changed_files(self) -> list[str]:
+        self.stage()
+        return [l for l in self._git("diff", "--cached", "--name-only", "HEAD").split("\n")
+                if l and "__pycache__/" not in l and not l.endswith(".pyc")]
+
+    def changes(self) -> dict[str, tuple[str | None, str | None]]:
+        """file -> (old, new) for every changed file vs HEAD."""
+        out = {}
+        for f in self.changed_files():
+            rc, old = run(["git", "show", f"HEAD:{f}"], self.path)
+            p = self.path / f
+            out[f] = (normalize_newlines(old) if rc == 0 else None, read_text(p) if p.exists() else None)
+        return out
+
+    def changed_ranges(self) -> dict[str, list[tuple[int, int]]]:
+        self.stage()
+        res: dict[str, list[tuple[int, int]]] = {}
+        cur = None
+        for l in self._git("diff", "--cached", "-U0", "HEAD").split("\n"):
+            if l.startswith("+++ b/"):
+                cur = l[6:]
+                res.setdefault(cur, [])
+            m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", l)
+            if m and cur:
+                a, n = int(m.group(1)), int(m.group(2) or 1)
+                res[cur].append((a, a + max(n, 1) - 1))
+        return res
+
+    def stash(self):
+        self.stage()
+        self._git("stash", "push", "-q", "--include-untracked", check=False)
+
+    def unstash(self):
+        self._git("stash", "pop", "-q", check=False)
+
+    def commit(self, msg: str) -> str:
+        self.stage()
+        self._git("commit", "-qm", msg, "--no-gpg-sign", "--allow-empty")
+        return self.head()
+
+    def patch_since_base(self) -> str:
+        return self._git("diff", self.base, "HEAD", exact=True)
+
+    def cleanup(self):
+        if self.path.is_symlink():
+            raise SandboxError(f"refusing to remove sandbox symlink: {self.path}")
+        if self.path.exists():
+            try:
+                shutil.rmtree(self.path, onerror=_remove_readonly)
+            except OSError as e:
+                raise SandboxError(f"unable to remove sandbox {self.path}: {e}") from e
+
+
+def apply_patch_to_repo(repo: Path, patch: str) -> tuple[bool, str]:
+    if not patch.strip():
+        return True, "empty patch"
+    import os
+    import tempfile
+    fd, name = tempfile.mkstemp(suffix=".patch")
+    os.close(fd)
+    try:
+        write_patch(name, patch)                        # byte-exact, whatever encodings the touched files use
+        # Patch application must not inherit a user's global line-ending
+        # conversion settings. The patch carries the exact working-tree bytes.
+        git = ["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false"]
+        rc, out = run([*git, "apply", "--check", name], repo)
+        if rc != 0:
+            return False, out
+        rc, out = run([*git, "apply", name], repo)
+        return rc == 0, out
+    finally:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass

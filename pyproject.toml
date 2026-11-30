@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nsoh"
+version = "0.4.0"
+description = "Dynamic Neuro-Symbolic Orchestration Harness for small local models on large repositories"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+nsoh = "nsoh.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["nsoh*"]
+
+[tool.setuptools.package-data]
+nsoh = ["profiles/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

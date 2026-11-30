@@ -1,0 +1,62 @@
+# NSOH runtime data (sessions, indexes, caches, sandboxes, local config)
+.nsoh/
+
+# Python builds and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg
+*.egg-info/
+build/
+dist/
+eggs/
+.eggs/
+wheels/
+pip-wheel-metadata/
+
+# Virtual environments and local secrets
+.venv/
+venv/
+ENV/
+.env
+.env.*
+!.env.example
+
+# Test, lint, type-check, and coverage caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyre/
+.pytype/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Node / VS Code extension build artifacts
+**/node_modules/
+vscode-extension/out/
+vscode-extension/dist/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Editor and operating-system files
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
+*.pre-*

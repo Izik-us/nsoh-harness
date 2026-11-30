@@ -1,0 +1,158 @@
+demo: scripted model, real harness. Model timings below are SIMULATED (~4 tok/s); everything else is the real code path.
+indexing repository and creating sandbox…
+  ◉──◉   NSOH 0.3.0 · neuro-symbolic agent harness
+  │╲╱│   demo-model (scripted) · window 8192 · pack 4500 tok
+  ◉──◉   nsoh-demo-uoyc1ev9 · 4 files · 12 symbols · 24 tools
+        mode ask · session 20261127-035351 · memory: 0 facts, 0 relations, 0 notes
+  tip: /mode plan makes the agent read-only · /mode auto stops it asking before shell commands
+
+nsoh·ask ❯ why does Calculator.total return the wrong sum? fix it and prove it
+      ⏱ rag-plan: 8.0s  ttft 2.76s  4.2 tok/s gen  ctx 127/8.2k (2%)
+  ⌕ retrieval plan · symbols ['Calculator.total'] · queries ['total sum add']
+
+  ✻ total() just delegates to add(), so I will read add() before blaming total().
+      ⏱ agent: 66.4s  ttft 38.26s  4.2 tok/s gen  ctx 1.6k/8.2k (19%)
+    ◇ hypothesis h1  add() subtracts instead of adding
+
+  ● search_code(query="add two numbers")
+      ⎿ ✓ 0.0s
+        pkg/core.py::add — def add(a, b)
+  ┊ ● find_callers(symbol="add")  [batched]
+      ⎿ ✓ 0.0s
+        pkg/core.py:9 Calculator.total
+        pkg/util.py:4 double
+        tests/test_core.py:4 test_add
+  ┊ ● find_callees(symbol="Calculator.total")  [batched]
+      ⎿ ✓ 0.0s
+        pkg/core.py:1 add
+
+  ✻ Reading add() settles it.
+      ⏱ agent: 53.2s  ttft 44.42s  4.2 tok/s gen  ctx 1.7k/8.2k (21%)
+
+  ● read_symbol(symbol="pkg/core.py::add")
+      ⎿ ✓ 0.0s
+        # pkg/core.py:1-3 [add]
+        def add(a, b):
+            """Add two numbers."""
+            return a - b
+
+  ✻ `return a - b` is the bug, which supports the hypothesis. One-line fix.
+      ⏱ agent: 71.3s  ttft 45.82s  4.2 tok/s gen  ctx 1.8k/8.2k (23%)
+    ＋ h1 supports (step 2, now 0.70)  add() returns a - b
+
+  ● edit(title="fix add: return the sum", 1 edit(s))
+        ┆ edit 1: pkg/core.py
+        ┆ -     return a - b
+        ┆ +     return a + b
+      ⎿ ✓ 0.3s
+        ✦ VERIFIED and committed (2 changed lines in ['pkg/core.py']). checks: syntax✓ scope✓ lint✓(skip) graph✓ tests✓ contracts✓(skip)
+        diff --git a/pkg/core.py b/pkg/core.py
+        index af76714..e4699bd 100644
+        --- a/pkg/core.py
+        +++ b/pkg/core.py
+        @@ -1,6 +1,6 @@
+         def add(a, b):
+             """Add two numbers."""
+        -    return a - b
+        +    return a + b
+         
+         
+         class Calculator:
+        
+
+  ✻ The edit verified; I will run the whole suite to be sure nothing else moved.
+      ⏱ agent: 59.9s  ttft 48.24s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)
+
+  ● run_tests(paths=["tests"])
+      ⎿ ✓ 0.2s
+        PASSED
+        ...                                                                      [100%]
+        3 passed in 0.01s
+        
+
+  ✻ A last end-to-end probe with real numbers.
+      ⏱ agent: 63.0s  ttft 48.92s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)
+
+  ● shell(command="python -c \"from pkg import Calculator; print(Calculator().total([1, 2, 3]))\"")
+
+  ╭─ permission ────────────────────────────────────────
+  │ ⚠ the agent wants to run a shell command in the sandbox copy:
+  │   python -c "from pkg import Calculator; print(Calculator().total([1, 2, 3]))"
+  ╰─ [y] once  [a] always for 'python'  [A] allow everything  [n] no  [N] never for 'python'
+  allow? ❯ y
+      │ 6
+      ⎿ ✓ exit 0 · 0.0s · sandbox
+      ⏱ agent: 68.7s  ttft 51.05s  4.2 tok/s gen  ctx 2.0k/8.2k (25%)
+
+  ✔ done  7 steps · 1s · 466 tok
+  │ Calculator.total was correct; the bug was in add(), which returned a - b. Fixed to a + b (verified: syntax, scope, lint, call graph, tests). total([1, 2, 3]) now prints 6.
+
+  ✦ 1 verified edit(s) committed in the sandbox (1 total).  /diff to review · /apply to write to your repo · /undo to discard
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ctx 25% (2.0k/8.2k) │ 4.2 tok/s │ ttft 51.05s │ 7 calls · avg 4.2 tok/s · 466 tok │ ask │ 7 steps in session
+
+nsoh·ask ❯ @pkg/util.py who else calls add()? check what you already learned before searching again
+  ⊕ attached pkg/util.py:1-6
+      ⏱ rag-plan: 6.7s  ttft 2.92s  4.2 tok/s gen  ctx 127/8.2k (2%)
+  ⌕ retrieval plan · symbols [] · queries ['add callers']
+
+  ✻ Earlier I learned who uses add(); I will re-read step 2 in full instead of searching again.
+      ⏱ agent: 57.7s  ttft 45.79s  4.2 tok/s gen  ctx 1.8k/8.2k (22%)
+
+  ● recall_step(n=2)
+      ⎿ ✓ 0.0s
+        # step 2: find_callers({"symbol": "add"}) ok
+        pkg/core.py:9 Calculator.total
+        pkg/util.py:4 double
+        tests/test_core.py:4 test_add
+      ⏱ agent: 63.7s  ttft 47.32s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)
+
+  ✔ done  1 step · 0s · 135 tok
+  │ From what I learned earlier (no new search needed): test_add uses add; double uses add; Calculator.total uses add. add() itself is now fixed and verified.
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ctx 23% (1.9k/8.2k) │ 4.2 tok/s │ ttft 47.32s │ 10 calls · avg 4.2 tok/s · 601 tok │ ask │ 8 steps in session
+
+nsoh·ask ❯ !ls pkg
+  $ ls pkg   (in /tmp/nsoh-demo-uoyc1ev9)
+  │ __init__.py
+  │ core.py
+  │ util.py
+  ⎿ ✓ exit 0 · 0.0s
+
+nsoh·ask ❯ /diff
+# agent — 1 verified edit(s) in this session: fix add: return the sum
+diff --git a/pkg/core.py b/pkg/core.py
+index af76714..e4699bd 100644
+--- a/pkg/core.py
++++ b/pkg/core.py
+@@ -1,6 +1,6 @@
+ def add(a, b):
+     """Add two numbers."""
+-    return a - b
++    return a + b
+ 
+ 
+ class Calculator:
+
+
+nsoh·ask ❯ /apply
+✔ applied agent: +1/-1 in pkg/core.py
+
+nsoh·ask ❯ /mode plan
+plan: the agent is strictly read-only and ends with a plan
+
+nsoh·plan ◇ /facts
+- `python -c "from pkg import Calculator; print(Calculator().total([1, 2, 3]))"` exited 0 (sandbox)  (step 7 shell)
+- edited pkg/core.py — fix add: return the sum (verified)  (step 5 edit)
+- [3 earlier item(s) invalidated because files changed]
+
+learned relationships
+- test_add uses add  (step 2 find_callers)
+- double uses add  (step 2 find_callers)
+- Calculator.total uses add  (step 2 find_callers)
+
+nsoh·plan ◇ /sessions
+* 1  20261127-035351  2 turns · 8 steps   why does Calculator.total return the wrong sum? fix it and p
+
+nsoh·plan ◇ /quit
+bye. session 20261127-035351 saved — `nsoh -c` continues it (the agent keeps what it learned).

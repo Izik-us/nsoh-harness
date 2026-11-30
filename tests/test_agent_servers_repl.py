@@ -1,0 +1,133 @@
+import io
+import json
+
+from nsoh.agent import AgentLoop
+from nsoh.config import HarnessConfig
+from nsoh.llm.client import ScriptedLLM
+from nsoh.mcp_server import McpServer
+from nsoh.memory.manager import MemoryManager
+from nsoh.repl import Repl
+from nsoh.rpc import RpcServer
+from nsoh.telemetry import Telemetry
+from nsoh.tools.builtin import default_registry
+from nsoh.workspace import Workspace
+
+FIX = {"edits": [{"file": "pkg/core.py", "search": "    return a - b", "replace": "    return a + b"}], "title": "fix add"}
+
+
+def act(tool, args=None, thought="t", graph=None):
+    return {"thought": thought, "graph": graph or [], "action": {"tool": tool, "args": args or {}}}
+
+
+def agent(toy, script, rag=False):
+    cfg = HarnessConfig.load(toy, require_read_before_edit=False)
+    llm = ScriptedLLM(script)
+    ws = Workspace(cfg, llm)
+    mem = MemoryManager(cfg)
+    events = []
+    return AgentLoop(ws, llm, default_registry(), mem, cfg, on_event=lambda k, d: events.append(k), use_rag=rag), ws, mem, llm, events
+
+
+def test_agent_reads_edits_verifies_finishes(toy):
+    ag, ws, mem, llm, ev = agent(toy, [
+        act("read_symbol", {"symbol": "pkg/core.py::add"}, graph=[{"op": "add", "kind": "hypothesis", "text": "add subtracts", "parent": "g1"}]),
+        act("edit", FIX, graph=[{"op": "evidence", "id": "h1", "stance": "supports", "text": "source shows a - b", "source": 1}]),
+        act("final", {"answer": "fixed add"})])
+    res = ag.run("why does total return the wrong value?")
+    assert res.ok and res.final == "fixed add" and "return a + b" in res.patch and ws.commits == ["fix add"]
+    assert ag.got.nodes["h1"].score > 0.65
+    assert any(f.stale for f in mem.ledger.facts)                       # read_symbol fact invalidated by the edit
+    assert any("edited pkg/core.py" in f.text and not f.stale for f in mem.ledger.facts)
+    assert "return a - b" in (toy / "pkg/core.py").read_text()          # real repo untouched
+    ws.close()
+
+
+def test_failed_edit_is_rolled_back_and_explained(toy):
+    bad = {"edits": [{"file": "pkg/core.py", "search": "    return a - b", "replace": "    return a * b"}]}
+    ag, ws, mem, llm, ev = agent(toy, [act("edit", bad), act("final", {"answer": "gave up"})])
+    res = ag.run("fix add")
+    assert res.steps[0].ok is False and "REJECTED" in res.steps[0].obs and "test_add" in res.steps[0].obs
+    assert not ws.commits and res.patch == ""
+    ws.close()
+
+
+def test_loop_and_invalid_json_guards(toy):
+    ag, ws, *_ = agent(toy, [act("search_code", {"query": "add"})])
+    assert ag.run("x", max_steps=10).stopped == "loop"
+    ws.close()
+    ag, ws, *_ = agent(toy, ["garbage"])
+    assert ag.run("x").stopped == "invalid-json"
+    ws.close()
+
+
+def test_duplicate_read_points_to_gathered_result_and_recall(toy):
+    ag, ws, _, llm, _ = agent(toy, [
+        act("read_file", {"path": "pkg/core.py"}),
+        act("read_file", {"path": "pkg/core.py"}),
+        act("final", {"answer": "The file was already read; I used the stored result."}),
+    ])
+    res = ag.run("summarize the relevant source")
+    repeated = llm.calls[2]["messages"][1]["content"]
+    assert res.ok and res.stopped == "final"
+    assert "GATHERED EVIDENCE INDEX" in repeated and "pkg/core.py" in repeated
+    assert "recall_step(n=1)" in repeated and "Do not reread it" in repeated
+    assert "DUPLICATE REQUEST" in res.steps[1].obs
+    assert "return a - b" not in res.steps[1].obs
+    ws.close()
+
+
+def test_rag_plan_runs_first(toy):
+    ag, ws, mem, llm, ev = agent(toy, [{"queries": ["add"], "symbols": ["Calculator.total"]}, act("final", {"answer": "ok"})], rag=True)
+    assert ag.run("explain total").ok and "plan" in ev and ev.index("plan") < ev.index("thinking")
+    assert "RETRIEVED CARDS" in llm.calls[1]["messages"][1]["content"]
+    ws.close()
+
+
+def test_mcp_server(toy):
+    cfg = HarnessConfig.load(toy)
+    reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_code", "arguments": {"query": "mean of list"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "edit", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "nope"}]
+    out = io.StringIO()
+    srv = McpServer(cfg, None, io.StringIO("\n".join(map(json.dumps, reqs)) + "\n"), out)
+    srv.serve()
+    r = {m["id"]: m for m in map(json.loads, out.getvalue().strip().split("\n"))}
+    assert r[1]["result"]["protocolVersion"] == "2025-06-18" and len(r) == 5            # notification gets no reply
+    names = {t["name"] for t in r[2]["result"]["tools"]}
+    assert "search_code" in names and "edit" not in names and "nsoh_ask" not in names
+    assert "Calculator.mean" in r[3]["result"]["content"][0]["text"] and not r[3]["result"]["isError"]
+    assert r[4]["result"]["isError"] and r[5]["error"]["code"] == -32601
+    assert "nsoh_ask" in {t["name"] for t in McpServer(cfg, ScriptedLLM([{}])).tool_list()}
+    srv.ws.close()
+
+
+def test_rpc_server(toy):
+    cfg = HarnessConfig.load(toy)
+    llm = ScriptedLLM([{"queries": ["x"]}, act("search_code", {"query": "add"}), act("final", {"answer": "42"})])
+    reqs = [{"id": 1, "method": "status"}, {"id": 2, "method": "find", "params": {"query": "mean"}},
+            {"id": 3, "method": "ask", "params": {"task": "what is add?", "editor": {"file": "pkg/core.py", "diagnostics": [{"line": 3, "message": "x"}]}}},
+            {"id": 4, "method": "bogus"}, {"id": 5, "method": "shutdown"}]
+    out = io.StringIO()
+    RpcServer(cfg, llm, Telemetry(), io.StringIO("\n".join(map(json.dumps, reqs)) + "\n"), out).serve()
+    msgs = [json.loads(l) for l in out.getvalue().strip().split("\n")]
+    res = {m["id"]: m for m in msgs if "id" in m}
+    assert res[1]["result"]["symbols"] > 5 and "Calculator.mean" in res[2]["result"]["output"]
+    assert res[3]["result"]["answer"] == "42" and res[3]["result"]["steps"] == 1
+    assert "unknown method" in res[4]["error"]["message"] and any(m.get("event") == "step" for m in msgs)
+    assert "pkg/core.py" in llm.calls[1]["messages"][1]["content"]             # editor context reached the prompt
+
+
+def test_repl_session(toy):
+    cfg = HarnessConfig.load(toy)
+    llm = ScriptedLLM([{"queries": ["add"]}, act("read_symbol", {"symbol": "pkg/core.py::add"}), act("final", {"answer": "add subtracts"})])
+    lines = iter(["/find mean", "/tools", "what does add do?", "/facts", "/memory", "/ctx", "/status", "/set pack_budget 3000", "/bogus", "/quit"])
+    out = io.StringIO()
+    Repl(cfg, llm, Telemetry(), out, lambda prompt="": next(lines), color=False).start(warm=False)
+    text = out.getvalue()
+    for needle in ["NSOH 0.4", "Calculator.mean", "read_symbol(", "add subtracts", "pack_budget = 3000",
+                   "unknown command /bogus", "no model calls yet", "calls"]:
+        assert needle in text, needle
+    assert "working_facts" in text

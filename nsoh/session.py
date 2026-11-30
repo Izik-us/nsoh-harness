@@ -1,0 +1,191 @@
+"""Conversation session: what you asked, what the agent did, the reasoning graph, and every tool result IN FULL.
+
+A session survives across messages (the agent no longer starts from a blank page each time) and across restarts
+(`nsoh -c` / `/resume`). The model only ever sees a bounded digest of it; the full record stays on disk and is
+available on demand through the `recall_step` tool and the `/expand` command."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+from .reasoning.got import ThoughtGraph
+from .textio import read_json, scrub, write_json
+
+MAX_STORED = 200_000        # per-step cap on what is stored on disk (not what is shown)
+
+
+def _first_sentence(t: str, n: int) -> str:
+    t = " ".join(t.split())
+    m = re.match(r"(.+?[.!?])(\s|$)", t)
+    s = m.group(1) if m else t
+    return s if len(s) <= n else s[:n].rstrip() + "…"
+
+
+class Session:
+    def __init__(self, path: Path | None = None, sid: str | None = None):
+        self.id = sid or time.strftime("%Y%m%d-%H%M%S")
+        self.path = Path(path) if path else None
+        self.created = time.time()
+        self.turns: list[dict] = []
+        self.steps: list[dict] = []
+        self.got: ThoughtGraph | None = None
+        self.step_no = 0
+        self.usage = {"calls": 0, "prompt_tokens": 0, "gen_tokens": 0}
+
+    # ------------------------------------------------------------ construction
+    @classmethod
+    def new(cls, state_dir: Path) -> "Session":
+        d = Path(state_dir) / "sessions"
+        d.mkdir(parents=True, exist_ok=True)
+        s = cls(None)
+        s.path = d / f"{s.id}.json"
+        n = 1
+        while s.path.exists():
+            n += 1
+            s.id = f"{time.strftime('%Y%m%d-%H%M%S')}-{n}"
+            s.path = d / f"{s.id}.json"
+        return s
+
+    @classmethod
+    def load(cls, path: Path) -> "Session":
+        d = read_json(path)
+        if not isinstance(d, dict) or "id" not in d:
+            raise ValueError(f"unreadable session file {path}")
+        s = cls(path, d["id"])
+        s.created, s.turns, s.steps, s.step_no = d.get("created", 0), d.get("turns", []), d.get("steps", []), d.get("step_no", 0)
+        raw_usage = d.get("usage", {})
+        if isinstance(raw_usage, dict):
+            s.usage = {key: max(0, raw_usage.get(key, 0)) if isinstance(raw_usage.get(key, 0), int)
+                       and not isinstance(raw_usage.get(key, 0), bool) else 0
+                       for key in ("calls", "prompt_tokens", "gen_tokens")}
+        if d.get("graph"):
+            s.got = ThoughtGraph.from_json(d["graph"])
+        return s
+
+    @staticmethod
+    def list(state_dir: Path) -> list[dict]:
+        out = []
+        for f in sorted((Path(state_dir) / "sessions").glob("*.json"), reverse=True):
+            try:
+                d = read_json(f)
+            except OSError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            t = d.get("turns", [])
+            out.append({"id": d.get("id", f.stem), "path": f, "turns": len(t), "steps": len(d.get("steps", [])),
+                        "title": (t[0]["task"] if t else "(empty)"), "mtime": f.stat().st_mtime})
+        return out
+
+    @classmethod
+    def resolve(cls, state_dir: Path, ref: str | None) -> "Session | None":
+        items = cls.list(state_dir)
+        items = [i for i in items if i["turns"]] or items
+        if not items:
+            return None
+        if not ref or ref == "last":
+            return cls.load(items[0]["path"])
+        if ref.isdigit() and 1 <= int(ref) <= len(items):
+            return cls.load(items[int(ref) - 1]["path"])
+        for i in items:
+            if i["id"].startswith(ref):
+                return cls.load(i["path"])
+        return None
+
+    # ------------------------------------------------------------ recording
+    def graph(self, goal: str) -> ThoughtGraph:
+        if self.got is None:
+            self.got = ThoughtGraph(goal)
+        return self.got
+
+    def begin_turn(self, task: str) -> dict:
+        t = {"n": len(self.turns) + 1, "task": task, "ts": time.time(), "first_step": self.step_no + 1,
+             "answer": "", "stopped": "", "secs": 0.0, "edits": []}
+        self.turns.append(t)
+        return t
+
+    def end_turn(self, answer: str, stopped: str, secs: float, edits: list[str]):
+        if self.turns:
+            self.turns[-1].update(answer=answer, stopped=stopped, secs=round(secs, 1), edits=edits, last_step=self.step_no)
+        self.save()
+
+    def record_usage(self, prompt_tokens: int, gen_tokens: int):
+        self.usage["calls"] += 1
+        self.usage["prompt_tokens"] += max(0, prompt_tokens)
+        self.usage["gen_tokens"] += max(0, gen_tokens)
+
+    def record_step(self, st) -> None:
+        self.steps.append({"n": st.n, "turn": len(self.turns), "tool": st.tool, "args": st.args, "ok": st.ok,
+                           "thought": st.thought, "secs": round(st.secs, 2),
+                           "obs": scrub(st.obs[:MAX_STORED]), "display": scrub((st.display or "")[:MAX_STORED]), "ev": getattr(st, "ev", "")})
+        self.step_no = max(self.step_no, st.n)
+        self.save()
+
+    def step(self, n: int) -> dict | None:
+        return next((s for s in self.steps if s["n"] == n), None)
+
+    # ------------------------------------------------------------ what the MODEL sees (bounded digest)
+    def conversation_block(self, max_chars: int = 12000, exclude_current: bool = True) -> str:
+        done = self.turns[:-1] if exclude_current else list(self.turns)
+        done = [t for t in done if t.get("answer") or t.get("stopped")]
+        if not done:
+            return ""
+        lines, recent = [], done[-2:]
+        for t in done[:-2]:
+            e = f" [edited: {', '.join(t['edits'])}]" if t.get("edits") else ""
+            lines.append(f"[{t['n']}] asked: {_first_sentence(t['task'], 110)} -> {_first_sentence(t.get('answer', ''), 150)}{e}")
+        for t in recent:
+            e = f"\n    edits: {', '.join(t['edits'])}" if t.get("edits") else ""
+            lines.append(f"[{t['n']}] you asked: {_first_sentence(t['task'], 300)}\n    outcome ({t.get('stopped') or 'final'}, steps {t.get('first_step')}-{t.get('last_step', '?')}): "
+                         f"{' '.join(t.get('answer', '').split())[:520]}{e}")
+        txt = "# CONVERSATION SO FAR (full step output: recall_step(n))\n" + "\n".join(lines)
+        if len(txt) > max_chars:                                  # drop oldest digests first
+            head = txt.split("\n", 1)[0]
+            body = lines
+            while body and len(head) + 1 + sum(len(x) + 1 for x in body) > max_chars:
+                body = body[1:]
+            txt = head + "\n" + "\n".join(body)
+        return txt
+
+    # ------------------------------------------------------------ housekeeping
+    def compact(self, keep_turns: int = 2, store=None) -> dict:
+        """Shrink old bulky step output in THIS file, but never destroy it: the full text is archived in the evidence
+        store first (if one is given) and the step keeps the id, so recall_step can still return all of it."""
+        cutoff = self.turns[-keep_turns]["first_step"] if len(self.turns) > keep_turns else 0
+        freed = archived = 0
+        for s in self.steps:
+            if s["n"] < cutoff and len(s["obs"]) > 400 and "[compacted" not in s["obs"]:
+                full = s["display"] or s["obs"]
+                if store is not None:
+                    s["ev"] = s.get("ev") or store.put("step", f"session {self.id} step {s['n']} {s['tool']}", full)
+                    archived += 1
+                    tag = f"\n…[compacted; full output archived as {s['ev']}: recall_step({s['n']})]"
+                else:
+                    tag = "\n…[compacted: no archive was available, the rest of this output was dropped]"
+                freed += len(s["obs"]) + len(s["display"]) - 400
+                s["obs"], s["display"] = s["obs"][:400] + tag, ""
+        self.save()
+        return {"freed_chars": freed, "turns": len(self.turns), "archived": archived}
+
+    def save(self):
+        if not self.path:
+            return
+        write_json(self.path, {"id": self.id, "created": self.created, "turns": self.turns, "steps": self.steps,
+                               "step_no": self.step_no, "graph": self.got.to_json() if self.got else None,
+                               "usage": self.usage})
+
+    def to_markdown(self) -> str:
+        out = [f"# NSOH session {self.id}", ""]
+        for t in self.turns:
+            out += [f"## Turn {t['n']}: {t['task']}", ""]
+            for s in self.steps:
+                if s["turn"] == t["n"]:
+                    args = json.dumps(s["args"], ensure_ascii=False)
+                    out += [f"**step {s['n']}** `{s['tool']}` {args} — {'ok' if s['ok'] else 'FAILED'} ({s['secs']}s)"]
+                    if s["thought"]:
+                        out += [f"> {s['thought']}"]
+                    out += ["```", s["display"] or s["obs"], "```", ""]
+            out += [f"**Answer** ({t.get('stopped') or 'final'}, {t.get('secs', 0)}s):", "", t.get("answer", ""), ""]
+        return "\n".join(out)

@@ -1,0 +1,124 @@
+"""Typed tool registry. Works with ANY model: calls are decoded under a JSON schema (no native tool-calling needed)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from ..llm.client import validate
+from ..util import clip
+
+
+@dataclass
+class ToolContext:
+    ws: Any                       # Workspace
+    mem: Any                      # MemoryManager
+    cfg: Any
+    llm: Any = None
+    got: Any = None               # ThoughtGraph (agent sessions)
+    perms: Any = None             # Permissions (shell approval policy); None = deny anything that needs approval
+    session: Any = None           # Session (full step history for recall_step)
+    ask: Any = None               # callable(question, options) -> str : talk to the human
+    emit: Any = None              # callable(kind, data) : live events (shell output lines)
+
+
+@dataclass
+class ToolResult:
+    ok: bool
+    output: str
+    facts: list = field(default_factory=list)      # [(text, [files])] -> verified-fact ledger
+    relations: list = field(default_factory=list)  # [(subject, verb, object, [files])] -> learned relationships
+    display: str | None = None                     # untruncated output for the terminal (the model may see less)
+    mutated: bool | None = None                    # did this call change state? (None = infer from tool.readonly)
+    streamed: bool = False                         # output was already shown live
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    params: dict                  # name -> (type, required, description)
+    fn: Callable[[dict, ToolContext], ToolResult]
+    readonly: bool = True
+    local_only: bool = False      # needs a live session/user: never exposed through MCP
+
+    def spec(self) -> str:
+        a = ", ".join(f"{k}{'' if req else '?'}: {t}" for k, (t, req, _) in self.params.items())
+        return f"{self.name}({a}) — {self.description}"
+
+    def json_schema(self) -> dict:
+        properties = {}
+        for k, (typ, _, description) in self.params.items():
+            spec = {"type": typ if typ in ("integer", "array", "object", "boolean") else "string",
+                    "description": description}
+            if typ == "array":
+                spec["items"] = {
+                    "edits": {"type": "object", "required": ["file", "search", "replace"],
+                              "properties": {"file": {"type": "string"}, "search": {"type": "string"},
+                                             "replace": {"type": "string"}}, "additionalProperties": False},
+                    "expand": {"type": "object", "required": ["symbol"],
+                               "properties": {"symbol": {"type": "string"}, "rel": {"type": "string"}},
+                               "additionalProperties": False},
+                }.get(k, {"type": "string"})
+            properties[k] = spec
+        return {"type": "object", "properties": properties,
+                "required": [k for k, (_, req, _) in self.params.items() if req],
+                "additionalProperties": False}
+
+
+def _coerce(v, t: str):
+    if t == "integer" and isinstance(v, bool):
+        return v
+    if t == "integer" and isinstance(v, str) and v.strip().lstrip("-").isdigit():
+        return int(v)
+    if t == "array" and isinstance(v, str):
+        return [v]
+    if t == "string" and isinstance(v, (int, float)):
+        return str(v)
+    return v
+
+
+_PY = {"string": str, "integer": int, "array": list, "object": dict, "boolean": bool}
+
+
+class Registry:
+    def __init__(self, tools=()):
+        self.tools: dict[str, Tool] = {t.name: t for t in tools}
+
+    def register(self, t: Tool):
+        self.tools[t.name] = t
+
+    def names(self) -> list[str]:
+        return sorted(self.tools)
+
+    def specs(self, names=None) -> str:
+        return "\n".join(self.tools[n].spec() for n in (names or self.names()))
+
+    def call(self, name: str, args: dict, ctx: ToolContext, max_chars: int | None = None) -> ToolResult:
+        t = self.tools.get(name)
+        if t is None:
+            return ToolResult(False, f"unknown tool {name!r}; available: {', '.join(self.names())}")
+        if not isinstance(args, dict):
+            return ToolResult(False, f"bad arguments for {name}: expected an object")
+        args = dict(args or {})
+        unknown = sorted(set(args) - set(t.params))
+        errs = [f"unknown argument(s): {', '.join(unknown)}"] if unknown else []
+        for k, (typ, req, _) in t.params.items():
+            if k in args:
+                args[k] = _coerce(args[k], typ)
+                if (not isinstance(args[k], _PY.get(typ, object))
+                        or (typ == "integer" and isinstance(args[k], bool))):
+                    errs.append(f"`{k}` must be {typ}")
+            elif req:
+                errs.append(f"missing required `{k}`")
+        if errs:
+            return ToolResult(False, f"bad arguments for {name}: {'; '.join(errs)}. Signature: {t.spec()}")
+        schema_errs = validate(args, t.json_schema())
+        if schema_errs:
+            return ToolResult(False, f"bad arguments for {name}: {'; '.join(schema_errs[:3])}. Signature: {t.spec()}")
+        try:
+            r = t.fn(args, ctx)
+        except Exception as e:  # a crashing tool must not kill the agent loop
+            return ToolResult(False, f"{name} crashed: {type(e).__name__}: {e}")
+        if max_chars:                       # callers that must bound output (MCP) say so; the terminal never does
+            r.output = clip(r.output, max_chars)
+        return r

@@ -1,0 +1,375 @@
+"""APCM - Autonomous Prehensile Context Management (v0.4).
+
+v0.3 stored plenty but could not reliably present the right thing at the moment of decision: oversized functions were
+cut from the end, history lines were clipped to 120 chars, repair feedback to 2,600 chars, `/compact` deleted stored
+output, and a prompt that still did not fit was blindly sliced in the middle. v0.4 separates two things:
+
+  EVIDENCE   what happened (source, tool output, test logs, diffs): immutable, content-addressed, provenance-tracked,
+             never destroyed, retrievable in full and in pages by id (`E17`).
+  PRESENTATION what the model sees THIS step: assembled from sections with priorities, shrunk in explicit levels,
+             and accompanied by a CONTEXT MANIFEST that says what was reduced or left out and how to get it back.
+
+Around those two sits the "prehensile" part: a deterministic controller (outside the model's control) that
+
+  * classifies the task and picks a context POLICY (debug / edit / refactor / explain / math),
+  * assesses SUFFICIENCY ("have: target source; missing: reproduction, callers") and shows that to the model,
+  * enforces READ-BEFORE-EDIT (an edit that quotes code the model never read is refused with instructions),
+  * windows oversized source by relevance instead of truncating its tail (every elided range is addressable).
+
+Pure stdlib, no model calls.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from dataclasses import dataclass, field
+
+from .textio import scrub
+from .util import est_tokens, sha1, split_ident
+
+# =============================================================================================== evidence store
+
+
+class EvidenceStore:
+    """Append-only. Rows are never updated or deleted; `compact` in the session only references them."""
+
+    PAGE = 2400
+
+    def __init__(self, path):
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db.execute("""CREATE TABLE IF NOT EXISTS ev(
+            id INTEGER PRIMARY KEY, sha TEXT, kind TEXT, source TEXT, files TEXT, ts REAL, nchars INTEGER, text TEXT)""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS ev_sha ON ev(sha)")
+        self.db.commit()
+
+    def put(self, kind: str, source: str, text: str, files: dict | None = None) -> str:
+        """Store (deduplicated by content) and return the evidence id `E<n>`."""
+        text = scrub(text or "")
+        sha = sha1(f"{kind}\0{source}\0{text}")
+        row = self.db.execute("SELECT id FROM ev WHERE sha=?", (sha,)).fetchone()
+        if row:
+            return f"E{row[0]}"
+        cur = self.db.execute("INSERT INTO ev(sha,kind,source,files,ts,nchars,text) VALUES(?,?,?,?,?,?,?)",
+                              (sha, kind, source[:200], json.dumps(files or {}), time.time(), len(text), text))
+        self.db.commit()
+        return f"E{cur.lastrowid}"
+
+    @staticmethod
+    def _num(eid) -> int | None:
+        m = re.fullmatch(r"[Ee]-?(\d+)", str(eid).strip())
+        return int(m.group(1)) if m else None
+
+    def get(self, eid) -> dict | None:
+        n = self._num(eid)
+        r = self.db.execute("SELECT id,kind,source,files,ts,nchars,text FROM ev WHERE id=?", (n,)).fetchone() if n else None
+        return None if not r else {"id": f"E{r[0]}", "kind": r[1], "source": r[2], "files": json.loads(r[3] or "{}"),
+                                   "ts": r[4], "nchars": r[5], "text": r[6]}
+
+    def page(self, eid, part: int = 1) -> tuple[str, int] | None:
+        e = self.get(eid)
+        if not e:
+            return None
+        pages = max(1, -(-e["nchars"] // self.PAGE))
+        part = max(1, min(part, pages))
+        return e["text"][(part - 1) * self.PAGE: part * self.PAGE], pages
+
+    def stale(self, eid, index) -> bool:
+        """True when a file this evidence was derived from has changed since (the evidence stays; it is just labelled)."""
+        e = self.get(eid)
+        return bool(e) and any(f in index.files and index.files[f].sha != sha for f, sha in e["files"].items())
+
+    def count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM ev").fetchone()[0]
+
+    def close(self):
+        try:
+            self.db.close()
+        except Exception:
+            pass
+
+
+# =============================================================================================== sections + manifest
+
+
+@dataclass
+class Section:
+    """One prompt block with progressively smaller variants (index 0 = fullest). `labels[i]` describes variant i for the manifest."""
+    name: str
+    variants: list
+    priority: int = 5                    # higher = shrunk later
+    essential: bool = False              # never dropped entirely
+    labels: list = field(default_factory=list)
+    level: int = 0
+
+    @property
+    def text(self) -> str:
+        return self.variants[self.level]
+
+    def label(self) -> str:
+        return self.labels[self.level] if self.level < len(self.labels) else ""
+
+
+def _dedupe(vs: list) -> list:
+    out = []
+    for v in vs:
+        if not out or v != out[-1]:
+            out.append(v)
+    return out
+
+
+def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] | None = None) -> tuple[str, list[str]]:
+    """Assemble sections inside the budget WITHOUT blind slicing.
+    Shrinks the lowest-priority shrinkable section one level at a time; drops whole non-essential sections only after
+    every smaller variant is exhausted; as a last resort clips the single largest essential section at a line boundary
+    and says so. Returns (prompt text, manifest lines for everything that was reduced)."""
+    secs = [s for s in sections if s.variants and s.variants[0]]       # sections with nothing to show are simply absent
+    for s in secs:
+        s.variants = _dedupe(s.variants)
+    total = lambda: sum(est_tokens(s.text) for s in secs if s.text)
+    guard = 0
+    while total() > budget_tokens and guard < 200:
+        guard += 1
+        shrinkable = [s for s in secs if s.level < len(s.variants) - 1 and s.text]
+        if not shrinkable:
+            break
+        s = min(shrinkable, key=lambda x: (x.priority, -est_tokens(x.text)))
+        s.level += 1
+    notes: list[str] = []
+    if total() > budget_tokens:                      # even the smallest variants do not fit: clip, loudly
+        big = max((s for s in secs if s.text), key=lambda x: est_tokens(x.text))
+        keep = max(200, int((budget_tokens - (total() - est_tokens(big.text))) * 3.4))
+        cut = big.text[:keep].rsplit("\n", 1)[0]
+        lost = len(big.text) - len(cut)
+        big.variants[big.level] = cut + f"\n[... {lost} chars of '{big.name}' omitted to fit the window; ask for it by tool if needed]"
+        notes.append(f"{big.name}: clipped, {lost} chars omitted")
+    for s in secs:
+        if s.level > 0:
+            lab = s.label() or ("omitted to fit the window" if not s.text else f"reduced (level {s.level})")
+            notes.append(f"{s.name}: {lab}")
+    names = order or [s.name for s in secs]
+    by = {s.name: s for s in secs}
+    text = "\n\n".join(by[n].text for n in names if n in by and by[n].text)
+    return text, notes
+
+
+def manifest_block(notes: list[str], extra: list[str] | None = None) -> str:
+    rows = list(extra or []) + notes
+    return ("# CONTEXT MANIFEST (what you can NOT see right now, and how to get it)\n" + "\n".join(f"- {r}" for r in rows)) if rows else ""
+
+
+# =============================================================================================== source windows
+
+
+def window_source(src: str, budget_tokens: int, goal: str, symbol_id: str = "", part_lines: int = 110) -> tuple[str, dict]:
+    """Show the most task-relevant lines of an oversized function instead of its first N lines.
+    Always keeps the header (signature/docstring) and the tail (returns), picks middle chunks by relevance to the goal,
+    and marks every elided range with the exact call that reads it. Returns (text, info)."""
+    lines = src.split("\n")
+    n = len(lines)
+    avg = max(20.0, sum(len(l) for l in lines) / max(1, n) + 1)
+    cap = max(12, int(budget_tokens * 3.4 / avg))
+    if n <= cap:
+        return src, {"shown": n, "total": n, "elided": []}
+    head, tail = min(8, cap // 4), min(5, cap // 6)
+    body = range(head, n - tail)
+    chunk = max(5, (cap - head - tail) // 3)
+    words = set(split_ident(goal))
+    stab = {"return", "raise", "assert", "clamp", "clip", "eps", "epsilon", "nan", "inf", "norm", "grad", "detach", "stable", "if", "else"}
+    scored = []
+    for a in range(head, n - tail, chunk):
+        b = min(n - tail, a + chunk)
+        toks = set(t for l in lines[a:b] for t in split_ident(l))
+        scored.append((len(words & toks) * 3 + len(stab & toks) * 0.5, a, b))
+    picked, used = [], head + tail
+    for sc, a, b in sorted(scored, key=lambda t: (-t[0], t[1])):
+        if used + (b - a) > cap:
+            continue
+        picked.append((a, b))
+        used += b - a
+    picked.sort()
+    out, cur, elided = list(lines[:head]), head, []
+    for a, b in picked:
+        if a > cur:
+            elided.append((cur + 1, a))
+            out.append(_marker(elided[-1], symbol_id, part_lines))
+        out += lines[a:b]
+        cur = b
+    if cur < n - tail:
+        elided.append((cur + 1, n - tail))
+        out.append(_marker(elided[-1], symbol_id, part_lines))
+    out += lines[n - tail:]
+    return "\n".join(out), {"shown": used, "total": n, "elided": elided}
+
+
+def _marker(rng: tuple[int, int], sid: str, part_lines: int) -> str:
+    a, b = rng
+    p1, p2 = (a - 1) // part_lines + 1, (b - 1) // part_lines + 1
+    parts = f"part={p1}" if p1 == p2 else f"parts {p1}-{p2}"
+    return f"    # ... lines {a}-{b} of the symbol NOT SHOWN ({b - a + 1} lines): read_symbol(\"{sid}\", {parts}) ..." if sid else \
+        f"    # ... lines {a}-{b} NOT SHOWN ({b - a + 1} lines) ..."
+
+
+# =============================================================================================== feedback fitter
+
+
+def fit_feedback(parts: list[tuple[str, str, int]], budget_chars: int, store: EvidenceStore | None = None,
+                 source: str = "repair") -> tuple[str, str]:
+    """Fit (label, text, priority) parts into budget_chars. Nothing is silently dropped: parts that are shortened keep
+    their head AND tail (errors live at the end), carry an explicit marker, and the FULL text is stored as evidence.
+    Returns (text, evidence_id_or_empty)."""
+    parts = [(l, scrub(t), p) for l, t, p in parts if t and t.strip()]
+    if sum(len(t) + len(l) + 6 for l, t, _ in parts) <= budget_chars:
+        return "\n".join(f"[{l}] {t}" if l else t for l, t, _ in parts), ""
+    full = "\n\n".join(f"[{l}]\n{t}" for l, t, _ in parts)
+    eid = store.put("feedback", source, full) if store else ""
+    floor = 300
+    weights = {i: max(1, p) * len(t) for i, (l, t, p) in enumerate(parts)}
+    avail = max(budget_chars - sum(min(len(t), floor) + 40 for _, t, _ in parts), 0)
+    wsum = sum(weights.values()) or 1
+    out = []
+    for i, (l, t, p) in enumerate(parts):
+        share = min(len(t), floor + int(avail * weights[i] / wsum))
+        if len(t) <= share:
+            out.append(f"[{l}] {t}")
+            continue
+        h = int(share * 0.4)
+        tl = share - h
+        ref = f"; full text: {eid}" if eid else ""
+        out.append(f"[{l}] {t[:h].rstrip()}\n[... {len(t) - share} chars omitted{ref}]\n{t[-tl:].lstrip()}")
+    return "\n".join(out), eid
+
+
+# =============================================================================================== policy + sufficiency
+
+
+@dataclass
+class Policy:
+    name: str
+    readonly: bool
+    needs: tuple            # evidence kinds required before the work counts as grounded
+    advice: str
+    history_keep: int = 14
+
+
+_RX = [
+    ("debug", r"\b(why|bug|fail(s|ed|ing|ure)?|error|wrong|crash\w*|exception|traceback|unstable|instabilit\w*|nan|diverg\w*|regress\w*|broken|doesn'?t work|not working)\b"),
+    ("refactor", r"\b(refactor\w*|rename|restructure|extract|move|clean ?up|dedup\w*|simplif\w*)\b"),
+    ("explain", r"\b(explain|how (does|do|is)|what (does|is|are)|where (is|are)|who calls|summar\w*|overview|document|describe|audit|review|investigate|analy[sz]e|list|find)\b"),
+]
+_MATH = re.compile(r"\b(gradient|equation|numerical|stability|loss|schedule|diffusion|derivation|tensor|shape|dtype|norm|bridge|drift|sde|ode)\b", re.I)
+POLICIES = {
+    "debug": Policy("debug", False, ("reproduce", "read", "callers"),
+                    "Reproduce the failure first (run_tests / python_eval / shell), read the failing code, check callers, only then edit."),
+    "edit": Policy("edit", False, ("read", "callers", "verify"),
+                   "Read the target, check who calls it, make the smallest verified edit, then run the impacted tests."),
+    "refactor": Policy("refactor", False, ("read", "callers", "verify"),
+                       "Read every symbol you will touch, list ALL callers (find_callers / impact) before changing a signature, run tests after."),
+    "explain": Policy("explain", True, ("map", "read"),
+                      "Orient with repo_map/search_code, read the relevant symbols, then answer from what you read. Do not edit."),
+}
+
+
+def classify_task(task: str) -> Policy:
+    t = task.lower()
+    for name, rx in _RX:
+        if re.search(rx, t):
+            pol = POLICIES[name]
+            break
+    else:
+        pol = POLICIES["edit"]
+    if _MATH.search(t) and not pol.readonly and "probe" not in pol.needs:
+        pol = Policy(pol.name + "+math", pol.readonly, pol.needs + ("probe",),
+                     pol.advice + " This is numerical code: also probe real values/shapes with python_eval before and after the change.")
+    return pol
+
+
+READ_TOOLS = {"read_symbol", "read_file", "retrieve"}
+MAP_TOOLS = {"repo_map", "overview", "list_dir", "search_code", "list_symbols", "find_files"}
+CALLER_TOOLS = {"find_callers", "impact", "reach"}
+RUN_TOOLS = {"run_tests", "python_eval", "shell"}
+WRITE_TOOLS = {"edit", "write_file"}
+_FILE_IN_OBS = re.compile(r"(?:^|[\s`'\"(\[])((?:[\w.\-]+/)*[\w.\-]+\.py)\b")
+
+
+class Sufficiency:
+    """Tracks what evidence the session holds. Deterministic; the model cannot talk its way past it."""
+
+    def __init__(self, policy: Policy):
+        self.policy = policy
+        self.read_files: set[str] = set()
+        self.tools: list[tuple[str, bool]] = []
+        self.last_edit_idx = -1
+        self.edited: set[str] = set()
+
+    def seed(self, text: str):
+        """Files whose code was already put in front of the model (RAG cards, @attachments, editor context)."""
+        for f in _FILE_IN_OBS.findall(text or ""):
+            self.read_files.add(f)
+
+    def note(self, tool: str, args: dict, ok: bool, obs: str):
+        self.tools.append((tool, ok))
+        if not ok:
+            return
+        if tool == "read_symbol":
+            m = re.match(r"# (\S+?):\d+-\d+", obs)
+            if m:
+                self.read_files.add(m.group(1))
+        elif tool == "read_file":
+            self.read_files.add(str(args.get("path", "")).replace("\\", "/"))
+        elif tool == "retrieve":
+            self.seed(obs)
+        elif tool in WRITE_TOOLS:
+            self.last_edit_idx = len(self.tools) - 1
+            for f in re.findall(r"in \[([^\]]+)\]", obs):
+                self.edited.update(x.strip(" '\"") for x in f.split(","))
+            self.read_files.update(self.edited)
+
+    def unread(self, files) -> list[str]:
+        return [f for f in files if f not in self.read_files and f not in self.edited]
+
+    def _have(self, kind: str) -> bool:
+        used = {t for t, ok in self.tools if ok}
+        if kind == "read":
+            return bool(self.read_files)
+        if kind == "map":
+            return bool(used & MAP_TOOLS)
+        if kind == "callers":
+            return bool(used & CALLER_TOOLS)
+        if kind == "reproduce":
+            return bool(used & RUN_TOOLS)
+        if kind == "probe":
+            return any(t == "python_eval" for t, _ in self.tools)
+        if kind == "verify":
+            return self.last_edit_idx < 0 or any(t in RUN_TOOLS and i > self.last_edit_idx for i, (t, ok) in enumerate(self.tools))
+        return True
+
+    LABEL = {"read": "target source read", "callers": "callers/impact checked", "verify": "tests run after the edit",
+             "reproduce": "problem reproduced", "map": "repo oriented", "probe": "real values probed"}
+    TODO = {"read": "read_symbol the code you will change", "callers": "find_callers or impact on it",
+            "verify": "run_tests on the impacted tests", "reproduce": "run_tests/python_eval to see the failure",
+            "map": "repo_map or search_code", "probe": "python_eval with real inputs"}
+
+    def assess(self) -> tuple[list[str], list[str]]:
+        have, miss = [], []
+        for k in self.policy.needs:
+            (have if self._have(k) else miss).append(k)
+        return have, miss
+
+    def block(self) -> str:
+        have, miss = self.assess()
+        row = [f"# EVIDENCE STATUS (task type: {self.policy.name})"]
+        if have:
+            row.append("have: " + ", ".join(self.LABEL[k] for k in have))
+        if miss:
+            row.append("missing -> next: " + "; ".join(f"{self.LABEL[k]} ({self.TODO[k]})" for k in miss))
+        else:
+            row.append("all required evidence gathered: you may finish when the task is done")
+        return "\n".join(row)
+
+    def finish_gate(self) -> str:
+        """Message when the model tries to finish after editing without running tests ('' = fine)."""
+        if self.policy.readonly or self.last_edit_idx < 0 or self._have("verify"):
+            return ""
+        return "Not finished: you edited code but did not run tests afterwards -> run_tests on the impacted tests, then finish."

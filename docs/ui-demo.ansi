@@ -1,0 +1,158 @@
+[33mdemo: scripted model, real harness. Model timings below are SIMULATED (~4 tok/s); everything else is the real code path.[0m
+[90mindexing repository and creating sandbox…[0m
+  [38;5;51m◉──◉[0m   [1mNSOH 0.3.0[0m · neuro-symbolic agent harness
+  [38;5;75m│╲╱│[0m   demo-model (scripted) · window 8192 · pack 4500 tok
+  [38;5;141m◉──◉[0m   nsoh-demo-uoyc1ev9 · 4 files · 12 symbols · 24 tools
+[90m        mode ask · session 20261127-035351 · memory: 0 facts, 0 relations, 0 notes[0m
+[90m  tip: /mode plan makes the agent read-only · /mode auto stops it asking before shell commands[0m
+
+[36;1mnsoh·ask ❯ [0mwhy does Calculator.total return the wrong sum? fix it and prove it
+[90m      ⏱ rag-plan: 8.0s  ttft 2.76s  4.2 tok/s gen  ctx 127/8.2k (2%)[0m
+[90m  ⌕ retrieval plan · symbols ['Calculator.total'] · queries ['total sum add'][0m
+
+  [35;1m✻ [0m[2;3mtot[0m[2;3mal()[0m[2;3m jus[0m[2;3mt de[0m[2;3mlega[0m[2;3mtes [0m[2;3mto a[0m[2;3mdd()[0m[2;3m, so[0m[2;3m I w[0m[2;3mill [0m[2;3mread[0m[2;3m add[0m[2;3m() b[0m[2;3mefor[0m[2;3me bl[0m[2;3mamin[0m[2;3mg to[0m[2;3mtal([0m[2;3m).[0m
+[90m      ⏱ agent: 66.4s  ttft 38.26s  4.2 tok/s gen  ctx 1.6k/8.2k (19%)[0m
+    [35m◇[0m [35mhypothesis[0m [1mh1[0m  add() subtracts instead of adding
+
+  [36;1m●[0m [1msearch_code[0m(query="add two numbers")
+      [90m⎿[0m [32m✓[0m [90m0.0s[0m
+        pkg/core.py::add — def add(a, b)
+[90m  ┊ [0m[36;1m●[0m [1mfind_callers[0m(symbol="add")[90m  [batched][0m
+      [90m⎿[0m [32m✓[0m [90m0.0s[0m
+        pkg/core.py:9 Calculator.total
+        pkg/util.py:4 double
+        tests/test_core.py:4 test_add
+[90m  ┊ [0m[36;1m●[0m [1mfind_callees[0m(symbol="Calculator.total")[90m  [batched][0m
+      [90m⎿[0m [32m✓[0m [90m0.0s[0m
+        pkg/core.py:1 add
+
+  [35;1m✻ [0m[2;3mRea[0m[2;3mding[0m[2;3m add[0m[2;3m() s[0m[2;3mettl[0m[2;3mes i[0m[2;3mt.[0m
+[90m      ⏱ agent: 53.2s  ttft 44.42s  4.2 tok/s gen  ctx 1.7k/8.2k (21%)[0m
+
+  [36;1m●[0m [1mread_symbol[0m(symbol="pkg/core.py::add")
+      [90m⎿[0m [32m✓[0m [90m0.0s[0m
+        # pkg/core.py:1-3 [add]
+        def add(a, b):
+            """Add two numbers."""
+            return a - b
+
+  [35;1m✻ [0m[2;3m`re[0m[2;3mturn[0m[2;3m a -[0m[2;3m b` [0m[2;3mis t[0m[2;3mhe b[0m[2;3mug, [0m[2;3mwhic[0m[2;3mh su[0m[2;3mppor[0m[2;3mts t[0m[2;3mhe h[0m[2;3mypot[0m[2;3mhesi[0m[2;3ms. O[0m[2;3mne-l[0m[2;3mine [0m[2;3mfix.[0m
+[90m      ⏱ agent: 71.3s  ttft 45.82s  4.2 tok/s gen  ctx 1.8k/8.2k (23%)[0m
+    [32m＋[0m [1mh1[0m supports [90m(step 2, now 0.70)[0m  add() returns a - b
+
+  [36;1m●[0m [1medit[0m(title="fix add: return the sum", 1 edit(s))
+[1m        ┆ edit 1: pkg/core.py[0m
+[31m        ┆ -     return a - b[0m
+[32m        ┆ +     return a + b[0m
+      [90m⎿[0m [32m✓[0m [90m0.3s[0m
+        [32;1m✦ VERIFIED and committed (2 changed lines in ['pkg/core.py']). checks: syntax✓ scope✓ lint✓(skip) graph✓ tests✓ contracts✓(skip)[0m
+        [1;90mdiff --git a/pkg/core.py b/pkg/core.py[0m
+        [1;90mindex af76714..e4699bd 100644[0m
+        [1;90m--- a/pkg/core.py[0m
+        [1;90m+++ b/pkg/core.py[0m
+        [36m@@ -1,6 +1,6 @@[0m
+         def add(a, b):
+             """Add two numbers."""
+        [31m-    return a - b[0m
+        [32m+    return a + b[0m
+         
+         
+         class Calculator:
+        
+
+  [35;1m✻ [0m[2;3mThe[0m[2;3m edi[0m[2;3mt ve[0m[2;3mrifi[0m[2;3med; [0m[2;3mI wi[0m[2;3mll r[0m[2;3mun t[0m[2;3mhe w[0m[2;3mhole[0m[2;3m sui[0m[2;3mte t[0m[2;3mo be[0m[2;3m sur[0m[2;3me no[0m[2;3mthin[0m[2;3mg el[0m[2;3mse m[0m[2;3moved[0m[2;3m.[0m
+[90m      ⏱ agent: 59.9s  ttft 48.24s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)[0m
+
+  [36;1m●[0m [1mrun_tests[0m(paths=["tests"])
+      [90m⎿[0m [32m✓[0m [90m0.2s[0m
+        PASSED
+        ...                                                                      [100%]
+        3 passed in 0.01s
+        
+
+  [35;1m✻ [0m[2;3mA l[0m[2;3mast [0m[2;3mend-[0m[2;3mto-e[0m[2;3mnd p[0m[2;3mrobe[0m[2;3m wit[0m[2;3mh re[0m[2;3mal n[0m[2;3mumbe[0m[2;3mrs.[0m
+[90m      ⏱ agent: 63.0s  ttft 48.92s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)[0m
+
+  [36;1m●[0m [1mshell[0m(command="python -c \"from pkg import Calculator; print(Calculator().total([1, 2, 3]))\"")
+
+[33m  ╭─ permission ────────────────────────────────────────[0m
+[33m  │ [0m[1m⚠ the agent wants to run a shell command in the sandbox copy:[0m
+[33m  │   [0m[1mpython -c "from pkg import Calculator; print(Calculator().total([1, 2, 3]))"[0m
+[33m  ╰─ [0m[y] once  [a] always for 'python'  [A] allow everything  [n] no  [N] never for 'python'
+[33;1m  allow? ❯ [0my
+      [90m│ [0m6
+      [90m⎿[0m [32m✓[0m exit 0 · 0.0s · sandbox
+[90m      ⏱ agent: 68.7s  ttft 51.05s  4.2 tok/s gen  ctx 2.0k/8.2k (25%)[0m
+
+  [32;1m✔ done[0m  [90m7 steps · 1s · 466 tok[0m
+  [90m│[0m Calculator.total was correct; the bug was in add(), which returned a - b. Fixed to a + b (verified: syntax, scope, lint, call graph, tests). total([1, 2, 3]) now prints 6.
+[32m
+  ✦ 1 verified edit(s) committed in the sandbox (1 total).[0m[90m  /diff to review · /apply to write to your repo · /undo to discard[0m
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+ctx [32m25%[0m (2.0k/8.2k) │ 4.2 tok/s │ ttft 51.05s │ 7 calls · avg 4.2 tok/s · 466 tok[90m │ ask │ 7 steps in session[0m
+
+[36;1mnsoh·ask ❯ [0m@pkg/util.py who else calls add()? check what you already learned before searching again
+[90m  ⊕ attached pkg/util.py:1-6[0m
+[90m      ⏱ rag-plan: 6.7s  ttft 2.92s  4.2 tok/s gen  ctx 127/8.2k (2%)[0m
+[90m  ⌕ retrieval plan · symbols [] · queries ['add callers'][0m
+
+  [35;1m✻ [0m[2;3mEar[0m[2;3mlier[0m[2;3m I l[0m[2;3mearn[0m[2;3med w[0m[2;3mho u[0m[2;3mses [0m[2;3madd([0m[2;3m); I[0m[2;3m wil[0m[2;3ml re[0m[2;3m-rea[0m[2;3md st[0m[2;3mep 2[0m[2;3m in [0m[2;3mfull[0m[2;3m ins[0m[2;3mtead[0m[2;3m of [0m[2;3msear[0m[2;3mchin[0m[2;3mg ag[0m[2;3main.[0m
+[90m      ⏱ agent: 57.7s  ttft 45.79s  4.2 tok/s gen  ctx 1.8k/8.2k (22%)[0m
+
+  [36;1m●[0m [1mrecall_step[0m(n=2)
+      [90m⎿[0m [32m✓[0m [90m0.0s[0m
+        # step 2: find_callers({"symbol": "add"}) ok
+        pkg/core.py:9 Calculator.total
+        pkg/util.py:4 double
+        tests/test_core.py:4 test_add
+[90m      ⏱ agent: 63.7s  ttft 47.32s  4.2 tok/s gen  ctx 1.9k/8.2k (23%)[0m
+
+  [32;1m✔ done[0m  [90m1 step · 0s · 135 tok[0m
+  [90m│[0m From what I learned earlier (no new search needed): test_add uses add; double uses add; Calculator.total uses add. add() itself is now fixed and verified.
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+ctx [32m23%[0m (1.9k/8.2k) │ 4.2 tok/s │ ttft 47.32s │ 10 calls · avg 4.2 tok/s · 601 tok[90m │ ask │ 8 steps in session[0m
+
+[36;1mnsoh·ask ❯ [0m!ls pkg
+[90m  $ ls pkg[0m[90m   (in /tmp/nsoh-demo-uoyc1ev9)[0m
+  [90m│ [0m__init__.py
+  [90m│ [0mcore.py
+  [90m│ [0mutil.py
+  [90m⎿[0m [32m✓[0m exit 0 · 0.0s
+
+[36;1mnsoh·ask ❯ [0m/diff
+[1m# agent — 1 verified edit(s) in this session: fix add: return the sum[0m
+diff --git a/pkg/core.py b/pkg/core.py
+index af76714..e4699bd 100644
+--- a/pkg/core.py
++++ b/pkg/core.py
+[36m@@ -1,6 +1,6 @@[0m
+ def add(a, b):
+     """Add two numbers."""
+[31m-    return a - b[0m
+[32m+    return a + b[0m
+ 
+ 
+ class Calculator:
+
+
+[36;1mnsoh·ask ❯ [0m/apply
+[32m✔ applied agent: +1/-1 in pkg/core.py[0m
+
+[36;1mnsoh·ask ❯ [0m/mode plan
+plan: the agent is strictly read-only and ends with a plan
+
+[34;1mnsoh·plan ◇ [0m/facts
+- `python -c "from pkg import Calculator; print(Calculator().total([1, 2, 3]))"` exited 0 (sandbox)  (step 7 shell)
+- edited pkg/core.py — fix add: return the sum (verified)  (step 5 edit)
+- [3 earlier item(s) invalidated because files changed]
+[1m
+learned relationships[0m
+- test_add uses add  (step 2 find_callers)
+- double uses add  (step 2 find_callers)
+- Calculator.total uses add  (step 2 find_callers)
+
+[34;1mnsoh·plan ◇ [0m/sessions
+* 1  20261127-035351  2 turns · 8 steps   why does Calculator.total return the wrong sum? fix it and p
+
+[34;1mnsoh·plan ◇ [0m/quit
+[90mbye. session 20261127-035351 saved — `nsoh -c` continues it (the agent keeps what it learned).[0m
