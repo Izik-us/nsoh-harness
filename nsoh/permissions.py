@@ -1,6 +1,6 @@
 """Command approval policy (modelled on GitHub Copilot CLI): modes, allow/deny patterns, read-only auto-approval.
 
-  mode ask   (default) read-only commands run; anything else asks you: yes once / always / allow-all / no
+  mode ask   (default) read-only sandbox commands run; repo commands and anything else ask you
   mode auto  every command runs without asking (still subject to deny rules and the hard-deny list)
   mode plan  strictly read-only: nothing that changes state can run
 
@@ -125,7 +125,7 @@ class Permissions:
         for spec in self.deny:
             if _spec_match(spec, kind, cmd):
                 return "deny", f"denied by rule {spec}"
-        ro = kind == "shell" and is_readonly(cmd, where)
+        ro = kind == "shell" and where == "sandbox" and is_readonly(cmd, where)
         if self.mode == "plan" and not ro:
             return "deny", "plan mode is read-only: nothing that changes state can run (use /mode ask or /mode auto)"
         if any(_spec_match(s, kind, cmd) for s in self.allow + self.session_allow):
@@ -141,18 +141,21 @@ class Permissions:
         if d != "ask":
             return d == "allow", why
         if self.ask is None:
-            return False, "needs approval and no interactive user is attached (start nsoh with --allow-all-tools, or /allow shell(<cmd>))"
+            hint = "/allow shell(<cmd>)" if kind == "shell" else "/mode auto"
+            return False, f"needs approval and no interactive user is attached (start nsoh with --allow-all-tools, or {hint})"
         ans = self.ask(kind, cmd, where)             # y | a | A | n | N
         first = (_strip_env(_tokens(segments(cmd)[0])) or [cmd])[0] if segments(cmd) else cmd
         if ans == "y":
             return True, "approved once"
         if ans == "a":
-            self.session_allow.append(f"shell({first})")
-            return True, f"approved; shell({first}) allowed for this session"
+            rule = f"shell({first})" if kind == "shell" else kind
+            self.session_allow.append(rule)
+            return True, f"approved; {rule} allowed for this session"
         if ans == "A":
             self.mode = "auto"
             return True, "auto mode on for the rest of the session"
         if ans == "N":
-            self.add(f"shell({first})", deny=True, persist=False)
-            return False, f"refused; shell({first}) denied for this session"
+            rule = f"shell({first})" if kind == "shell" else kind
+            self.add(rule, deny=True, persist=False)
+            return False, f"refused; {rule} denied for this session"
         return False, "refused by the user"

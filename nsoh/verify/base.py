@@ -16,10 +16,19 @@ class Verdict:
     detail: str = ""
     secs: float = 0.0
     raw: str = ""                # the COMPLETE tool output behind `detail` (never compressed; stored as evidence)
+    status: str = ""
+
+    def __post_init__(self):
+        if not self.status:
+            self.status = "SKIPPED" if self.skipped else "PASSED" if self.ok else "FAILED"
+        if self.status not in {"PASSED", "FAILED", "SKIPPED", "NOT RUN", "ERROR"}:
+            raise ValueError(f"unknown verification status {self.status!r}")
+        self.skipped = self.status in {"SKIPPED", "NOT RUN"}
+        self.ok = self.status == "PASSED"
 
     @property
     def failed(self) -> bool:
-        return (not self.ok) and not self.skipped
+        return self.status in {"FAILED", "NOT RUN", "ERROR"} or (self.status == "SKIPPED" and self.blocking)
 
 
 @dataclass
@@ -62,7 +71,7 @@ class Pipeline:
             try:
                 r = v.run(ctx)
             except Exception as e:  # a crashing verifier must not pass a patch
-                r = Verdict(v.name, False, summary=f"verifier crashed: {type(e).__name__}: {e}")
+                r = Verdict(v.name, False, summary=f"verifier crashed: {type(e).__name__}: {e}", status="ERROR")
             r.secs = round(time.time() - t, 2)
             out.append(r)
             if fail_fast and r.failed and r.blocking:
@@ -71,11 +80,11 @@ class Pipeline:
 
 
 def score(verdicts: list[Verdict], total: int) -> float:
-    """Fraction of verifiers passed (skips count as passed); used to rank failed attempts."""
+    """Fraction of verifiers explicitly passed; skipped/not-run checks do not count as success."""
     if total <= 0:
         return 0.0
-    return sum(1 for v in verdicts if not v.failed) / total
+    return sum(1 for v in verdicts if v.status == "PASSED") / total
 
 
 def all_blocking_ok(verdicts: list[Verdict]) -> bool:
-    return bool(verdicts) and not any(v.failed and v.blocking for v in verdicts)
+    return bool(verdicts) and all(not v.blocking or v.status == "PASSED" for v in verdicts)

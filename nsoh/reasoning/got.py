@@ -10,10 +10,37 @@ import math
 import re
 from dataclasses import asdict, dataclass, field
 
+from ..llm.client import validate
+
 KINDS = ("goal", "subgoal", "hypothesis", "evidence", "action", "result")
 ADD_KINDS = ("subgoal", "hypothesis", "action", "result")
 STATUSES = ("open", "supported", "refuted", "done", "blocked")
 _PREFIX = {"goal": "g", "subgoal": "s", "hypothesis": "h", "evidence": "e", "action": "a", "result": "r"}
+GRAPH_SCHEMA = {
+    "type": "array",
+    "maxItems": 6,
+    "items": {
+        "anyOf": [
+            {"type": "object", "required": ["op", "kind", "text"],
+             "properties": {"op": {"type": "string", "enum": ["add"]},
+                            "kind": {"type": "string", "enum": list(ADD_KINDS)},
+                            "text": {"type": "string"}, "parent": {"type": "string"},
+                            "score": {"type": "number"}},
+             "additionalProperties": False},
+            {"type": "object", "required": ["op", "id", "status"],
+             "properties": {"op": {"type": "string", "enum": ["status"]},
+                            "id": {"type": "string"},
+                            "status": {"type": "string", "enum": list(STATUSES)}},
+             "additionalProperties": False},
+            {"type": "object", "required": ["op", "id", "stance", "text", "source"],
+             "properties": {"op": {"type": "string", "enum": ["evidence"]},
+                            "id": {"type": "string"},
+                            "stance": {"type": "string", "enum": ["supports", "refutes"]},
+                            "text": {"type": "string"}, "source": {"type": "integer"}},
+             "additionalProperties": False},
+        ]
+    },
+}
 
 
 @dataclass
@@ -204,6 +231,13 @@ class ThoughtGraph:
             return ["graph batch rejected: operations must be an array"]
         if len(ops) > 6:
             return ["graph batch rejected: at most 6 operations are allowed"]
+        schema_errors = validate(ops, GRAPH_SCHEMA)
+        if schema_errors:
+            unknown = next((op.get("op") for op in ops
+                            if isinstance(op, dict) and op.get("op") not in {"add", "evidence", "status"}), None)
+            if unknown is not None:
+                return [f"graph batch rejected atomically: unknown graph op {unknown!r}"]
+            return ["graph batch rejected atomically: " + "; ".join(schema_errors[:3])]
         before = self.to_json()
         original_nodes = dict(self.nodes)
         for op in ops:

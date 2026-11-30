@@ -8,6 +8,7 @@ import re
 import sqlite3
 from pathlib import Path
 
+from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
 from ..textio import read_text
 from ..util import sha1
 from .symbols import FileIndex, Symbol, index_source
@@ -18,8 +19,11 @@ MAX_FILE_BYTES = 1_500_000
 
 
 class Index:
-    def __init__(self, root, db_path, ignore=(), skip_dirs=()):
+    def __init__(self, root, db_path, ignore=(), skip_dirs=(), sensitive_excludes=None):
         self.root, self.ignore, self.skip_dirs = Path(root), list(ignore), set(skip_dirs)
+        self.sensitive_excludes = tuple(dict.fromkeys(
+            [*DEFAULT_SENSITIVE_EXCLUDES, *(sensitive_excludes or ())]
+        ))
         self.db = sqlite3.connect(str(db_path))
         self.db.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, sha TEXT, data TEXT)")
         self.files: dict[str, FileIndex] = {}
@@ -32,13 +36,14 @@ class Index:
 
     def _walk(self):
         for dp, dn, fn in os.walk(self.root):
-            dn[:] = sorted(d for d in dn if d not in SKIP_DIRS and d not in self.skip_dirs and not d.endswith(".egg-info"))
+            dn[:] = sorted(d for d in dn if d not in SKIP_DIRS and d not in self.skip_dirs and not d.endswith(".egg-info")
+                           and not is_sensitive_path((Path(dp) / d).relative_to(self.root), self.sensitive_excludes))
             for f in sorted(fn):
                 if not f.endswith(".py"):
                     continue
                 p = Path(dp) / f
                 rel = p.relative_to(self.root).as_posix()
-                if any(fnmatch.fnmatch(rel, g) for g in self.ignore):
+                if is_sensitive_path(rel, self.sensitive_excludes) or any(fnmatch.fnmatch(rel, g) for g in self.ignore):
                     continue
                 try:
                     if p.stat().st_size > MAX_FILE_BYTES:

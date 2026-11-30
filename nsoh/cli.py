@@ -24,7 +24,7 @@ PROFILES = Path(__file__).resolve().parent / "profiles"
 def _load(args):
     cfg = HarnessConfig.load(args.repo, model=getattr(args, "model", None))
     con = Constitution.load(cfg.repo)
-    idx = Index(cfg.repo, cfg.state_dir / "index.db", con.ignore)
+    idx = Index(cfg.repo, cfg.state_dir / "index.db", con.ignore, sensitive_excludes=con.sensitive_excludes)
     st = idx.update()
     return cfg, con, idx, CodeGraph(idx), st
 

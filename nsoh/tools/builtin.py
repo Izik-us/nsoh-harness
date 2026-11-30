@@ -13,8 +13,10 @@ from ..index.spec import check_readme
 from ..index.store import SKIP_DIRS
 from ..patching.edits import Edit
 from ..shell import run_shell
-from ..textio import read_file as read_tf, read_text, write_text as put_text
+from ..textio import read_file as read_tf, read_text
 from ..permissions import is_readonly
+from ..sensitive import is_sensitive_path
+from ..isolation import capability
 from ..util import run
 from ..verify.traceback import compress_output
 from .registry import Registry, Tool, ToolContext, ToolResult
@@ -34,6 +36,20 @@ def _need(ctx, ref):
     if r.ok:
         return r.symbol, None, r.note
     return None, ToolResult(False, r.error(ctx.ws.book), mutated=False), ""
+
+
+def _workspace_path(root: Path, raw: str) -> tuple[str, Path]:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("path must be a non-empty string")
+    raw = raw.strip().replace("\\", "/")
+    base = root.resolve()
+    candidate = Path(raw)
+    try:
+        resolved = candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
+        rel = resolved.relative_to(base).as_posix()
+    except (OSError, ValueError):
+        raise ValueError(f"{raw!r} is outside the workspace") from None
+    return rel or ".", resolved
 
 
 def _noted(note: str, res: ToolResult) -> ToolResult:
@@ -102,8 +118,13 @@ def list_symbols(a, ctx):
 
 
 def read_file(a, ctx):
-    p = (ctx.ws.sb.path / a["path"]).resolve()
-    if ctx.ws.sb.path.resolve() not in p.parents or not p.is_file():
+    try:
+        rel, p = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid read path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes):
+        return ToolResult(False, f"blocked sensitive path: {rel}", mutated=False)
+    if rel == "." or not p.is_file():
         return ToolResult(False, f"{a['path']} is not a file inside the repository")
     lines = read_text(p).split("\n")
     start = max(1, int(a.get("start", 1)))
@@ -118,11 +139,14 @@ def grep(a, ctx):
     except re.error as e:
         return ToolResult(False, f"bad regex: {e}")
     glob, hits, root = a.get("glob", "*.py"), [], ctx.ws.sb.path
+    sensitive = ctx.ws.con.sensitive_excludes
     for dp, dn, fn in os.walk(root):
-        dn[:] = [d for d in dn if d not in SKIP_DIRS]
+        dn[:] = [d for d in dn if d not in SKIP_DIRS and
+                 not is_sensitive_path((Path(dp) / d).relative_to(root), sensitive)]
         for f in sorted(fn):
             rel = (Path(dp) / f).relative_to(root).as_posix()
-            if not f.endswith(TEXT_EXT) or not fnmatch.fnmatch(rel, glob if "/" in glob or "*" in glob else f"*{glob}*"):
+            if is_sensitive_path(rel, sensitive) or not f.endswith(TEXT_EXT) or not fnmatch.fnmatch(
+                    rel, glob if "/" in glob or "*" in glob else f"*{glob}*"):
                 continue
             try:
                 for n, line in enumerate(read_text(Path(dp) / f).split("\n"), 1):
@@ -189,15 +213,58 @@ def retrieve(a, ctx):
 
 
 def run_tests(a, ctx):
-    paths = [p for p in a.get("paths", []) if (ctx.ws.sb.path / p).exists()] or ["tests"]
+    supplied = a.get("paths")
+    if supplied is None or supplied == []:
+        requested = ["tests"]
+    elif not isinstance(supplied, list) or any(not isinstance(p, str) for p in supplied):
+        return ToolResult(False, "NOT RUN — `paths` must be an array of test path strings", mutated=False)
+    else:
+        requested = supplied
+    paths, invalid = [], []
+    root = ctx.ws.sb.path
+    for raw in requested:
+        try:
+            rel, path = _workspace_path(root, raw)
+        except ValueError as exc:
+            invalid.append(str(exc))
+            continue
+        if rel == "." or not path.exists() or not (path.is_file() or path.is_dir()):
+            invalid.append(f"{raw!r} is not an existing file or directory in the workspace")
+            continue
+        paths.append(rel)
+    if invalid:
+        return ToolResult(False, "NOT RUN — invalid test path(s): " + "; ".join(invalid[:5]), mutated=False)
+    if not paths:
+        return ToolResult(False, "NOT RUN — no test paths supplied or resolved", mutated=False)
+    paths = list(dict.fromkeys(paths))
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN — test execution needs approval; no permission policy is attached", mutated=False)
+    command = "pytest " + " ".join(paths) + (f" -k {a['k']}" if a.get("k") else "")
+    authorized, reason = ctx.perms.authorize("run_tests", command, "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
     extra = ["-k", str(a["k"])] if a.get("k") else []
-    rc, out = run([sys.executable, "-m", "pytest", "-x", "-q", "--no-header", "-p", "no:cacheprovider", "-rfE", *extra, *paths],
+    rc, out = run([sys.executable, "-m", "pytest", "-x", "-q", "--no-header", "-p", "no:cacheprovider", "-rfE", *extra, "--", *paths],
                   ctx.ws.sb.path, ctx.cfg.test_timeout, env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"})
-    head = "PASSED\n" if rc == 0 else f"exit {rc}\n"
-    return ToolResult(rc in (0, 5), head + compress_output(out, 2400), display=head + out, mutated=False)
+    if rc == 0:
+        status = "PASSED"
+    elif rc == 5:
+        status = "SKIPPED — pytest collected no tests (exit 5)"
+    elif rc == 124:
+        status = "ERROR — pytest timed out"
+    elif rc == 127 or "No module named pytest" in out:
+        status = "NOT RUN — pytest is unavailable"
+    else:
+        status = f"FAILED — pytest exited {rc}"
+    return ToolResult(rc == 0, status + "\n" + compress_output(out, 2400), display=status + "\n" + out, mutated=False)
 
 
 def python_eval(a, ctx):
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN — Python execution needs approval; no permission policy is attached", mutated=False)
+    authorized, reason = ctx.perms.authorize("python_eval", f"python -c {a['code']}", "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
     rc, out = run([sys.executable, "-c", a["code"]], ctx.ws.sb.path, 60, env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"})
     return ToolResult(rc == 0, out.strip() or "(no output)", mutated=False)
 
@@ -208,12 +275,20 @@ def git_log(a, ctx):
     return ToolResult(rc == 0, out.strip() or "no history")
 
 
+def _verification_label(verdicts) -> str:
+    if any(v.name in {"tests", "contracts"} and v.status == "PASSED" for v in verdicts):
+        return "VERIFIED"
+    return "ACCEPTED (WEAK: no tests or contracts passed)"
+
+
 def _edit_result(r: dict, title: str) -> ToolResult:
-    ran = " ".join(f"{v.name}{'✗' if v.failed else '✓'}{'(skip)' if v.skipped else ''}" for v in r["verdicts"])
+    ran = " ".join(f"{v.name}={v.status}" for v in r["verdicts"])
     if r["ok"]:
-        return ToolResult(True, f"VERIFIED and committed ({r['lines']} changed lines in {r['files']}). checks: {ran}",
-                          [(f"edited {', '.join(r['files'])} — {title} (verified)", r["files"])],
-                          display=f"VERIFIED and committed ({r['lines']} changed lines in {r['files']}). checks: {ran}\n{r['diff']}", mutated=True)
+        label = _verification_label(r["verdicts"])
+        qualifier = "verified" if label == "VERIFIED" else "accepted with limited verification"
+        return ToolResult(True, f"{label} and committed ({r['lines']} changed lines in {r['files']}). checks: {ran}",
+                          [(f"edited {', '.join(r['files'])} — {title} ({qualifier})", r["files"])],
+                          display=f"{label} and committed ({r['lines']} changed lines in {r['files']}). checks: {ran}\n{r['diff']}", mutated=True)
     bad = [v for v in r["verdicts"] if v.failed]
     detail = "\n".join(f"[{v.name}] {v.summary}" + (f"\n{v.detail}" if v.detail else "") for v in bad)
     return ToolResult(False, f"REJECTED and rolled back. checks: {ran}\n{detail}", mutated=False)
@@ -223,7 +298,12 @@ def edit(a, ctx):
     if ctx.perms and ctx.perms.mode == "plan":
         return ToolResult(False, "plan mode is read-only: describe the change you would make instead of calling edit")
     try:
-        edits = [Edit(str(e["file"]).strip().lstrip("./"), str(e["search"]), str(e["replace"])) for e in a["edits"]]
+        edits = []
+        for e in a["edits"]:
+            path = str(e["file"]).strip().replace("\\", "/")
+            if is_sensitive_path(path, ctx.ws.con.sensitive_excludes):
+                return ToolResult(False, f"blocked sensitive path: {path}", mutated=False)
+            edits.append(Edit(path[2:] if path.startswith("./") else path, str(e["search"]), str(e["replace"])))
     except (KeyError, TypeError) as e:
         return ToolResult(False, f"each edit needs file/search/replace ({e})")
     title = str(a.get("title", "agent edit"))[:80]
@@ -233,15 +313,21 @@ def edit(a, ctx):
 def write_file(a, ctx):
     if ctx.perms and ctx.perms.mode == "plan":
         return ToolResult(False, "plan mode is read-only: describe the file you would write instead of calling write_file")
-    rel = str(a["path"]).strip().lstrip("./")
-    p = ctx.ws.sb.path / rel
-    tf = read_tf(p) if p.exists() else None          # any encoding; apply_edits writes it back in the same one
+    try:
+        rel, p = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid write path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes):
+        return ToolResult(False, f"blocked sensitive path: {rel}", mutated=False)
+    if rel == "." or p.exists() and not p.is_file():
+        return ToolResult(False, "invalid write path: expected a file inside the workspace", mutated=False)
+    tf = read_tf(p) if p.exists() else None
+    if p.exists() and (tf is None or not tf.existed):
+        return ToolResult(False, f"cannot read existing file {rel}", mutated=False)
     old = tf.text if tf else None
     content = str(a["content"])
-    ed = Edit(rel, "", content) if old is None else Edit(rel, old, content)
-    if old is not None and not old.strip():
-        put_text(p, "")
-        ed = Edit(rel, "", content)
+    ed = Edit(rel, "", content, require_absent=True) if old is None else \
+        Edit(rel, "", content, expected=old, replace_file=True)
     title = str(a.get("title", f"write {rel}"))[:80]
     return _edit_result(ctx.ws.try_edits([ed], title=title), title)
 
@@ -251,11 +337,16 @@ def list_dir(a, ctx):
     base = (root / str(a.get("path", "."))).resolve()
     if root.resolve() not in base.parents and base != root.resolve() or not base.is_dir():
         return ToolResult(False, f"{a.get('path', '.')} is not a directory inside the repository")
+    base_rel = base.relative_to(root.resolve()).as_posix()
+    if is_sensitive_path(base_rel, ctx.ws.con.sensitive_excludes):
+        return ToolResult(False, f"blocked sensitive path: {base_rel}", mutated=False)
     depth, lines = max(1, min(int(a.get("depth", 2)), 6)), []
 
     def walk(d: Path, level: int):
         for e in sorted(d.iterdir(), key=lambda x: (x.is_file(), x.name)):
-            if e.name in SKIP_DIRS or e.name.endswith(".egg-info"):
+            rel = e.relative_to(root).as_posix()
+            if (e.name in SKIP_DIRS or e.name.endswith(".egg-info") or
+                    is_sensitive_path(rel, ctx.ws.con.sensitive_excludes)):
                 continue
             lines.append("  " * level + e.name + ("/" if e.is_dir() else ""))
             if e.is_dir() and level + 1 < depth and len(lines) < 400:
@@ -266,10 +357,14 @@ def list_dir(a, ctx):
 
 def find_files(a, ctx):
     root, pat, hits = ctx.ws.sb.path, str(a["pattern"]), []
+    sensitive = ctx.ws.con.sensitive_excludes
     for dp, dn, fn in os.walk(root):
-        dn[:] = [d for d in dn if d not in SKIP_DIRS]
+        dn[:] = [d for d in dn if d not in SKIP_DIRS and
+                 not is_sensitive_path((Path(dp) / d).relative_to(root), sensitive)]
         for f in fn:
             rel = (Path(dp) / f).relative_to(root).as_posix()
+            if is_sensitive_path(rel, sensitive):
+                continue
             if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(f, pat) or (pat.lower() in rel.lower() and "*" not in pat):
                 hits.append(rel)
     return ToolResult(True, "\n".join(sorted(hits)[:200]) or "no files match")
@@ -293,17 +388,28 @@ def shell(a, ctx):
     ro = is_readonly(cmd, where)
     note, ok_all = "", res.rc == 0
     if not ro and where == "sandbox":
-        r = ctx.ws.adopt_changes(f"shell: {cmd[:60]}")
-        if not r["noop"]:
-            if r["ok"]:
-                note = f"\n[sandbox] {len(r['files'])} file(s) changed by the command — VERIFIED and committed: {', '.join(r['files'])}\n{r['diff']}"
-            else:
-                bad = "; ".join(f"[{v.name}] {v.summary}" for v in r["verdicts"] if v.failed)
-                note, ok_all = f"\n[sandbox] the command's file changes FAILED verification and were rolled back: {bad}", False
+        if res.rc != 0:
+            changed = ctx.ws.sb.changed_files()
+            ctx.ws.sb.reset()
+            if changed:
+                note = f"\n[sandbox] command exited {res.rc}; {len(changed)} file change(s) were rolled back: {', '.join(changed[:8])}"
+            ok_all = False
+        else:
+            r = ctx.ws.adopt_changes(f"shell: {cmd[:60]}")
+            if not r["noop"]:
+                if r["ok"]:
+                    note = f"\n[sandbox] {len(r['files'])} file(s) changed by the command — {_verification_label(r['verdicts'])} and committed: {', '.join(r['files'])}\n{r['diff']}"
+                else:
+                    bad = "; ".join(f"[{v.name}] {v.summary}" for v in r["verdicts"] if v.failed)
+                    note, ok_all = f"\n[sandbox] the command's file changes FAILED verification and were rolled back: {bad}", False
     elif not ro and where == "repo":
         ctx.ws.repo_dirty = True
         note = "\n[repo] ran in your REAL working tree; the sandbox is now out of date (the user can /sync)."
-    out = f"exit {res.rc} · {res.secs:.1f}s · {where}\n{res.output}{note}"
+    iso = capability()
+    isolation_note = ""
+    if where == "sandbox":
+        isolation_note = f"\n[isolation] {iso.mode}: {iso.description}"
+    out = f"exit {res.rc} · {res.secs:.1f}s · {where}\n{res.output}{note}{isolation_note}"
     return ToolResult(ok_all, out, [(f"`{cmd}` exited {res.rc} ({where})", [])] if res.rc == 0 and not ro else [],
                       display=out, mutated=(not ro), streamed=live and bool(res.output))
 
@@ -323,11 +429,14 @@ def recall_step(a, ctx):
     if rec is None:
         return ToolResult(False, f"no stored step {a['n']}")
     body = rec["display"] or rec["obs"]
+    freshness = ""
     ev = getattr(ctx.ws, "evidence", None)
     if rec.get("ev") and ev is not None:                      # compacted step: the original lives in the evidence store
         e = ev.get(rec["ev"])
-        body = e["text"] if e else body
-    head = f"# step {rec['n']}: {rec['tool']}({json.dumps(rec['args'], ensure_ascii=False)}) {'ok' if rec['ok'] else 'FAILED'}\n"
+        if e:
+            body = e["text"]
+            freshness = f" [source status={ev.status(rec['ev'], ctx.ws.index)}]"
+    head = f"# step {rec['n']}: {rec['tool']}({json.dumps(rec['args'], ensure_ascii=False)}) {'ok' if rec['ok'] else 'FAILED'}{freshness}\n"
     pages = max(1, -(-len(body) // PAGE_CHARS))
     part = int(a.get("part", 0) or 0)
     if pages == 1 or (part == 0 and len(body) <= PAGE_CHARS * 2):      # short enough: everything at once
@@ -363,6 +472,91 @@ def spec_check(a, ctx):
     return ToolResult(True, "\n".join(f"[{f.severity}] {f.message}" for f in rep.findings[:10]) or "no drift found")
 
 
+def execute_notebook_tool(a, ctx):
+    from ..adapters.notebook import execute_notebook
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid notebook path: {exc}", mutated=False)
+    if not path.is_file() or path.suffix.lower() != ".ipynb":
+        return ToolResult(False, "NOT RUN - expected an existing .ipynb file inside the sandbox",
+                          mutated=False)
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN - notebook execution needs approval; no permission policy is attached",
+                          mutated=False)
+    authorized, reason = ctx.perms.authorize("execute_notebook",
+                                             f"jupyter execute {rel}",
+                                             "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+    timeout = max(1, min(int(a.get("timeout", 600)), 3600))
+    result = execute_notebook(path, ctx.ws.sb.path, timeout)
+    status = "PASSED" if result.ok else ("NOT RUN" if "NOT RUN" in result.output else "FAILED")
+    output = f"{status} - {result.output}" if result.output else status
+    if result.diagnostics:
+        output += "\n" + "\n".join(result.diagnostics)
+    return ToolResult(result.ok, output, mutated=False)
+
+
+def graph_add_node(a, ctx):
+    got = ctx.got
+    if got is None:
+        return ToolResult(False, "graph state is unavailable in this context")
+    errors = got.apply_ops([{"op": "add", "kind": a["kind"], "text": a["text"],
+                             **({"parent": a["parent"]} if a.get("parent") else {}),
+                             **({"score": a["score"]} if "score" in a else {})}], ctx.session.step_no if ctx.session else 0)
+    if errors:
+        return ToolResult(False, "; ".join(errors))
+    changed = [n for n in got.changes if n and n[0] == "add"]
+    node = changed[0][1] if changed else None
+    return ToolResult(True, f"graph node {node.id}: {node.kind} {node.text}" if node else "graph node added",
+                      mutated=False)
+
+
+def graph_attach_evidence(a, ctx):
+    got = ctx.got
+    if got is None:
+        return ToolResult(False, "graph state is unavailable in this context")
+    errors = got.apply_ops([{"op": "evidence", "id": a["id"], "stance": a["stance"],
+                             "text": a["text"], "source": a["source"]}],
+                           ctx.session.step_no if ctx.session else 0)
+    if errors:
+        return ToolResult(False, "; ".join(errors))
+    return ToolResult(True, f"attached {a['stance']} evidence to {a['id']}", mutated=False)
+
+
+def graph_update_status(a, ctx):
+    got = ctx.got
+    if got is None:
+        return ToolResult(False, "graph state is unavailable in this context")
+    errors = got.apply_ops([{"op": "status", "id": a["id"], "status": a["status"]}],
+                           ctx.session.step_no if ctx.session else 0)
+    if errors:
+        return ToolResult(False, "; ".join(errors))
+    return ToolResult(True, f"graph node {a['id']} is now {a['status']}", mutated=False)
+
+
+def graph_get_state(a, ctx):
+    got = ctx.got
+    if got is None:
+        return ToolResult(False, "graph state is unavailable in this context")
+    budget = max(100, min(int(a.get("budget", 1500)), 12000))
+    return ToolResult(True, got.render(budget), mutated=False)
+
+
+def graph_get_node(a, ctx):
+    got = ctx.got
+    if got is None:
+        return ToolResult(False, "graph state is unavailable in this context")
+    node = got.nodes.get(a["id"])
+    if node is None:
+        return ToolResult(False, f"unknown graph node {a['id']}")
+    return ToolResult(True, json.dumps({"id": node.id, "kind": node.kind, "text": node.text,
+                                        "status": node.status, "score": node.score,
+                                        "parents": node.parents, "sources": node.sources}),
+                      mutated=False)
+
+
 S, I, A, O = "string", "integer", "array", "object"
 T = Tool
 BUILTIN = [
@@ -380,8 +574,9 @@ BUILTIN = [
     T("retrieve", "structured RAG: typed retrieval plan -> symbol cards", {"symbols": (A, False, "exact identifiers"), "queries": (A, False, "keyword queries"), "expand": (A, False, "[{symbol, rel: callers|callees|tests|siblings}]")}, retrieve),
     T("list_dir", "directory tree", {"path": (S, False, "relative dir, default ."), "depth": (I, False, "levels, default 2")}, list_dir),
     T("find_files", "find files by glob or name fragment", {"pattern": (S, True, "e.g. *.yaml or evoformer")}, find_files),
-    T("run_tests", "run pytest on paths inside the sandbox", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
-    T("python_eval", "run a python snippet in the sandbox (probe behavior, shapes, values)", {"code": (S, True, "python source")}, python_eval, readonly=False),
+    T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
+    T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
+    T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
     T("shell", "run a shell command (like a terminal). where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
       {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 120")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),
@@ -395,6 +590,18 @@ BUILTIN = [
     T("remember", "save a durable project note", {"note": (S, True, "text")}, remember, readonly=False),
     T("recall", "search saved project notes", {"query": (S, True, "keywords")}, recall),
     T("spec_check", "check README snippets/claims against the code", {}, spec_check),
+    T("graph_add_node", "add a subgoal, hypothesis, action, or result to the reasoning graph",
+      {"kind": (S, True, "subgoal|hypothesis|action|result"), "text": (S, True, "node text"),
+       "parent": (S, False, "optional parent node id"), "score": ("number", False, "0.0-1.0 score")}, graph_add_node),
+    T("graph_attach_evidence", "attach source-backed evidence to a hypothesis",
+      {"id": (S, True, "hypothesis node id"), "stance": (S, True, "supports|refutes"),
+       "text": (S, True, "evidence summary"), "source": (I, True, "executed step number")}, graph_attach_evidence),
+    T("graph_update_status", "update a graph node status",
+      {"id": (S, True, "node id"), "status": (S, True, "open|supported|refuted|done|blocked")}, graph_update_status),
+    T("graph_get_state", "read the compact reasoning graph state",
+      {"budget": (I, False, "render budget, default 1500")}, graph_get_state),
+    T("graph_get_node", "read one reasoning graph node",
+      {"id": (S, True, "node id")}, graph_get_node),
 ]
 
 

@@ -1,0 +1,127 @@
+--- a/nsoh/textio.py
++++ b/nsoh/textio.py
+@@ -153,7 +153,11 @@
+     t = _strict(b, "utf-8")
+     if t is not None:
+         return t
+-    for enc in (_oem_codepage(), _ansi_codepage(), "cp1252"):
++    # Match decode_bytes(): prefer the Windows ANSI code page for ambiguous
++    # single-byte output, then try the OEM console page used by cmd.exe tools.
++    # Bytes alone cannot distinguish cp1252 from cp437 (for example, 0xE9),
++    # so keep the order consistent with the file-decoding fallback policy.
++    for enc in (_ansi_codepage(), _oem_codepage(), "cp1252"):
+         if enc:
+             t = _strict(b, enc)
+             if t is not None:
+--- a/nsoh/patching/sandbox.py
++++ b/nsoh/patching/sandbox.py
+@@ -131,10 +131,13 @@
+     os.close(fd)
+     try:
+         write_patch(name, patch)                        # byte-exact, whatever encodings the touched files use
+-        rc, out = run(["git", "-c", "core.quotepath=false", "apply", "--check", name], repo)
++        # Patch application must not inherit a user's global line-ending
++        # conversion settings. The patch carries the exact working-tree bytes.
++        git = ["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false"]
++        rc, out = run([*git, "apply", "--check", name], repo)
+         if rc != 0:
+             return False, out
+-        rc, out = run(["git", "-c", "core.quotepath=false", "apply", name], repo)
++        rc, out = run([*git, "apply", name], repo)
+         return rc == 0, out
+     finally:
+         try:
+--- a/nsoh/permissions.py
++++ b/nsoh/permissions.py
+@@ -19,7 +19,7 @@
+     r"\bmkfs(\.\w+)?\b", r"\bdd\b[^|;&]*\bof=/dev/", r":\(\)\s*\{\s*:\|:&\s*\};:", r">\s*/dev/(sd|nvme|hd)\w*",
+     r"\bchmod\s+-R\s+0?777\s+/(\s|$)", r"\b(shutdown|reboot|halt|poweroff)\b", r"\bgit\s+push\b.*--force(?!-with-lease)\s+\S*\s*(origin\s+)?(main|master)\b",
+ ]
+-SAFE = {"ls", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "env", "printenv", "grep", "egrep",
++SAFE = {"ls", "dir", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "env", "printenv", "grep", "egrep",
+         "fgrep", "rg", "tree", "file", "stat", "du", "df", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname",
+         "realpath", "readlink", "id", "hostname", "true", "false", "test", "[", "nproc", "free", "ps", "jq", "column", "nl", "less", "more", "md5sum", "sha1sum", "sha256sum"}
+ SAFE_GIT = {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "blame", "remote", "describe", "shortlog",
+--- a/tests/test_encoding.py
++++ b/tests/test_encoding.py
+@@ -78,6 +78,12 @@
+     assert "~=" in text and "ok" in text
+ 
+ 
++def test_subprocess_prefers_ansi_before_oem_for_ambiguous_bytes(monkeypatch):
++    monkeypatch.setattr(T, "_ansi_codepage", lambda: "cp1252")
++    monkeypatch.setattr(T, "_oem_codepage", lambda: "cp437")
++    assert T.decode_line(b"x\xe9y") == "xéy"
++
++
+ def test_subprocess_output_in_other_encodings_is_decoded_not_fatal(tmp_path):
+     rc, out = run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'caf\\xe9 \\xff ok')"], tmp_path)
+     assert rc == 0 and "caf" in out and out.endswith("ok")
+@@ -92,6 +98,7 @@
+     (repo / "pkg" / "__init__.py").write_text("")
+     (repo / "pkg" / "old.py").write_bytes("# caf\xe9\ndef f():\n    return 1\n".encode("latin-1"))
+     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
++    subprocess.run(["git", "config", "core.autocrlf", "true"], cwd=repo, check=True)
+     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+     subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=n", "commit", "-qm", "i"], cwd=repo, check=True)
+     cfg = HarnessConfig.load(repo)
+--- a/tests/test_session_shell_ui.py
++++ b/tests/test_session_shell_ui.py
+@@ -1,5 +1,6 @@
+ import io
+ import json
++import os
+ 
+ import pytest
+ from conftest import GOOD_EDIT
+@@ -134,7 +135,7 @@
+ 
+ 
+ # ------------------------------------------------------------------ shell + permissions
+-@pytest.mark.parametrize("cmd,ro", [("ls -la", True), ("git status && git diff", True), ("cat a | grep x", True), ("git push origin x", False),
++@pytest.mark.parametrize("cmd,ro", [("ls -la", True), ("dir pkg", True), ("git status && git diff", True), ("cat a | grep x", True), ("git push origin x", False),
+                                     ("echo hi > f", False), ("find . -delete", False), ("sed -i s/a/b/ f", False), ("git branch -D x", False), ("pytest -x", True)])
+ def test_readonly_classifier(cmd, ro):
+     assert is_readonly(cmd, "sandbox") is ro
+@@ -163,29 +164,35 @@
+ 
+ def test_shell_tool_approval_and_verified_file_changes(toy):
+     ws, ctx, reg = ctx_for(toy, perms=Permissions(None))
+-    assert reg.call("shell", {"command": "ls pkg"}, ctx).ok                                   # read-only: no prompt
+-    r = reg.call("shell", {"command": "touch notes.txt"}, ctx)
++    listing = "dir pkg" if os.name == "nt" else "ls pkg"
++    touch = "type nul > notes.txt" if os.name == "nt" else "touch notes.txt"
++    other_touch = "type nul > other.txt" if os.name == "nt" else "touch other.txt"
++    assert reg.call("shell", {"command": listing}, ctx).ok                                   # read-only: no prompt
++    r = reg.call("shell", {"command": touch}, ctx)
+     assert not r.ok and "NOT RUN" in r.output and not (ws.sb.path / "notes.txt").exists()     # needs approval, nobody to ask
+     answers = iter(["y", "n"])
+     ctx.perms.ask = lambda kind, cmd, where: next(answers)
+     r = reg.call("shell", {"command": "echo hello > notes.txt"}, ctx)
+     assert r.ok and "VERIFIED and committed" in r.output and (ws.sb.path / "notes.txt").exists() and ws.commits
+-    assert not reg.call("shell", {"command": "touch other.txt"}, ctx).ok                       # user said no
++    assert not reg.call("shell", {"command": other_touch}, ctx).ok                       # user said no
+     ws.close()
+ 
+ 
+ def test_shell_changes_that_fail_verification_are_rolled_back(toy):
+     ws, ctx, reg = ctx_for(toy, perms=Permissions(None, mode="auto"))
+-    r = reg.call("shell", {"command": "sed -i 's/return a - b/return a +/' pkg/core.py"}, ctx)
++    command = ("python -c \"from pathlib import Path; p=Path('pkg/core.py'); p.write_text(p.read_text().replace('return a - b', 'return a +'))\""
++               if os.name == "nt" else "sed -i 's/return a - b/return a +/' pkg/core.py")
++    r = reg.call("shell", {"command": command}, ctx)
+     assert not r.ok and "rolled back" in r.output and "return a - b" in (ws.sb.path / "pkg/core.py").read_text() and not ws.commits
+     ws.close()
+ 
+ 
+ def test_shell_in_repo_needs_approval_and_marks_sandbox_stale(toy):
+     ws, ctx, reg = ctx_for(toy, perms=Permissions(None))
+-    assert not reg.call("shell", {"command": "touch real.txt", "where": "repo"}, ctx).ok and not (toy / "real.txt").exists()
++    touch = "type nul > real.txt" if os.name == "nt" else "touch real.txt"
++    assert not reg.call("shell", {"command": touch, "where": "repo"}, ctx).ok and not (toy / "real.txt").exists()
+     ctx.perms.mode = "auto"
+-    r = reg.call("shell", {"command": "touch real.txt", "where": "repo"}, ctx)
++    r = reg.call("shell", {"command": touch, "where": "repo"}, ctx)
+     assert r.ok and (toy / "real.txt").exists() and ws.repo_dirty and "/sync" in r.output
+     ws.close()
+ 

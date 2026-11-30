@@ -8,6 +8,7 @@ import stat
 from pathlib import Path
 
 from ..index.store import SKIP_DIRS
+from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
 from ..textio import normalize_newlines, read_text, write_patch
 from ..util import run
 
@@ -24,12 +25,16 @@ class SandboxError(RuntimeError):
 
 
 class Sandbox:
-    def __init__(self, repo: Path, state_dir: Path, name: str):
+    def __init__(self, repo: Path, state_dir: Path, name: str, sensitive_excludes=None):
         if not name or name in (".", "..") or "/" in name or "\\" in name or Path(name).name != name:
             raise SandboxError(f"invalid sandbox name: {name!r}")
         self.repo, self.path = Path(repo), Path(state_dir) / "sandboxes" / name
+        self.sensitive_excludes = tuple(dict.fromkeys(
+            [*DEFAULT_SENSITIVE_EXCLUDES, *(sensitive_excludes or ())]
+        ))
         self.skipped_big: list[str] = []
         self.skipped_symlinks: list[str] = []
+        self.skipped_sensitive: list[str] = []
         self.base = ""
 
     def _git(self, *args, check=True, exact=False) -> str:
@@ -55,8 +60,11 @@ class Sandbox:
             kept = []
             for d in dn:
                 src_dir = Path(dp) / d
+                rel = src_dir.relative_to(self.repo).as_posix()
                 if src_dir.is_symlink():
-                    self.skipped_symlinks.append(src_dir.relative_to(self.repo).as_posix())
+                    self.skipped_symlinks.append(rel)
+                elif is_sensitive_path(rel, self.sensitive_excludes):
+                    self.skipped_sensitive.append(rel)
                 elif d not in SKIP_DIRS and not d.endswith(".egg-info") and src_dir.resolve() != state_dir:
                     kept.append(d)
             dn[:] = kept
@@ -65,8 +73,12 @@ class Sandbox:
             for f in fn:
                 src = Path(dp) / f
                 try:
+                    rel = src.relative_to(self.repo).as_posix()
                     if src.is_symlink():
-                        self.skipped_symlinks.append(src.relative_to(self.repo).as_posix())
+                        self.skipped_symlinks.append(rel)
+                        continue
+                    if is_sensitive_path(rel, self.sensitive_excludes):
+                        self.skipped_sensitive.append(rel)
                         continue
                     if src.stat().st_size > MAX_COPY_BYTES:
                         self.skipped_big.append(src.relative_to(self.repo).as_posix())

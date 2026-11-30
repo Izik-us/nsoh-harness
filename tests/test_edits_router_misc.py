@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pytest
 
 from nsoh.llm.client import extract_json, validate
 from nsoh.orchestrator.router import Action, Signals, decide
+from nsoh.patching import edits as edit_module
 from nsoh.patching.edits import Edit, EditError, apply_edits, diff_symbols
 from nsoh.schemas import EDIT_SCHEMA
 from nsoh.verify.traceback import compress_output, error_sig
@@ -28,6 +31,36 @@ def test_edit_fuzzy_indent_and_hints(toy):
         apply_edits(toy, [Edit("../x.py", "", "x")])
     apply_edits(toy, [Edit("pkg/new.py", "", "X = 1\n")])
     assert (toy / "pkg/new.py").read_text() == "X = 1\n"
+
+
+def test_empty_search_is_safe_only_for_new_or_expected_empty_files(toy):
+    p = toy / "pkg" / "empty.txt"
+    p.write_bytes(b"")
+    with pytest.raises(EditError, match="expected-content"):
+        apply_edits(toy, [Edit("pkg/empty.txt", "", "replacement")])
+    apply_edits(toy, [Edit("pkg/empty.txt", "", "replacement", expected="")])
+    assert p.read_text(encoding="utf-8") == "replacement"
+    with pytest.raises(EditError, match="changed since"):
+        apply_edits(toy, [Edit("pkg/empty.txt", "", "other", expected="")])
+
+
+def test_multi_file_edit_rolls_back_after_write_failure(toy, monkeypatch):
+    first, second = toy / "pkg" / "one.txt", toy / "pkg" / "two.txt"
+    first.write_text("before one", encoding="utf-8")
+    second.write_text("before two", encoding="utf-8")
+    original_write = edit_module.write_file
+
+    def fail_second(path, tf, text=None):
+        if Path(path) == second:
+            raise OSError("simulated write failure")
+        return original_write(path, tf, text)
+
+    monkeypatch.setattr(edit_module, "write_file", fail_second)
+    with pytest.raises(EditError, match="write failed"):
+        apply_edits(toy, [Edit("pkg/one.txt", "before one", "after one"),
+                           Edit("pkg/two.txt", "before two", "after two")])
+    assert first.read_text(encoding="utf-8") == "before one"
+    assert second.read_text(encoding="utf-8") == "before two"
 
 
 def test_diff_symbols():

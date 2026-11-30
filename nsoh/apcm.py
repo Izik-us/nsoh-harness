@@ -25,8 +25,9 @@ import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from .textio import scrub
+from .textio import read_file, scrub
 from .util import est_tokens, sha1, split_ident
 
 # =============================================================================================== evidence store
@@ -75,10 +76,50 @@ class EvidenceStore:
         part = max(1, min(part, pages))
         return e["text"][(part - 1) * self.PAGE: part * self.PAGE], pages
 
-    def stale(self, eid, index) -> bool:
-        """True when a file this evidence was derived from has changed since (the evidence stays; it is just labelled)."""
+    def status(self, eid, index) -> str:
+        """Return CURRENT, STALE, INVALIDATED, UNAVAILABLE, or UNVERIFIED for source-backed evidence."""
         e = self.get(eid)
-        return bool(e) and any(f in index.files and index.files[f].sha != sha for f, sha in e["files"].items())
+        files = e.get("files") if e else None
+        if not isinstance(files, dict) or not files:
+            return "UNVERIFIED"
+        root = getattr(index, "root", None)
+        if root is None:
+            return "UNAVAILABLE"
+        try:
+            root = Path(root).resolve()
+        except OSError:
+            return "UNAVAILABLE"
+        for rel, expected in files.items():
+            if not isinstance(rel, str) or not isinstance(expected, str) or not expected:
+                return "UNVERIFIED"
+            rel = rel.replace("\\", "/")
+            try:
+                path = (root / rel).resolve()
+                path.relative_to(root)
+            except (OSError, ValueError):
+                return "INVALIDATED"
+            tf = read_file(path)
+            if not tf.existed:
+                if path.exists():
+                    return "UNAVAILABLE"
+                if any(name != rel and getattr(info, "sha", None) == expected
+                       for name, info in getattr(index, "files", {}).items()):
+                    return "INVALIDATED"
+                return "INVALIDATED"
+            actual = sha1(tf.text)
+            indexed = getattr(index, "files", {}).get(rel)
+            if indexed is None:
+                return "UNAVAILABLE"
+            indexed_sha = getattr(indexed, "sha", None)
+            if not indexed_sha:
+                return "UNVERIFIED"
+            if actual != expected or indexed_sha != expected:
+                return "STALE"
+        return "CURRENT"
+
+    def stale(self, eid, index) -> bool:
+        """Fail closed: only evidence proven CURRENT can be treated as not stale."""
+        return self.status(eid, index) != "CURRENT"
 
     def count(self) -> int:
         return self.db.execute("SELECT COUNT(*) FROM ev").fetchone()[0]
@@ -111,47 +152,57 @@ class Section:
         return self.labels[self.level] if self.level < len(self.labels) else ""
 
 
-def _dedupe(vs: list) -> list:
-    out = []
-    for v in vs:
-        if not out or v != out[-1]:
-            out.append(v)
-    return out
+class ContextBudgetError(RuntimeError):
+    """Mandatory prompt context cannot fit within the configured budget."""
 
 
 def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] | None = None) -> tuple[str, list[str]]:
-    """Assemble sections inside the budget WITHOUT blind slicing.
-    Shrinks the lowest-priority shrinkable section one level at a time; drops whole non-essential sections only after
-    every smaller variant is exhausted; as a last resort clips the single largest essential section at a line boundary
-    and says so. Returns (prompt text, manifest lines for everything that was reduced)."""
-    secs = [s for s in sections if s.variants and s.variants[0]]       # sections with nothing to show are simply absent
-    for s in secs:
-        s.variants = _dedupe(s.variants)
-    total = lambda: sum(est_tokens(s.text) for s in secs if s.text)
-    guard = 0
-    while total() > budget_tokens and guard < 200:
-        guard += 1
-        shrinkable = [s for s in secs if s.level < len(s.variants) - 1 and s.text]
-        if not shrinkable:
-            break
-        s = min(shrinkable, key=lambda x: (x.priority, -est_tokens(x.text)))
-        s.level += 1
-    notes: list[str] = []
-    if total() > budget_tokens:                      # even the smallest variants do not fit: clip, loudly
-        big = max((s for s in secs if s.text), key=lambda x: est_tokens(x.text))
-        keep = max(200, int((budget_tokens - (total() - est_tokens(big.text))) * 3.4))
-        cut = big.text[:keep].rsplit("\n", 1)[0]
-        lost = len(big.text) - len(cut)
-        big.variants[big.level] = cut + f"\n[... {lost} chars of '{big.name}' omitted to fit the window; ask for it by tool if needed]"
-        notes.append(f"{big.name}: clipped, {lost} chars omitted")
-    for s in secs:
-        if s.level > 0:
-            lab = s.label() or ("omitted to fit the window" if not s.text else f"reduced (level {s.level})")
-            notes.append(f"{s.name}: {lab}")
+    """Fit content and its omission manifest without slicing structured or mandatory sections."""
+    if budget_tokens <= 0:
+        raise ContextBudgetError("mandatory context cannot fit: no prompt budget remains")
+    secs = [s for s in sections if s.variants]
+    for section in secs:
+        pairs = []
+        for i, variant in enumerate(section.variants):
+            label = section.labels[i] if i < len(section.labels) else ""
+            if not pairs or pairs[-1][0] != variant:
+                pairs.append((variant, label))
+        section.variants = [variant for variant, _ in pairs]
+        section.labels = [label for _, label in pairs]
+        section.level = 0
+
     names = order or [s.name for s in secs]
     by = {s.name: s for s in secs}
-    text = "\n\n".join(by[n].text for n in names if n in by and by[n].text)
-    return text, notes
+
+    def assemble():
+        text = "\n\n".join(by[n].text for n in names if n in by and by[n].text)
+        notes = [
+            f"{s.name}: {s.label() or ('omitted to fit the window' if not s.text else f'reduced (level {s.level})')}"
+            for s in secs if s.level > 0
+        ]
+        manifest = manifest_block(notes)
+        full = "\n\n".join(part for part in (text, manifest) if part)
+        return text, notes, est_tokens(full)
+
+    while True:
+        text, notes, total = assemble()
+        if total <= budget_tokens:
+            return text, notes
+        shrinkable = [s for s in secs if not s.essential and s.level < len(s.variants) - 1 and s.text]
+        if shrinkable:
+            section = min(shrinkable, key=lambda s: (s.priority, -est_tokens(s.text)))
+            section.level += 1
+            continue
+        droppable = [s for s in secs if not s.essential and s.text]
+        if droppable:
+            section = min(droppable, key=lambda s: (s.priority, -est_tokens(s.text)))
+            section.variants.append("")
+            section.labels.append("omitted to fit the window")
+            section.level += 1
+            continue
+        raise ContextBudgetError(
+            f"mandatory context cannot fit the configured budget ({total} estimated tokens exceeds {budget_tokens})"
+        )
 
 
 def manifest_block(notes: list[str], extra: list[str] | None = None) -> str:
@@ -373,3 +424,5 @@ class Sufficiency:
         if self.policy.readonly or self.last_edit_idx < 0 or self._have("verify"):
             return ""
         return "Not finished: you edited code but did not run tests afterwards -> run_tests on the impacted tests, then finish."
+
+property 

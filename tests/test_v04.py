@@ -1,13 +1,25 @@
 """v0.4: toolbook, APCM (evidence/manifest/gates), prompting, strict schema, skills, learn."""
 
+import pytest
 
 from nsoh.agent import AgentLoop, step_schema
-from nsoh.apcm import EvidenceStore, Section, Sufficiency, classify_task, fit_feedback, fit_sections, window_source
+from nsoh.apcm import (
+    EvidenceStore,
+    Section,
+    Sufficiency,
+    classify_task,
+    fit_feedback,
+    fit_sections,
+    manifest_block,
+    window_source,
+)
 from nsoh.config import HarnessConfig
 from nsoh.learn import learn
-from nsoh.llm.client import ScriptedLLM, validate
+from nsoh.llm.client import LLMResult, ScriptedLLM, validate
 from nsoh.memory.manager import MemoryManager
+from nsoh.permissions import Permissions
 from nsoh.prompting import build_system, tool_schema
+from nsoh.reasoning.got import GRAPH_SCHEMA
 from nsoh.session import Session
 from nsoh.skills import SkillLibrary
 from nsoh.toolbook import ToolBook
@@ -27,7 +39,8 @@ def make(toy, script, **cfg):
     llm = ScriptedLLM(script)
     ws = Workspace(c, llm)
     events = []
-    return AgentLoop(ws, llm, default_registry(), MemoryManager(c), c, on_event=lambda k, d: events.append((k, d)), use_rag=False), ws, llm, events
+    return AgentLoop(ws, llm, default_registry(), MemoryManager(c), c, on_event=lambda k, d: events.append((k, d)),
+                     use_rag=False, perms=Permissions(None, mode="auto")), ws, llm, events
 
 
 # ---------------------------------------------------------------- toolbook
@@ -38,7 +51,18 @@ def test_toolbook_normalises_aliases_windows_paths_and_symbols():
     a, _ = tb.normalize("read_file", {"file_path": ".\\pkg\\core.py", "start_line": 3}, reg.tools["read_file"])
     assert a == {"path": "pkg/core.py", "start": 3}
     a, notes = tb.normalize("grep", {"pattern": "x", "bogus": 1}, reg.tools["grep"])
-    assert "bogus" not in a and any("ignored unknown argument" in n for n in notes)
+    assert a["bogus"] == 1 and not notes
+
+
+def test_toolbook_recursively_normalises_path_arrays_and_rejects_escape(toy):
+    reg, tb = default_registry(), ToolBook()
+    a, _ = tb.normalize("run_tests", {"paths": [r".\tests\test_v04.py"]}, reg.tools["run_tests"], toy)
+    assert a["paths"] == ["tests/test_v04.py"]
+    a, _ = tb.normalize("edit", {"edits": [{"file": r".\pkg\core.py", "search": "x", "replace": "y"}]},
+                        reg.tools["edit"], toy)
+    assert a["edits"][0]["file"] == "pkg/core.py"
+    with pytest.raises(ValueError, match="outside"):
+        tb.normalize("run_tests", {"paths": ["../outside.py"]}, reg.tools["run_tests"], toy)
 
 
 def test_toolbook_learns_and_persists(tmp_path):
@@ -66,12 +90,56 @@ def test_evidence_store_is_immutable_deduplicated_and_paged(tmp_path):
     assert pages == 5 and len(txt) == st.PAGE and st.get(e1)["text"] == big
 
 
+def test_evidence_freshness_detects_deleted_and_modified_files(tmp_path):
+    from types import SimpleNamespace
+
+    from nsoh.util import sha1
+
+    source = tmp_path / "source.py"
+    source.write_text("x = 1\n", encoding="utf-8")
+    digest = sha1("x = 1\n")
+    index = SimpleNamespace(root=tmp_path, files={"source.py": SimpleNamespace(sha=digest)})
+    store = EvidenceStore(tmp_path / "freshness.db")
+    eid = store.put("step", "read source", "x = 1", {"source.py": digest})
+    assert store.status(eid, index) == "CURRENT"
+    assert not store.stale(eid, index)
+    index.files.clear()
+    assert store.status(eid, index) == "UNAVAILABLE"
+    index.files = {"source.py": SimpleNamespace(sha=digest)}
+    renamed = tmp_path / "renamed.py"
+    source.rename(renamed)
+    index.files = {"renamed.py": SimpleNamespace(sha=digest)}
+    assert store.status(eid, index) == "INVALIDATED"
+    renamed.rename(source)
+    index.files = {"source.py": SimpleNamespace(sha=digest)}
+    assert store.status(eid, index) == "CURRENT"
+    source.unlink()
+    index.files.clear()
+    assert store.status(eid, index) == "INVALIDATED"
+    assert store.stale(eid, index)
+    source.write_text("x = 2\n", encoding="utf-8")
+    index.files["source.py"] = SimpleNamespace(sha=sha1("x = 2\n"))
+    assert store.status(eid, index) == "STALE"
+    unverified = store.put("tool", "search", "no source files")
+    assert store.status(unverified, index) == "UNVERIFIED" and store.stale(unverified, index)
+    store.close()
+
+
 def test_fit_sections_never_slices_blindly_and_reports():
     secs = [Section("conv", ["C" * 4000, "C" * 800, ""], 2, labels=["", "shortened", "omitted"]),
             Section("task", ["TASK: fix add"], 9, essential=True),
             Section("hist", ["H" * 3000, "H" * 600], 6, labels=["", "one-liners"])]
     text, notes = fit_sections(secs, 400)
     assert "TASK: fix add" in text and any("conv" in n for n in notes) and "H" * 600 in text or "H" * 3000 not in text
+
+
+def test_fit_sections_enforces_final_budget_and_rejects_mandatory_overflow():
+    sections = [Section("task", ["TASK: fix add"], 10, essential=True),
+                Section("history", ["H" * 10000, ""])]
+    text, notes = fit_sections(sections, 100)
+    assert est(text + "\n\n" + manifest_block(notes)) <= 100
+    with pytest.raises(RuntimeError, match="mandatory"):
+        fit_sections([Section("task", ["T" * 1000], 10, essential=True)], 10)
 
 
 def test_window_source_keeps_the_relevant_lines_not_just_the_head():
@@ -161,6 +229,7 @@ def test_strict_schema_admits_only_real_tools_and_args():
 def test_graph_schema_rejects_malformed_ops_and_accepts_valid_ops():
     schema = tool_schema(default_registry(), 0, True)
     graph_schema = schema["properties"]["graph"]["items"]
+    assert schema["properties"]["graph"] == GRAPH_SCHEMA
     valid = {"op": "add", "kind": "hypothesis", "text": "source may be wrong"}
     malformed = {"op": 'add","kind":"hypothesis","text":"bad'}
     assert validate(valid, graph_schema) == []
@@ -171,6 +240,42 @@ def test_graph_schema_rejects_malformed_ops_and_accepts_valid_ops():
                     graph_schema)
     assert validate({"thought": "t", "action": {"tool": "final", "args": {"answer": "done"}},
                      "graph": [malformed]}, step_schema(default_registry().names()) )
+
+
+def test_agent_revalidates_provider_data_before_dispatching_malformed_graph(toy):
+    class ProviderIgnoringSchema(ScriptedLLM):
+        def chat(self, messages, schema=None, **kwargs):
+            self.calls.append({"messages": messages, "schema": schema})
+            op = {'op': 'add","kind":"subgoal","text":"Explore orchestrator","parent":"s1"}'}
+            data = {"thought": "inspect orchestrator", "graph": [op],
+                    "action": {"tool": "list_dir", "args": {"path": "nsoh/orchestrator"}}}
+            return LLMResult(text="provider returned malformed graph", data=data, ok=True)
+
+    cfg = HarnessConfig.load(toy, invalid_limit=1, use_skills=False)
+    llm = ProviderIgnoringSchema([])
+    ws = Workspace(cfg, llm)
+    events = []
+    ag = AgentLoop(ws, llm, default_registry(), MemoryManager(cfg), cfg,
+                   on_event=lambda kind, data: events.append(kind), use_rag=False)
+    result = ag.run("inspect orchestration", max_steps=1)
+    assert not result.ok and result.stopped == "invalid-json"
+    assert "action" not in events and len(ag.got.nodes) == 2
+    ws.close()
+
+
+def test_agent_parses_and_validates_text_only_provider_response(toy):
+    class TextOnlyProvider(ScriptedLLM):
+        def chat(self, messages, schema=None, **kwargs):
+            self.calls.append({"messages": messages, "schema": schema})
+            return LLMResult(text='{"thought":"finished","action":{"tool":"final","args":{"answer":"ok"}}}', ok=True)
+
+    cfg = HarnessConfig.load(toy, use_skills=False)
+    llm = TextOnlyProvider([])
+    ws = Workspace(cfg, llm)
+    ag = AgentLoop(ws, llm, default_registry(), MemoryManager(cfg), cfg, use_rag=False)
+    result = ag.run("say ok")
+    assert result.ok and result.final == "ok"
+    ws.close()
 
 
 def test_registry_validates_nested_tool_arguments_before_calling():
@@ -242,5 +347,5 @@ def test_compact_is_lossless(toy):
     from nsoh.tools.builtin import default_registry as dr
     from nsoh.tools.registry import ToolContext
     out = dr().call("recall_step", {"n": 1, "part": 1}, ToolContext(ws, MemoryManager(cfg), cfg, ws.llm, session=s)).output
-    assert "D" * 100 in out
+    assert "D" * 100 in out and "source status=UNVERIFIED" in out
     ws.close()

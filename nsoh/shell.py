@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
+import shlex
+import shutil
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from .textio import child_env, decode_line, scrub
+from .isolation import wrap_command
 
 
 @dataclass
@@ -23,8 +28,30 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
     t0 = time.time()
     e = child_env({"PYTHONDONTWRITEBYTECODE": "1", "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb", **(env or {})})
     try:
-        p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, start_new_session=(os.name == "posix"))   # BYTES: decoded per line below
+        wrapped, isolated = wrap_command(cmd, Path(cwd))
+        shell_required = bool(re.search(r"([|&;<>]|`|\$\(|\n)", cmd))
+        tokens = shlex.split(cmd, posix=True) if not shell_required else []
+        if isolated and isinstance(wrapped, list):
+            p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 start_new_session=(os.name == "posix"))
+        elif not shell_required and tokens:
+            executable = shutil.which(tokens[0], path=e.get("PATH"))
+            known = os.path.basename(tokens[0]).lower() in {"python", "python.exe", "python3", "git", "git.exe",
+                                                             "pytest", "pytest.exe", "ruff", "ruff.exe",
+                                                             "mypy", "mypy.exe", "pip", "pip.exe"}
+            if executable or known:
+                p = subprocess.Popen(tokens, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     start_new_session=(os.name == "posix"))
+            else:
+                p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     start_new_session=(os.name == "posix"))
+        else:
+            p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 start_new_session=(os.name == "posix"))
     except OSError as ex:
         return ShellResult(127, f"cannot start: {ex}", time.time() - t0)
     killed = {"v": False}
@@ -41,15 +68,18 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
 
     timer = threading.Timer(timeout, _kill)
     timer.start()
-    buf, size = [], 0
+    buf, size, stream_limit_reported = [], 0, False
     try:
         for raw in iter(p.stdout.readline, b""):
             line = scrub(decode_line(raw.rstrip(b"\r\n")))
-            size += len(line) + 1
+            size += len(line.encode("utf-8", errors="replace")) + 1
             if size <= max_bytes:
                 buf.append(line)
-            if on_line:
-                on_line(line)
+                if on_line:
+                    on_line(line)
+            elif on_line and not stream_limit_reported:
+                on_line(f"…[live output exceeded {max_bytes} bytes; further lines suppressed]")
+                stream_limit_reported = True
         p.wait()
     except KeyboardInterrupt:
         _kill()

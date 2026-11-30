@@ -42,6 +42,8 @@ def test_graph_budget_eviction():
 def test_graph_batch_rejects_bad_parent_without_partial_mutation():
     g = ThoughtGraph("goal")
     before = g.to_json()
+    errors = g.apply_ops([{"op": "add", "kind": "hypothesis", "text": "invalid score", "score": True}], 1)
+    assert errors and g.to_json() == before
     errors = g.apply_ops([{"op": "add", "kind": "hypothesis", "text": "valid first node"},
                           {"op": "add", "kind": "action", "text": "bad parent", "parent": "missing"}], 1)
     assert errors and "atomically" in errors[0]

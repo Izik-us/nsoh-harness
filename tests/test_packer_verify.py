@@ -10,7 +10,8 @@ from nsoh.retrieval.hybrid import Searcher
 from nsoh.retrieval.packer import Packer
 from nsoh.verify.base import Pipeline, VerifyContext
 from nsoh.verify import checks
-from nsoh.verify.checks import LintVerifier, default_verifiers
+from nsoh.verify.checks import LintVerifier, TestVerifier, default_verifiers
+from nsoh.verify.base import all_blocking_ok
 
 
 def env(toy, **cfg):
@@ -48,7 +49,8 @@ def test_verifiers_catch_each_failure_class(toy):
     v = verdicts(c, sb, idx, g, [Edit("pkg/core.py", "return a - b", "return a * b")])
     assert v["syntax"].ok and not v["tests"].ok and "test_add" in v["tests"].summary
     v = verdicts(c, sb, idx, g, [Edit("pkg/core.py", "return a - b", "return a + b")])
-    assert all(x.ok for x in v.values()) and not v["tests"].skipped
+    assert all(x.status == "PASSED" or (x.skipped and not x.blocking) for x in v.values())
+    assert not v["tests"].skipped
 
 
 def test_lint_verifier_fails_closed_when_ruff_output_is_unreadable(toy, monkeypatch):
@@ -57,7 +59,21 @@ def test_lint_verifier_fails_closed_when_ruff_output_is_unreadable(toy, monkeypa
     monkeypatch.setattr(checks, "run", lambda *args, **kwargs: (2, "ruff configuration error"))
     ctx = VerifyContext(c, sb, idx, g, Constitution(), {"pkg/core.py": ("old", "new")}, {"pkg/core.py"})
     verdict = LintVerifier().run(ctx)
-    assert not verdict.ok and not verdict.skipped and "ruff output unreadable" in verdict.summary
+    assert not verdict.ok and not verdict.skipped and verdict.status == "ERROR" and "ruff exited" in verdict.summary
+    idx.close()
+    sb.cleanup()
+
+
+def test_pytest_exit_five_is_skipped_and_does_not_pass(toy, monkeypatch):
+    c, sb, idx, g = env(toy)
+    test_file = sb.path / "tests" / "test_empty_collection.py"
+    test_file.write_text("# no tests collected\n", encoding="utf-8")
+    ctx = VerifyContext(c, sb, idx, g, Constitution(),
+                        {"tests/test_empty_collection.py": (None, "# no tests collected\n")}, {"tests/test_empty_collection.py"})
+    monkeypatch.setattr(checks, "run", lambda *args, **kwargs: (5, "no tests collected"))
+    verdict = TestVerifier().run(ctx)
+    assert verdict.status == "SKIPPED" and verdict.skipped
+    assert not all_blocking_ok([verdict])
     idx.close()
     sb.cleanup()
 
