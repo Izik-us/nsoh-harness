@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path, PureWindowsPath
 
 from .textio import read_json, write_json
 
@@ -44,6 +45,8 @@ ALIASES = {
     "title": ["description", "message", "summary", "name"],
 }
 SYMBOL_ARGS = {"symbol", "focus"}
+PATH_KEYS = {"path", "paths", "file", "files", "test_file", "file_path", "filepath", "filename",
+             "file_name", "relative_path", "directory", "folder", "dir"}
 EXAMPLES = {
     "search_code": {"query": "compute mean of a list"},
     "read_symbol": {"symbol": "pkg/core.py::Calculator.total"},
@@ -118,7 +121,9 @@ class ToolBook:
     # ------------------------------------------------------------------ normalise
     def normalize(self, tool: str, args, spec, root=None) -> tuple[dict, list[str]]:
         """-> (clean args, notes). `spec` is the registry Tool (None for unknown tools: returned untouched)."""
-        args = dict(args) if isinstance(args, dict) else {}
+        if not isinstance(args, dict):
+            raise ValueError("tool arguments must be an object")
+        args = dict(args)
         notes: list[str] = []
         if spec is None:
             return args, notes
@@ -134,25 +139,48 @@ class ToolBook:
                 args[target] = args.pop(k)
                 notes.append(f"renamed argument `{k}` -> `{target}`")
                 self._t(tool)["normalised"] += 1
-            else:
-                args.pop(k)
-                notes.append(f"ignored unknown argument `{k}` (valid: {', '.join(valid) or 'none'})")
-        for k, v in list(args.items()):
-            if not isinstance(v, str):
-                continue
-            nv = v
-            if k in SYMBOL_ARGS:
-                nv = v.strip().strip("`'\"").replace("()", "")
-            elif k in ("path", "paths") or (k == "focus" and "/" in v):
-                nv = v.strip().strip("`'\"").replace("\\", "/")
-                if root:
-                    r = str(root).replace("\\", "/").rstrip("/") + "/"
-                    if nv.startswith(r):
-                        nv = nv[len(r):]
-                nv = nv[2:] if nv.startswith("./") else nv
-            if nv != v:
-                args[k] = nv
-                notes.append(f"cleaned `{k}`: {v!r} -> {nv!r}")
+
+        def clean_path(value):
+            if not isinstance(value, str):
+                raise ValueError("path arguments must contain only strings")
+            raw = value.strip().strip("`'\"").replace("\\", "/")
+            if not raw:
+                raise ValueError("path arguments cannot be empty")
+            if root is None:
+                return raw[2:] if raw.startswith("./") else raw
+            base = Path(root).resolve()
+            candidate = Path(raw)
+            if not candidate.is_absolute() and PureWindowsPath(value).is_absolute() and not Path(value).is_absolute():
+                raise ValueError(f"path {value!r} is outside the workspace")
+            try:
+                resolved = candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
+                relative = resolved.relative_to(base)
+            except (OSError, ValueError):
+                raise ValueError(f"path {value!r} is outside the workspace") from None
+            return relative.as_posix() or "."
+
+        def normalize_value(key, value):
+            if key in PATH_KEYS:
+                if isinstance(value, str):
+                    return clean_path(value)
+                if isinstance(value, list):
+                    if any(not isinstance(item, str) for item in value):
+                        raise ValueError(f"`{key}` must contain only path strings")
+                    return [clean_path(item) for item in value]
+                raise ValueError(f"`{key}` must be a path string or array of paths")
+            if isinstance(value, dict):
+                return {k: normalize_value(k, v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [normalize_value("", item) for item in value]
+            if isinstance(value, str) and key in SYMBOL_ARGS:
+                return value.strip().strip("`'\"").replace("()", "")
+            return value
+
+        for key, value in list(args.items()):
+            cleaned = normalize_value(key, value)
+            if cleaned != value:
+                args[key] = cleaned
+                notes.append(f"cleaned `{key}`: {value!r} -> {cleaned!r}")
         return args, notes
 
     # ------------------------------------------------------------------ learn

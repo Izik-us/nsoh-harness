@@ -33,9 +33,10 @@ class CodexEngine:
     def gate(self, patch_text: str) -> dict:
         """Action Gate: simulate any proposed patch (from any agent) in a fresh sandbox and verify before approval."""
         name = f"gate-{time.strftime('%H%M%S')}"
-        sb = Sandbox(self.cfg.repo, self.cfg.state_dir, name).create()
+        sb = Sandbox(self.cfg.repo, self.cfg.state_dir, name, self.con.sensitive_excludes).create()
         try:
-            idx = Index(sb.path, self.cfg.state_dir / "index.db", self.con.ignore)
+            idx = Index(sb.path, self.cfg.state_dir / "index.db", self.con.ignore,
+                        sensitive_excludes=self.con.sensitive_excludes)
             idx.update()
             g = CodeGraph(idx)
             fd, pname = tempfile.mkstemp(suffix=".patch")

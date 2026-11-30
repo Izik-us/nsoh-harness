@@ -54,17 +54,24 @@ class LintVerifier(Verifier):
 
     def run(self, ctx):
         if not ctx.py_changed:
-            return Verdict(self.name, True, skipped=True, summary="no python changes")
+            return Verdict(self.name, False, blocking=False, skipped=True, status="SKIPPED",
+                           summary="no python changes")
         if shutil.which("ruff") is None:
-            return Verdict(self.name, True, skipped=True, summary="ruff not installed")
+            return Verdict(self.name, False, blocking=False, skipped=True, status="NOT RUN",
+                           summary="ruff is not installed")
         ranges = ctx.sandbox.changed_ranges()
         rc, out = run(["ruff", "check", "--select", "E9,F63,F7,F82,F811,F841", "--output-format", "json", "--no-cache", *ctx.py_changed], ctx.root, 120)
+        if rc == 124:
+            return Verdict(self.name, False, summary="ruff timed out", detail=out, raw=out, status="ERROR")
+        if rc == 127:
+            return Verdict(self.name, False, blocking=False, summary="ruff could not be started", detail=out,
+                           raw=out, status="NOT RUN")
+        if rc not in (0, 1):
+            return Verdict(self.name, False, summary=f"ruff exited with status {rc}", detail=out, raw=out, status="ERROR")
         try:
             items = json.loads(out)
         except Exception:
-            return Verdict(self.name, False, summary="ruff output unreadable", detail=out, raw=out)
-        if rc not in (0, 1):
-            return Verdict(self.name, False, summary=f"ruff exited with status {rc}", detail=out, raw=out)
+            return Verdict(self.name, False, summary="ruff output unreadable", detail=out, raw=out, status="ERROR")
         hits = []
         for it in items:
             f = Path(it["filename"]).resolve().relative_to(ctx.root.resolve()).as_posix()
@@ -138,14 +145,24 @@ class TestVerifier(Verifier):
         files += [f for f in ctx.py_changed if f.startswith("tests/") and f not in files]
         files = [f for f in files if (ctx.root / f).exists()][:6]
         if not files:
-            return Verdict(self.name, True, skipped=True, summary="no impacted tests found via call graph")
+            return Verdict(self.name, False, blocking=False, skipped=True, status="NOT RUN",
+                           summary="no impacted tests found via call graph")
         rc, out = self._pytest(ctx, files)
-        if rc in (0, 5):
-            return Verdict(self.name, True, summary=f"{len(files)} impacted test file(s) passed" if rc == 0 else "no tests collected", detail="")
+        if rc == 0:
+            return Verdict(self.name, True, summary=f"{len(files)} impacted test file(s) passed", raw=out)
+        if rc == 5:
+            return Verdict(self.name, False, summary="no tests collected", detail=compress_output(out, 3600),
+                           raw=out, status="SKIPPED")
+        if rc == 124:
+            return Verdict(self.name, False, summary="pytest timed out", detail=compress_output(out, 3600),
+                           raw=out, status="ERROR")
+        if rc == 127 or "No module named pytest" in out:
+            return Verdict(self.name, False, summary="pytest is unavailable; tests were not run",
+                           detail=compress_output(out, 3600), raw=out, status="NOT RUN")
         ids = failed_ids(out)
         new = [i for i in ids if not any(fnmatch.fnmatch(i, g) for g in ctx.constitution.known_failures)]
         if ids and not new:
-            return Verdict(self.name, True, summary=f"only known failures: {ids[:3]}")
+            return Verdict(self.name, True, summary=f"only known failures: {ids[:3]}", raw=out)
         return Verdict(self.name, False, summary=f"tests failed ({len(new or ids)}): {(new or ids)[:3]}", detail=compress_output(out, 3600), raw=out)
 
 
@@ -154,7 +171,7 @@ class ContractVerifier(Verifier):
     name, cost = "contracts", 3
 
     def run(self, ctx):
-        res, failed = [], []
+        res, failed, required_skips = [], [], []
         nsoh_root = str(Path(__file__).resolve().parents[2])
         for c in ctx.constitution.contracts:
             pats = c.get("applies_to") or []
@@ -168,16 +185,32 @@ class ContractVerifier(Verifier):
                           env={"PYTHONPATH": os.pathsep.join([str(ctx.root), nsoh_root]), "NSOH_ROOT": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"})
             if rc == 77:
                 res.append(f"{c['name']}: skipped")
+                if c.get("blocking", True):
+                    required_skips.append(c["name"])
             elif rc != 0:
-                failed.append((c, compress_output(out, 2000), out))
-                res.append(f"{c['name']}: FAILED")
+                status = "ERROR" if rc == 124 else "NOT RUN" if rc == 127 else "FAILED"
+                failed.append((c, compress_output(out, 2000), out, status))
+                res.append(f"{c['name']}: {status}")
             else:
                 res.append(f"{c['name']}: ok")
         if not res:
-            return Verdict(self.name, True, skipped=True, summary="no applicable contracts")
-        blocking = any(c.get("blocking", True) for c, *_ in failed)
-        return Verdict(self.name, not failed, blocking=blocking or not failed, summary="; ".join(res),
-                       detail="\n".join(d for _, d, _ in failed), raw="\n".join(r for *_, r in failed))
+            return Verdict(self.name, False, blocking=False, skipped=True, status="SKIPPED",
+                           summary="no applicable contracts")
+        blocking = any(c.get("blocking", True) for c, *_ in failed) or bool(required_skips)
+        if required_skips:
+            return Verdict(self.name, False, blocking=True, skipped=True, status="NOT RUN",
+                           summary="; ".join(res) + f"; mandatory contract(s) skipped: {required_skips}",
+                           detail="\n".join(d for _, d, _, _ in failed),
+                           raw="\n".join(r for *_, r, _ in failed))
+        if failed:
+            status = "ERROR" if any(item[3] == "ERROR" for item in failed) else \
+                "NOT RUN" if any(item[3] == "NOT RUN" for item in failed) else "FAILED"
+            return Verdict(self.name, False, blocking=blocking, status=status, summary="; ".join(res),
+                           detail="\n".join(d for _, d, _, _ in failed),
+                           raw="\n".join(r for *_, r, _ in failed))
+        if all(r.endswith(": skipped") for r in res):
+            return Verdict(self.name, False, blocking=False, skipped=True, status="SKIPPED", summary="; ".join(res))
+        return Verdict(self.name, True, summary="; ".join(res))
 
 
 def default_verifiers() -> list[Verifier]:

@@ -23,8 +23,9 @@ class Workspace:
     def __init__(self, cfg: HarnessConfig, llm, constitution: Constitution | None = None, telemetry=None):
         self.cfg, self.llm, self.tel = cfg, llm, telemetry
         self.con = constitution or Constitution.load(cfg.repo)
-        self.sb = Sandbox(cfg.repo, cfg.state_dir, f"ws-{uuid.uuid4().hex[:8]}").create()
-        self.index = Index(self.sb.path, cfg.state_dir / "index.db", self.con.ignore, {cfg.state_dirname})
+        self.sb = Sandbox(cfg.repo, cfg.state_dir, f"ws-{uuid.uuid4().hex[:8]}", self.con.sensitive_excludes).create()
+        self.index = Index(self.sb.path, cfg.state_dir / "index.db", self.con.ignore, {cfg.state_dirname},
+                           self.con.sensitive_excludes)
         self.pipeline = Pipeline(default_verifiers())
         self.evidence = EvidenceStore(cfg.state_dir / "evidence.db")      # immutable record of everything the agent saw
         self.toolbook = ToolBook(cfg.state_dir / "toolbook.json")         # learned per-tool argument knowledge
@@ -88,8 +89,10 @@ class Workspace:
         dropped = len(self.commits)
         self.index.close()
         self.sb.cleanup()
-        self.sb = Sandbox(self.cfg.repo, self.cfg.state_dir, f"ws-{uuid.uuid4().hex[:8]}").create()
-        self.index = Index(self.sb.path, self.cfg.state_dir / "index.db", self.con.ignore, {self.cfg.state_dirname})
+        self.sb = Sandbox(self.cfg.repo, self.cfg.state_dir, f"ws-{uuid.uuid4().hex[:8]}",
+                          self.con.sensitive_excludes).create()
+        self.index = Index(self.sb.path, self.cfg.state_dir / "index.db", self.con.ignore, {self.cfg.state_dirname},
+                           self.con.sensitive_excludes)
         self.commits.clear()
         self.repo_dirty = False
         self.refresh()

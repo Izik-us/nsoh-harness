@@ -41,15 +41,15 @@ nsoh run "…" --apply            # apply the verified patch to the working tree
 | Integration | `zenith.py` | `CodexEngine.submit()` for CODEX, `CodexEngine.gate()` as the Action Gate |
 
 ## Design rules
-1. The model sees ≤ `pack_budget` tokens of *verified* context per task (default 4.5k of an 8k window).
+1. `num_ctx` defaults to 60,000; the interactive agent reserves 3,000 tokens for generation. Batch orchestration uses a separate `pack_budget` default of 45,000. Both prompt-fitting paths use a character-based token estimate, not the model's tokenizer, so treat them as estimates rather than hard guarantees.
 2. Every symbol/file the model names is grounded against the index; hallucinations are dropped.
 3. Control flow is code. The router is a pure function of observable signals (`orchestrator/router.py`).
 4. The verifier is the reward: N samples are executed in the sandbox; the smallest passing diff wins.
 5. Repeated identical failure means missing context ⇒ WIDEN, not "try harder".
-6. A patch accepted with no tests/contracts having run is flagged WEAK in the log.
+6. A patch accepted without a passing test or contract is labeled WEAK; a skipped required check cannot satisfy the verification gate.
 
 ## Honest limits (v0.1 core)
-* Python-only indexing. Call resolution is heuristic: dynamic dispatch, `getattr`, registries and decorators are invisible.
+* Python remains the full reference index. JavaScript/TypeScript/C/C++/MATLAB adapters provide lightweight syntax, symbol, diagnostics, and runtime capabilities; call resolution and cross-language semantics are heuristic or unavailable.
 * Contracts that need `torch` (CHIMERA profile) skip with exit code 77 when torch is missing.
 * Sandbox is a private copy with its own git history; files > 3 MB are not copied (reported in the run notes).
 * Sequential sample evaluation; parallel worktrees are a straightforward extension.
@@ -73,7 +73,7 @@ state, GPU residency, context bar, throughput). `/help` lists slash commands: `/
 ## What the agent layer adds
 | Piece | Module | Idea |
 |---|---|---|
-| Metrics | `telemetry.py` | tokens/s (gen + prefill), TTFT, context %, p50/p95, per-purpose breakdown, `/api/ps` model state (VRAM residency) |
+| Metrics | `telemetry.py` | Ollama-reported per-request tokens, timing and context occupancy; `ctx(session)` is cumulative prompt + generation tokens for the selected session. The configured/active window denominator and estimated preflight budget are distinct. |
 | Model loading | `models.py` | reachable -> installed (opt. pull) -> inspect (family/quant/max ctx) -> warm-load at the planned `num_ctx` |
 | Tool calling | `tools/`, `agent.py` | 18 typed tools; calls decoded under a JSON schema so ANY model works (no native tool-calling needed); loop guard; invalid-JSON guard; stateless re-prompt with automatic context compaction |
 | Verified editing as a tool | `tools/builtin.py::edit` | the model gets the verifier stack's verdict as the tool result, then repairs; failures roll back |
@@ -106,7 +106,7 @@ See `vscode-extension/README.md`: (A) MCP server config, (B) extension with stat
 | **Memory across messages** | every message started with a blank graph/history; only a task-keyed fact list survived in RAM | one **session** carries the conversation digest, the reasoning graph (hypotheses, refutations, evidence) and every step in full; the **fact + relationship ledger is persisted** to `.nsoh/ledger.json` and re-verified against the call graph after edits (a relation `A uses B` survives an edit if the edge still exists). `nsoh -c` / `/resume` bring it back after a restart |
 | **Loop logic** | an identical call was refused forever (even `run_tests` after an edit!), 3 strikes ended the run, 14 turns hard stop in the REPL | repeats are judged against *state*: the same call after something changed is fine; a true repeat is answered from cache with a nudge; the run stops only after `loop_limit` (5) consecutive no-progress repeats. Step limit is soft: you are asked "keep going?" (+20). Invalid replies don't eat the step budget and get a corrective note; a dead Ollama stops after 2 tries instead of burning the whole budget |
 | **Tools** | read-only toolbox + `edit` + `run_tests` | + `shell` (sandbox or your real repo), `write_file`, `list_dir`, `find_files`, `ask_user`, `recall_step`; `read_file` windows up to 400 lines, `grep` 80 hits; `also` lets one model turn batch up to 3 read-only calls |
-| **Terminal access** | none | Copilot-CLI style: `!cmd` for you; `shell` tool for the agent with **ask / auto / plan** modes, allow/deny patterns, read-only auto-approval, hard-deny list (`rm -rf /`, `mkfs`, fork bombs, `sudo`…). Shell-made file changes in the sandbox are **verified or rolled back** like edits |
+| **Terminal access** | none | Copilot-CLI style: `!cmd` for you; `shell` tool for the agent with **ask / auto / plan** modes, allow/deny patterns, read-only auto-approval only in the sandbox, repo-shell approval, hard-deny list (`rm -rf /`, `mkfs`, fork bombs, `sudo`…). Shell-made file changes in the sandbox are **verified or rolled back** like edits |
 | **Truncation** | thoughts 110 chars, results 110 chars, args 50 chars in the terminal | **none** in the terminal: full thoughts (streamed live), full tool args (edits shown as -/+ blocks), full results, full diffs, full test output. Only the *model's* 8k window view is bounded — full output is stored and `recall_step(n)` / `/expand n` read it back |
 | **UI** | static trace | live spinner with elapsed time and tok/s, thoughts streamed as they are generated, graph activity (`◇ hypothesis`, `＋ supports`, `✕ refuted`), coloured diffs, permission prompt boxes, tips, tab-completion for `/commands` and `@files`, `\` line continuation, Ctrl-C keeps your progress |
 | **`/run` ↔ `/apply`** | `/run` patches were saved to `.nsoh/runs/<id>/patch.diff` but `/apply` only knew the agent sandbox | one **patch layer** (`nsoh/patches.py`) lists both; `/diff`, `/apply`, `/patches`, `/run-history`, `/run-diff <id>`, `/run-apply <id>`; `nsoh runs` and `nsoh apply-run <id>` from the shell. `/apply` always `git apply --check`s first and never guesses between two pending patches |
@@ -163,6 +163,9 @@ New config keys: `gen_reserve`, `require_read_before_edit`, `strict_schema`, `us
 ## Honest limits (v0.4)
 * Verified against the scripted model, a fake Ollama server and 113 tests (including a simulated Windows cp1252/ASCII-locale run that reproduces the original crash on v0.3). **Not run against a live gemma4 on your machine.**
 * The per-tool decoding schema relies on the server's JSON-schema-to-grammar support; if Ollama rejects it (HTTP 4xx/5xx) the agent degrades to the loose schema and says so. `/set strict_schema false` disables it.
-* The larger system prompt costs about 2.1k tokens of an 8k window; the section fitter pays for it by shrinking history/memory first and telling the model what it left out.
+* Prompt budgets use a character-based estimate (`len(text) / 3.4`), not an exact model tokenizer; Ollama's prompt token count is available only after a request.
 * Static call resolution is still heuristic; windows/relevance scoring are lexical, not semantic.
+* Adapter support: Python reference adapter plus JavaScript, TypeScript, C, C++, MATLAB/Octave, and Jupyter JSON/cell editing adapters. JavaScript/TypeScript/C/C++/MATLAB execution and diagnostics use available local runtimes and report NOT RUN when unavailable; these adapters use syntax/lightweight symbol analysis and are not semantic parsers. Jupyter notebook execution uses `jupyter nbconvert --execute` when Jupyter and a kernel are installed. Cross-language semantic indexing is not implemented.
+* Common credential and local-data paths (`.env*`, `.aws/`, private keys, local databases, etc.) are excluded from sandbox copies, indexing, and file tools. Add patterns in `.nsoh/constitution.json` under `sensitive_excludes`; defaults remain enabled. On Linux, Bubblewrap/Firejail can provide OS-level mount/network isolation when installed. macOS can use `sandbox-exec`; Windows and systems without an isolation backend use explicit policy-only mode. Approved shell commands can access real repositories only when `where=repo` is allowed, and auto mode allows code execution.
+* `python_eval` and `run_tests` require execution permission at the tool boundary. In ask mode they need approval; auto mode intentionally allows them. This does not isolate code from the host.
 * Not built: on-the-fly tool creation (Live-SWE-agent style), test-first fault localisation, parallel verifier-guided search, LoRA flywheel.

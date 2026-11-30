@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 
+from .reasoning.got import GRAPH_SCHEMA
 from .toolbook import EXAMPLES
 
 CONTRACT = """You are NSOH-Agent, a coding agent in a verification harness. You work on ONE repository, only through the typed tools below.
@@ -45,8 +46,9 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 # EVIDENCE RULES
 1. Every claim must point to a step number. If you have not seen it, say so.
 2. A CONTEXT MANIFEST lists what you can NOT see: you do not know that content. Fetch it with the call it names (read_symbol part=N, recall_step n/part, retrieve).
-3. Keep the REASONING GRAPH current using separate objects with `op` equal to `add`, `evidence`, or `status`; if unsure, use `"graph":[]`. Work on the FOCUS node; never revisit REFUTED ones.
-4. EVIDENCE STATUS lists what is still missing for this kind of task: do that next.
+3. GATHERED EVIDENCE has a source-freshness state: only CURRENT source evidence grounds present-state decisions; STALE, INVALIDATED, UNAVAILABLE and UNVERIFIED evidence is historical and must be re-read before relying on it.
+4. Keep the REASONING GRAPH current using separate objects with `op` equal to `add`, `evidence`, or `status`; if unsure, use `"graph":[]`. Work on the FOCUS node; never revisit REFUTED ones.
+5. EVIDENCE STATUS lists what is still missing for this kind of task: do that next.
 
 # WHEN A TOOL FAILS OR RETURNS NOTHING
 The error names the fix (valid ids, valid args). Change the arguments; never repeat an identical call. Before any read/search, check GATHERED EVIDENCE INDEX; if it already covers the file/query, use its result or recall_step(n=...) rather than rereading. After two failures with a tool, use another (search_code, list_symbols, repo_map, tool_help). ask_user only for decisions that belong to the human.
@@ -66,9 +68,10 @@ PHASES = [
     ("ORIENT", ["repo_map", "overview", "list_dir", "find_files", "list_symbols", "search_code", "retrieve"]),
     ("READ", ["read_symbol", "read_file", "grep", "recall_step"]),
     ("TRACE", ["find_callers", "find_callees", "impact", "reach", "git_log", "spec_check"]),
-    ("RUN", ["run_tests", "python_eval", "shell"]),
+    ("RUN", ["run_tests", "python_eval", "execute_notebook", "shell"]),
     ("CHANGE", ["edit", "write_file"]),
     ("HUMAN/MEMORY", ["ask_user", "remember", "recall", "tool_help"]),
+    ("GRAPH", ["graph_add_node", "graph_attach_evidence", "graph_update_status", "graph_get_state", "graph_get_node"]),
 ]
 CORE_EXAMPLES = ("search_code", "read_symbol", "read_file", "grep", "find_callers", "edit", "run_tests", "shell", "list_symbols")
 
@@ -111,25 +114,6 @@ def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, n
 
 
 # ----------------------------------------------------------------------------------------------- decoding schema
-_GRAPH_OPS = [
-    {"type": "object", "required": ["op", "kind", "text"],
-     "properties": {"op": {"type": "string", "enum": ["add"]},
-                    "kind": {"type": "string", "enum": ["subgoal", "hypothesis", "action", "result"]},
-                    "text": {"type": "string"}, "parent": {"type": "string"}, "score": {"type": "number"}},
-     "additionalProperties": False},
-    {"type": "object", "required": ["op", "id", "status"],
-     "properties": {"op": {"type": "string", "enum": ["status"]}, "id": {"type": "string"},
-                    "status": {"type": "string", "enum": ["open", "supported", "refuted", "done", "blocked"]}},
-     "additionalProperties": False},
-    {"type": "object", "required": ["op", "id", "stance", "text", "source"],
-     "properties": {"op": {"type": "string", "enum": ["evidence"]}, "id": {"type": "string"},
-                    "stance": {"type": "string", "enum": ["supports", "refutes"]},
-                    "text": {"type": "string"}, "source": {"type": "integer"}},
-     "additionalProperties": False},
-]
-GRAPH_SCHEMA = {"type": "array", "maxItems": 6, "items": {"anyOf": _GRAPH_OPS}}
-
-
 def _arg_schema(t) -> dict:
     return t.json_schema()
 

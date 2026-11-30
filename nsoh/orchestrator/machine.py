@@ -60,7 +60,7 @@ class Orchestrator:
     # ------------------------------------------------------------------ public
     def run(self, goal: str, apply: bool = False, subtasks: list[Subtask] | None = None) -> RunReport:
         report = RunReport(self.run_id, goal)
-        self.sb = Sandbox(self.cfg.repo, self.cfg.state_dir, self.run_id)
+        self.sb = Sandbox(self.cfg.repo, self.cfg.state_dir, self.run_id, self.con.sensitive_excludes)
         created = False
         try:
             self.sb.create()
@@ -69,7 +69,10 @@ class Orchestrator:
                 report.notes.append(f"{len(self.sb.skipped_big)} large file(s) not copied into sandbox (tests needing them may skip/fail)")
             if self.sb.skipped_symlinks:
                 report.notes.append(f"{len(self.sb.skipped_symlinks)} symlink(s) not copied into sandbox")
-            self.index = Index(self.sb.path, self.cfg.state_dir / "index.db", self.con.ignore, {self.cfg.state_dirname})
+            if self.sb.skipped_sensitive:
+                report.notes.append(f"{len(self.sb.skipped_sensitive)} sensitive path(s) excluded from the sandbox")
+            self.index = Index(self.sb.path, self.cfg.state_dir / "index.db", self.con.ignore, {self.cfg.state_dirname},
+                               self.con.sensitive_excludes)
             self._reindex()
             self.log(f"indexed {self.index.stats['files']} files / {self.index.stats['symbols']} symbols")
             subs = subtasks or self.decomposer.plan(goal)

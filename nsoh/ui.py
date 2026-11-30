@@ -30,6 +30,26 @@ TIPS = ["!git status runs any shell command in your repo — output streams live
         "Tab completes /commands and @files"]
 DIFF_HEAD = ("diff --git", "index ", "+++ ", "--- ", "new file mode", "deleted file mode")
 
+UI_EVENT_SCHEMA = {
+    "planning": {"optional": []},
+    "plan": {"required": {"plan": dict, "cards": str}},
+    "thinking": {"required": {"turn": int, "limit": int}},
+    "token": {"required": {"text": str}},
+    "graph": {"required": {"changes": list, "errors": list}},
+    "action": {"required": {"n": int, "tool": str, "args": dict, "also": bool}},
+    "output": {"required": {"line": str}},
+    "context": {"required": {"notes": list}},
+    "gate": {"required": {"message": str}},
+    "schema_fallback": {"required": {"error": str}},
+    "skill": {"required": {"recipe": list, "wins": int}},
+    "nudge": {"required": {"n": int, "repeats": int, "of": int}},
+    "step": {"required": {"step": object}},
+    "invalid": {"required": {"error": str}},
+    "interrupted": {"optional": []},
+    "context_error": {"required": {"error": str}},
+    "final": {"required": {"answer": str}},
+}
+
 
 class ThoughtStreamer:
     """Pulls the `thought` string out of a JSON reply while it is still being generated."""
@@ -185,6 +205,17 @@ class Ui:
 
     # ------------------------------------------------------------------ event rendering
     def on_event(self, kind: str, d: dict):
+        spec = UI_EVENT_SCHEMA.get(kind)
+        if spec is None:
+            return
+        if not isinstance(d, dict):
+            self.p(self.c("33", f"    ! invalid UI event {kind}: payload must be an object"))
+            return
+        missing = [k for k, typ in spec.get("required", {}).items()
+                   if k not in d or not isinstance(d[k], typ)]
+        if missing:
+            self.p(self.c("33", f"    ! invalid mandatory UI event {kind}: missing/invalid {', '.join(missing)}"))
+            return
         fn = getattr(self, f"ev_{kind}", None)
         if fn:
             fn(d)

@@ -11,7 +11,7 @@ How it works: 1) backs up every file it will touch into .nsoh-backup-<timestamp>
 unmodified v0.3 (line-ending-insensitive); files you edited are left alone and the v0.4 version is saved as <file>.v0.4.new
 unless --force. Everything is read/written as UTF-8 explicitly."""
 import argparse, base64, hashlib, json, os, shutil, subprocess, sys, tempfile, time, zlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(errors="replace")
@@ -2787,6 +2787,62 @@ def load():
     return json.loads(zlib.decompress(base64.b64decode("".join(BLOB.split()))).decode("utf-8"))
 
 
+def target_path(root: Path, rel: str) -> Path:
+    raw = str(rel).replace("\\", "/")
+    relative = Path(raw)
+    win = PureWindowsPath(raw)
+    if not raw or not relative.parts or relative.is_absolute() or win.is_absolute() or win.drive or any(
+            p in (".", "..") for p in relative.parts):
+        raise ValueError(f"unsafe updater path: {rel!r}")
+    base = root.resolve()
+    target = base
+    for part in relative.parts:
+        target /= part
+        if target.is_symlink():
+            raise ValueError(f"updater path crosses a symlink: {rel!r}")
+    try:
+        target.resolve().relative_to(base)
+    except (OSError, ValueError):
+        raise ValueError(f"updater path escapes the installation root: {rel!r}") from None
+    return target
+
+
+def atomic_write(path: Path, content: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, path)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
+
+def restore_files(root: Path, backup: Path, paths: list[str], existed: dict[str, bool]):
+    errors = []
+    for rel in reversed(paths):
+        target = root / Path(rel)
+        try:
+            if existed[rel]:
+                saved = backup / Path(rel)
+                if target.is_symlink():
+                    target.unlink()
+                atomic_write(target, saved.read_bytes())
+                shutil.copystat(saved, target)
+            elif target.is_symlink() or target.is_file():
+                target.unlink()
+            elif target.exists():
+                raise IsADirectoryError(target)
+        except OSError as exc:
+            errors.append(f"{rel}: {exc}")
+    return errors
+
+
 def norm_sha(b: bytes) -> str:
     return hashlib.sha1(b.replace(b"\r\n", b"\n")).hexdigest()
 
@@ -2820,10 +2876,28 @@ def main():
     print(f"NSOH folder: {root}\ncurrent version: {ver}   target: {TARGET}")
     data = load()
     files, deleted, patch = data["files"], data["deleted"], data["patch"]
+    if not isinstance(files, dict) or not isinstance(deleted, list) or not isinstance(patch, str):
+        sys.exit("error: updater payload has an invalid structure")
+    try:
+        paths = list(files) + deleted
+        if any(not isinstance(rel, str) for rel in paths) or len(set(paths)) != len(paths):
+            raise ValueError("payload paths must be unique strings")
+        for rel in paths:
+            target_path(root, rel)
+        if any(not isinstance(meta, dict) or not isinstance(meta.get("text"), str) or
+               (meta.get("old_sha") is not None and not isinstance(meta.get("old_sha"), str))
+               for meta in files.values()):
+            raise ValueError("file entries need text and an optional old_sha")
+        if any(target_path(root, rel).exists() and not target_path(root, rel).is_file() for rel in deleted):
+            raise ValueError("deleted targets must be files")
+    except (TypeError, ValueError) as exc:
+        sys.exit(f"error: invalid updater payload: {exc}")
 
     plan = {"overwrite": [], "new": [], "edited": [], "delete": []}
     for rel, meta in files.items():
-        p = root / rel
+        p = target_path(root, rel)
+        if p.exists() and not p.is_file():
+            sys.exit(f"error: updater target is not a file: {rel}")
         if not p.exists():
             plan["new"].append(rel)
         elif meta["old_sha"] and norm_sha(p.read_bytes()) == meta["old_sha"]:
@@ -2832,7 +2906,7 @@ def main():
             continue                                   # already identical to v0.4
         else:
             plan["edited"].append(rel)
-    plan["delete"] = [d for d in deleted if (root / d).exists()]
+    plan["delete"] = [d for d in deleted if target_path(root, d).exists()]
     if ver == TARGET and not (plan["overwrite"] or plan["new"] or plan["edited"] or plan["delete"]):
         print("already fully at v" + TARGET + "; nothing to do (re-run the tests with: python -m pytest -q)")
         return
@@ -2844,43 +2918,75 @@ def main():
         print("--check: nothing was changed.")
         return
 
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    touched = plan["overwrite"] + plan["new"] + plan["edited"] + plan["delete"]
+    existed = {rel: target_path(root, rel).exists() for rel in touched}
+    sidecars = []
+    for rel in plan["edited"]:
+        suffix = ".pre-0.4" if a.force else ".v0.4.new"
+        sidecar = target_path(root, rel + suffix)
+        if sidecar.exists() or sidecar.is_symlink():
+            sys.exit(f"error: refusing to overwrite existing updater sidecar {sidecar}")
+        sidecars.append(sidecar)
+    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns()}"
     bk = root / f".nsoh-backup-{stamp}"
-    for rel in plan["overwrite"] + plan["edited"] + plan["delete"]:
-        dst = bk / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / rel, dst)
+    bk.mkdir()
+    for rel in touched:
+        if existed[rel]:
+            dst = bk / Path(rel)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target_path(root, rel), dst)
     print(f"backup of touched files: {bk}")
 
-    applied_by = None
-    if not plan["edited"] and shutil.which("git"):          # clean tree: the patch is the primary path
-        with tempfile.NamedTemporaryFile("wb", suffix=".patch", delete=False) as t:
-            t.write(patch.encode("utf-8"))
-            pf = t.name
-        chk = run(["git", "-c", "core.quotepath=false", "apply", "--check", "--whitespace=nowarn", pf], root)
-        if chk.returncode == 0:
-            ap_ = run(["git", "-c", "core.quotepath=false", "apply", "--whitespace=nowarn", pf], root)
-            if ap_.returncode == 0:
-                applied_by = "git apply"
-        os.unlink(pf)
-    if applied_by is None:                                  # direct write: robust against CRLF / partial local edits
-        for rel in plan["overwrite"] + plan["new"]:
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(files[rel]["text"].encode("utf-8"))
-        for rel in plan["edited"]:
-            p = root / rel
-            if a.force:
-                shutil.copy2(p, str(p) + ".pre-0.4")
-                p.write_bytes(files[rel]["text"].encode("utf-8"))
-            else:
-                Path(str(p) + ".v0.4.new").write_bytes(files[rel]["text"].encode("utf-8"))
-        applied_by = "direct file write"
-    for rel in plan["delete"]:
-        try:
-            (root / rel).unlink()
-        except OSError:
-            pass
+    try:
+        applied_by = None
+        if not plan["edited"] and shutil.which("git"):      # clean tree: the patch is the primary path
+            pf = None
+            try:
+                with tempfile.NamedTemporaryFile("wb", suffix=".patch", delete=False) as t:
+                    t.write(patch.encode("utf-8"))
+                    pf = t.name
+                chk = run(["git", "-c", "core.quotepath=false", "apply", "--check", "--whitespace=nowarn", pf], root)
+                if chk.returncode == 0:
+                    ap_ = run(["git", "-c", "core.quotepath=false", "apply", "--whitespace=nowarn", pf], root)
+                    if ap_.returncode == 0:
+                        applied_by = "git apply"
+            finally:
+                if pf:
+                    try:
+                        os.unlink(pf)
+                    except FileNotFoundError:
+                        pass
+        if applied_by is None:                              # direct write: robust against CRLF / partial local edits
+            for rel in plan["overwrite"] + plan["new"]:
+                atomic_write(target_path(root, rel), files[rel]["text"].encode("utf-8"))
+            for rel in plan["edited"]:
+                p = target_path(root, rel)
+                suffix = ".pre-0.4" if a.force else ".v0.4.new"
+                sidecar = target_path(root, rel + suffix)
+                if a.force:
+                    shutil.copy2(p, sidecar)
+                    atomic_write(p, files[rel]["text"].encode("utf-8"))
+                else:
+                    atomic_write(sidecar, files[rel]["text"].encode("utf-8"))
+            applied_by = "direct file write"
+        for rel in plan["delete"]:
+            path = target_path(root, rel)
+            if path.exists():
+                path.unlink()
+    except BaseException as exc:
+        rollback_errors = restore_files(root, bk, touched, existed)
+        for sidecar in sidecars:
+            try:
+                if sidecar.is_file() or sidecar.is_symlink():
+                    sidecar.unlink()
+            except OSError as cleanup_error:
+                rollback_errors.append(f"{sidecar}: {cleanup_error}")
+        if rollback_errors:
+            raise RuntimeError(f"update failed and rollback was incomplete; backup: {bk}; "
+                               + "; ".join(rollback_errors)) from exc
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        sys.exit(f"error: update failed; original files restored from {bk}: {exc}")
     print(f"updated via {applied_by}.")
     if plan["edited"] and not a.force:
         print("WARNING: you edited some files, so v0.4 is only partly installed. Merge the *.v0.4.new files by hand or re-run with --force.")
@@ -2889,11 +2995,15 @@ def main():
         print("reinstalling (editable) so the `nsoh` command and pip metadata say " + TARGET + " ...")
         r = run([sys.executable, "-m", "pip", "install", "-e", ".[dev]", "-q"], root)
         if r.returncode != 0:
-            print("pip install failed:\n" + r.stderr.decode("utf-8", "replace")[-800:])
+            sys.exit("pip install failed; source backup is in " + str(bk) + ":\n" +
+                     r.stderr.decode("utf-8", "replace")[-800:])
         else:
             print("pip install ok")
     v = run([sys.executable, "-c", "import nsoh;print(nsoh.__version__)"], root, env={**os.environ, "PYTHONUTF8": "1"})
-    print("nsoh version now:", v.stdout.decode("utf-8", "replace").strip() or v.stderr.decode("utf-8", "replace")[-200:])
+    installed_version = v.stdout.decode("utf-8", "replace").strip()
+    print("nsoh version now:", installed_version or v.stderr.decode("utf-8", "replace")[-200:])
+    if v.returncode != 0 or installed_version != TARGET:
+        sys.exit(f"installed version check failed (expected {TARGET}); source backup is in {bk}")
     if not a.no_tests:
         print("running the test suite ...")
         t = run([sys.executable, "-m", "pytest", "-q", "-x", "--no-header"], root, env={**os.environ, "PYTHONUTF8": "1"})

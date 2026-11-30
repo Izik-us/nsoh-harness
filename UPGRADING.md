@@ -51,5 +51,5 @@ New files appear there: `ledger.json` (persistent facts/relationships), `session
 `repl.py`, `agent.py`, `tools/builtin.py` (rewritten/extended).
 
 ## Safety defaults worth knowing
-* Mode starts as `ask`: read-only shell commands run; everything else asks. `--allow-all-tools` / `/mode auto` removes the prompts. `--plan` is read-only.
+* Mode starts as `ask`: read-only shell commands in the disposable sandbox run; commands against the real repo, mutating commands, `python_eval`, and `run_tests` ask for approval. `--allow-all-tools` / `/mode auto` removes the prompts. `--plan` is read-only.
 * Nothing touches your real repo until `/apply` / `nsoh apply-run` (the one exception: an *approved* `shell(where=repo)` command, or your own `!cmd`).

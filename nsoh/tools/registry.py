@@ -48,7 +48,7 @@ class Tool:
     def json_schema(self) -> dict:
         properties = {}
         for k, (typ, _, description) in self.params.items():
-            spec = {"type": typ if typ in ("integer", "array", "object", "boolean") else "string",
+            spec = {"type": typ if typ in ("integer", "number", "array", "object", "boolean") else "string",
                     "description": description}
             if typ == "array":
                 spec["items"] = {
@@ -70,6 +70,12 @@ def _coerce(v, t: str):
         return v
     if t == "integer" and isinstance(v, str) and v.strip().lstrip("-").isdigit():
         return int(v)
+    if t == "number" and isinstance(v, str):
+        try:
+            n = float(v)
+            return n
+        except ValueError:
+            return v
     if t == "array" and isinstance(v, str):
         return [v]
     if t == "string" and isinstance(v, (int, float)):
@@ -77,7 +83,7 @@ def _coerce(v, t: str):
     return v
 
 
-_PY = {"string": str, "integer": int, "array": list, "object": dict, "boolean": bool}
+_PY = {"string": str, "number": (int, float), "integer": int, "array": list, "object": dict, "boolean": bool}
 
 
 class Registry:

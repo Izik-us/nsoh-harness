@@ -17,7 +17,8 @@ import json
 import time
 from dataclasses import dataclass, field
 
-from .apcm import Section, Sufficiency, classify_task, fit_sections, manifest_block
+from .apcm import ContextBudgetError, Section, Sufficiency, classify_task, fit_sections, manifest_block
+from .llm.client import extract_json, validate
 from .memory.manager import MemoryManager
 from .prompting import GRAPH_SCHEMA, build_system, tool_schema
 from .session import Session
@@ -130,8 +131,7 @@ class AgentLoop:
                               f" -> {s.summary}" + (f"  [full: recall_step({s.n})]" if len(s.obs) > len(s.summary) + 40 else "")))
         return "\n".join(out)
 
-    @staticmethod
-    def _retrieval_memory(steps: list[Step]) -> str:
+    def _retrieval_memory(self, steps: list[Step]) -> str:
         """Keep a compact index of successful exploration results visible as the detailed history shrinks."""
         rows, seen = [], set()
         for s in steps:
@@ -145,11 +145,14 @@ class AgentLoop:
             result = " ".join(s.obs.split())
             limit = 180 if s.tool in ("read_file", "read_symbol") else 260
             result = clip(result, limit)
-            rows.append(f"- step {s.n} {s.tool}({clip(args, 150)}): {result} [full result: recall_step(n={s.n})]")
+            freshness = self.ws.evidence.status(s.ev, self.ws.index) if s.ev else "UNVERIFIED"
+            source_note = "" if freshness == "CURRENT" else f" [source evidence {freshness}; historical only, re-read before relying]"
+            rows.append(f"- step {s.n} {s.tool}({clip(args, 150)}): {result}{source_note} [full result: recall_step(n={s.n})]")
         if not rows:
             return ""
         return ("# GATHERED EVIDENCE INDEX\n"
-                "Successful exploration results stay available here even when older history is summarized. "
+                "Exploration results stay available here even when older history is summarized. "
+                "Only CURRENT source evidence grounds present-state decisions; other states are historical/unverified. "
                 "Check this index before repeating a read/search. If details are omitted, use the listed "
                 "recall_step(n=...) instead of rerunning the same request.\n" + "\n".join(rows))
 
@@ -195,13 +198,20 @@ class AgentLoop:
     ORDER = ["conversation", "cards", "symbols", "playbook", "recipes", "task", "editor", "status", "gathered", "history", "memory", "graph"]
 
     def _fit(self, system, task, editor, cards, steps, n, max_steps, note) -> str:
-        """Section-aware fit: nothing is sliced blindly; what was reduced is listed in a CONTEXT MANIFEST."""
+        """Fit both prompt messages under the estimated context limit or fail before calling the model."""
         footer = (f"# NOTE\n{note}\n\n" if note else "") + f"Step {n} of {max_steps}. Reply with the JSON object."
-        budget = self.cfg.num_ctx - self.cfg.gen_reserve - est_tokens(system) - est_tokens(footer) - 110    # 110 = manifest reserve
-        text, notes = fit_sections(self._sections(task, editor, cards, steps, n, max_steps, note), budget, self.ORDER)
-        man = manifest_block(notes)
-        self._last_manifest = notes
-        return "\n\n".join(x for x in (text, man, footer) if x)
+        available = self.cfg.num_ctx - self.cfg.gen_reserve
+        sections = self._sections(task, editor, cards, steps, n, max_steps, note)
+        budget = available - est_tokens(system + "\n\n" + footer) - 2
+        for _ in range(32):
+            text, notes = fit_sections(sections, budget, self.ORDER)
+            man = manifest_block(notes)
+            user = "\n\n".join(x for x in (text, man, footer) if x)
+            if est_tokens(system + "\n\n" + user) <= available:
+                self._last_manifest = notes
+                return user
+            budget -= 1
+        raise ContextBudgetError("mandatory context cannot fit after accounting for the complete system and user prompts")
 
     def _gate(self, tool: str, args: dict) -> str:
         """APCM read-before-edit: an edit that quotes code the model never saw is a guess; refuse it with the fix."""
@@ -277,7 +287,11 @@ class AgentLoop:
                         continue
                     return finish("Reached the step limit without finishing. Everything so far is kept: ask me to continue.", False, "max-steps")
                 turn_i += 1
-                user = self._fit(system, task, editor, cards, steps, turn_i, limit, note)
+                try:
+                    user = self._fit(system, task, editor, cards, steps, turn_i, limit, note)
+                except ContextBudgetError as exc:
+                    emit("context_error", {"error": str(exc)})
+                    return finish(f"Cannot proceed safely: {exc}", False, "context-overflow")
                 msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
                 emit("thinking", {"turn": turn_i, "limit": limit, "prompt_tokens": est_tokens(system) + est_tokens(user)})
                 if self._last_manifest and turn_i == 1 or (self._last_manifest and self._last_manifest != getattr(self, "_shown_manifest", None)):
@@ -285,6 +299,18 @@ class AgentLoop:
                     self._shown_manifest = list(self._last_manifest)
                 res = self.llm.chat(msgs, schema=self.schema, temperature=temp, purpose="agent",
                                     on_token=lambda t: emit("token", {"text": t}))
+                if res.ok:
+                    try:
+                        if res.data is None:
+                            if not isinstance(res.text, str):
+                                raise ValueError("response text must be a string")
+                            res.data = extract_json(res.text)
+                        errors = validate(res.data, self.schema)
+                    except (ValueError, RecursionError) as exc:
+                        res.ok, res.error = False, f"invalid model response: {exc}"
+                    else:
+                        if errors:
+                            res.ok, res.error = False, "agent response failed schema validation: " + "; ".join(errors[:3])
                 if not res.ok:
                     turn_i -= 1                                   # a bad reply does not eat the step budget
                     if self.strict and res.error.startswith("ollama:") and ("HTTP Error 4" in res.error or "HTTP Error 5" in res.error):
@@ -326,12 +352,17 @@ class AgentLoop:
                 calls = [(tool, args, False)] + [(str(c.get("tool")), c.get("args") or {}, True) for c in (d.get("also") or [])[:cfg.max_also]]
                 skipped = []
                 for idx, (tool, args, is_also) in enumerate(calls):
-                    args = args if isinstance(args, dict) else {}
+                    argument_error = ""
+                    if not isinstance(args, dict):
+                        argument_error, args = "tool arguments must be an object", {}
                     spec = self.reg.tools.get(tool)
                     if is_also and (spec is None or not spec.readonly or spec.local_only):
                         skipped.append(tool)
                         continue
-                    args, fixes = self.book.normalize(tool, args, spec, self.ws.sb.path)
+                    try:
+                        args, fixes = self.book.normalize(tool, args, spec, self.ws.sb.path)
+                    except ValueError as exc:
+                        argument_error, fixes = str(exc), []
                     n = sess.step_no + 1
                     emit("action", {"n": n, "tool": tool, "args": args, "also": is_also, "thought": thought if idx == 0 else ""})
                     t0 = time.time()
@@ -360,6 +391,8 @@ class AgentLoop:
                         if blocked:
                             r = ToolResult(False, blocked, mutated=False)
                             emit("gate", {"message": blocked})
+                        elif argument_error:
+                            r = ToolResult(False, f"invalid tool arguments: {argument_error}", mutated=False)
                         else:
                             r = self.reg.call(tool, args, ctx)
                         r_ok, obs, disp, streamed = r.ok, r.output, r.display, r.streamed

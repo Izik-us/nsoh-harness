@@ -324,7 +324,7 @@ class Repl:
         got = self.ws.evidence.page(a[0], int(a[1]) if len(a) > 1 and a[1].isdigit() else 1)
         if got is None:
             return self.p(self.c("31", f"no evidence {a[0]}"))
-        self.p(f"{got[0]}\n" + self.c("90", f"[page of {got[1]}; stale={self.ws.evidence.stale(a[0], self.ws.index)}]"))
+        self.p(f"{got[0]}\n" + self.c("90", f"[page of {got[1]}; source status={self.ws.evidence.status(a[0], self.ws.index)}]"))
 
     def cmd_symbols(self, a, r):
         ids, total = self.ws.book.list(a[0] if a else "", " ".join(a[1:]), 60)

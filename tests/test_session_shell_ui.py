@@ -9,6 +9,7 @@ from nsoh.agent import AgentLoop
 from nsoh.config import HarnessConfig
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
+from nsoh.index.store import Index
 from nsoh.orchestrator.machine import Orchestrator
 from nsoh.orchestrator.state import Subtask
 from nsoh.patches import PatchStore
@@ -16,7 +17,9 @@ from nsoh.patching.edits import Edit
 from nsoh.permissions import Permissions, is_readonly
 from nsoh.repl import Repl
 from nsoh.session import Session
+from nsoh.shell import run_shell
 from nsoh.telemetry import CallStats, Telemetry
+from nsoh.tools import builtin
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
 from nsoh.ui import ThoughtStreamer, Ui
@@ -38,6 +41,7 @@ def make(toy, script, **kw):
     ws = Workspace(cfg, llm)
     mem = MemoryManager(cfg)
     events = []
+    kw.setdefault("perms", Permissions(None, mode="auto"))
     ag = AgentLoop(ws, llm, default_registry(), mem, cfg, on_event=lambda k, d: events.append((k, d)), use_rag=False, **kw)
     return ag, ws, mem, llm, events
 
@@ -141,6 +145,13 @@ def test_readonly_classifier(cmd, ro):
     assert is_readonly(cmd, "sandbox") is ro
 
 
+def test_shell_output_limit_applies_to_live_streaming(tmp_path):
+    streamed = []
+    result = run_shell("python -c \"print('x' * 30)\"", tmp_path, max_bytes=8, on_line=streamed.append)
+    assert result.rc == 0 and "output exceeded 8 bytes" in result.output
+    assert streamed == ["…[live output exceeded 8 bytes; further lines suppressed]"]
+
+
 def test_permission_decisions():
     p = Permissions(None)
     assert p.decide("shell", "rm -rf /")[0] == "deny" and p.decide("shell", "sudo ls")[0] == "deny"
@@ -173,7 +184,7 @@ def test_shell_tool_approval_and_verified_file_changes(toy):
     answers = iter(["y", "n"])
     ctx.perms.ask = lambda kind, cmd, where: next(answers)
     r = reg.call("shell", {"command": "echo hello > notes.txt"}, ctx)
-    assert r.ok and "VERIFIED and committed" in r.output and (ws.sb.path / "notes.txt").exists() and ws.commits
+    assert r.ok and "ACCEPTED (WEAK" in r.output and (ws.sb.path / "notes.txt").exists() and ws.commits
     assert not reg.call("shell", {"command": other_touch}, ctx).ok                       # user said no
     ws.close()
 
@@ -187,9 +198,21 @@ def test_shell_changes_that_fail_verification_are_rolled_back(toy):
     ws.close()
 
 
+def test_shell_nonzero_exit_rolls_back_partial_sandbox_changes(toy):
+    ws, ctx, reg = ctx_for(toy, perms=Permissions(None, mode="auto"))
+    command = "python -c \"from pathlib import Path; Path('partial.txt').write_text('partial'); raise SystemExit(1)\""
+    result = reg.call("shell", {"command": command}, ctx)
+    assert not result.ok and "rolled back" in result.output
+    assert not (ws.sb.path / "partial.txt").exists() and not ws.commits
+    ws.close()
+
+
 def test_shell_in_repo_needs_approval_and_marks_sandbox_stale(toy):
     ws, ctx, reg = ctx_for(toy, perms=Permissions(None))
+    listing = "dir" if os.name == "nt" else "ls"
     touch = "type nul > real.txt" if os.name == "nt" else "touch real.txt"
+    read = reg.call("shell", {"command": listing, "where": "repo"}, ctx)
+    assert not read.ok and "NOT RUN" in read.output
     assert not reg.call("shell", {"command": touch, "where": "repo"}, ctx).ok and not (toy / "real.txt").exists()
     ctx.perms.mode = "auto"
     r = reg.call("shell", {"command": touch, "where": "repo"}, ctx)
@@ -209,6 +232,99 @@ def test_write_file_creates_and_overwrites_with_verification(toy):
     assert reg.call("write_file", {"path": "pkg/extra.py", "content": "def one():\n    return 2\n"}, ctx).ok
     assert "return 2" in (ws.sb.path / "pkg/extra.py").read_text()
     assert not reg.call("write_file", {"path": "pkg/bad.py", "content": "def (:\n"}, ctx).ok       # syntax verifier rejects it
+    ws.close()
+
+
+def test_write_file_can_populate_existing_empty_file(toy):
+    (toy / "pkg" / "empty.py").write_bytes(b"")
+    ws, ctx, reg = ctx_for(toy, perms=Permissions(None))
+    empty = ws.sb.path / "pkg" / "empty.py"
+    result = reg.call("write_file", {"path": "pkg/empty.py", "content": 'VALUE = "λ"\n'}, ctx)
+    assert result.ok and 'VALUE = "λ"' in empty.read_text(encoding="utf-8")
+    ws.close()
+
+
+def test_write_file_preserves_crlf_and_rejects_workspace_escape(toy):
+    legacy = toy / "pkg" / "legacy.txt"
+    legacy.write_bytes(b"OLD\r\n")
+    ws, ctx, reg = ctx_for(toy, perms=Permissions(None))
+    result = reg.call("write_file", {"path": "pkg/legacy.txt", "content": "NEW\n"}, ctx)
+    assert result.ok and (ws.sb.path / "pkg" / "legacy.txt").read_bytes() == b"NEW\r\n"
+    escaped = reg.call("write_file", {"path": "../outside.txt", "content": "SECRET\n"}, ctx)
+    assert not escaped.ok and "outside the workspace" in escaped.output
+    ws.close()
+
+
+def test_run_tests_does_not_expand_invalid_paths_to_full_suite(toy, monkeypatch):
+    ws, ctx, reg = ctx_for(toy)
+    calls = []
+    monkeypatch.setattr(builtin, "run", lambda *args, **kwargs: calls.append(args) or (0, "should not run"))
+    result = reg.call("run_tests", {"paths": ["tests/does-not-exist.py"]}, ctx)
+    assert not result.ok and "NOT RUN" in result.output and not calls
+    result = reg.call("run_tests", {"paths": ["tests", "tests/does-not-exist.py"]}, ctx)
+    assert not result.ok and "invalid" in result.output.lower() and not calls
+    ws.close()
+
+
+def test_code_execution_tools_require_permission(toy, monkeypatch):
+    ws, ctx, reg = ctx_for(toy)
+    calls = []
+    monkeypatch.setattr(builtin, "run", lambda *args, **kwargs: calls.append(args) or (0, "ran"))
+    py = reg.call("python_eval", {"code": "print('ran')"}, ctx)
+    tests = reg.call("run_tests", {"paths": ["tests"]}, ctx)
+    assert not py.ok and "NOT RUN" in py.output
+    assert not tests.ok and "NOT RUN" in tests.output
+    assert calls == []
+
+    ctx.perms = Permissions(None, mode="auto")
+    assert reg.call("python_eval", {"code": "print('ran')"}, ctx).ok
+    assert reg.call("run_tests", {"paths": ["tests"]}, ctx).ok
+    asked = []
+    ctx.perms = Permissions(None, ask=lambda kind, command, where: asked.append(kind) or "y")
+    assert reg.call("python_eval", {"code": "print('ran')"}, ctx).ok
+    assert reg.call("run_tests", {"paths": ["tests"]}, ctx).ok
+    assert len(calls) == 4 and asked == ["python_eval", "run_tests"]
+    ws.close()
+
+
+def test_sensitive_paths_are_excluded_from_index_sandbox_and_file_tools(toy):
+    (toy / ".env").write_text("API_KEY=not-for-the-agent\n")
+    (toy / ".env.py").write_text("def leaked_secret():\n    return 'not-for-the-agent'\n")
+    (toy / ".aws").mkdir()
+    (toy / ".aws" / "credentials").write_text("secret\n")
+    (toy / "private.txt").write_text("not-for-the-agent\n")
+    (toy / "private.py").write_text("def hidden():\n    return 1\n")
+
+    db_path = toy.parent / "sensitive-index.db"
+    prior_index = Index(toy, db_path)
+    prior_index.update()
+    assert "private.py" in prior_index.files
+    prior_index.close()
+    direct_index = Index(toy, db_path, sensitive_excludes=["private.py"])
+    direct_index.update()
+    assert ".env.py" not in direct_index.files and "private.py" not in direct_index.files
+    direct_index.close()
+
+    (toy / ".nsoh" / "constitution.json").write_text(json.dumps({"sensitive_excludes": ["private.py", "private.txt"]}))
+    cfg = HarnessConfig.load(toy)
+    llm = ScriptedLLM([{}])
+    ws = Workspace(cfg, llm)
+    assert not (ws.sb.path / ".env").exists()
+    assert not (ws.sb.path / ".env.py").exists()
+    assert not (ws.sb.path / ".aws").exists()
+    assert not (ws.sb.path / "private.txt").exists()
+    assert "private.py" not in ws.index.files
+
+    # Defense in depth: tools still refuse sensitive paths if they appear after sandbox creation.
+    (ws.sb.path / "private.txt").write_text("not-for-the-agent\n")
+    ctx = ToolContext(ws, MemoryManager(cfg), cfg, llm, perms=Permissions(None, mode="auto"))
+    reg = default_registry()
+    assert "blocked sensitive path" in reg.call("read_file", {"path": "private.txt"}, ctx).output
+    assert "not-for-the-agent" not in reg.call("grep", {"pattern": "not-for-the-agent", "glob": "*.txt"}, ctx).output
+    assert "private.txt" not in reg.call("find_files", {"pattern": "private*"}, ctx).output
+    assert "private.txt" not in reg.call("list_dir", {}, ctx).output
+    assert not reg.call("write_file", {"path": "private.txt", "content": "new"}, ctx).ok
+    assert not reg.call("edit", {"edits": [{"file": "private.txt", "search": "x", "replace": "y"}]}, ctx).ok
     ws.close()
 
 
@@ -336,6 +452,16 @@ def test_ctx_command_identifies_last_request_and_loaded_window(toy):
     assert "session total  1.2k tokens" in text and "1 model call)" in text
     assert "last request (gemma4:12b)" in text and "29.3%" in text
     assert "Ollama loaded window" in text and "Cumulative totals follow this session" in text
+
+
+def test_ui_rejects_malformed_mandatory_events_without_crashing():
+    out = io.StringIO()
+    ui = Ui(out, color=False, live=False)
+    ui.on_event("step", {})
+    ui.on_event("unknown_optional_event", {"anything": True})
+    text = out.getvalue()
+    assert "invalid mandatory UI event step" in text
+    assert "unknown_optional_event" not in text
 
 
 def test_cumulative_usage_persists_when_a_session_is_resumed(tmp_path):

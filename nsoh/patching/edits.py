@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..index.symbols import index_source
-from ..textio import TextFile, read_file, write_file
+from ..textio import TextFile, decode_bytes, detect_newline, normalize_newlines, read_file, scrub, write_file
 
 
 class EditError(Exception):
@@ -18,12 +18,16 @@ class Edit:
     file: str
     search: str
     replace: str
+    expected: str | None = None
+    replace_file: bool = False
+    require_absent: bool = False
 
 
 def parse_edits(data) -> list[Edit]:
     out = []
     for e in (data or {}).get("edits", []):
-        out.append(Edit(str(e["file"]).strip().lstrip("./"), str(e["search"]), str(e["replace"])))
+        path = str(e["file"]).strip().replace("\\", "/")
+        out.append(Edit(path[2:] if path.startswith("./") else path, str(e["search"]), str(e["replace"])))
     return out
 
 
@@ -59,29 +63,63 @@ def apply_edits(root: Path, edits: list[Edit], notes: list | None = None) -> lis
     """Apply atomically (all or nothing). Returns changed relative paths. Raises EditError with a repair hint.
     Files keep their own encoding, BOM and newline style (CRLF files match the model's '\\n' search text); only if the
     new text cannot be encoded in the file's encoding is it upgraded to UTF-8, and that is reported in `notes`."""
+    root = Path(root).resolve()
     work: dict[str, str | None] = {}
     meta: dict[str, TextFile] = {}
+    originals: dict[str, bytes | None] = {}
+    paths: dict[str, Path] = {}
     for i, e in enumerate(edits, 1):
-        p = _safe_path(root, e.file)
-        if e.file not in work:
-            tf = read_file(p) if p.exists() else None
-            work[e.file] = tf.text if tf else None
-            if tf:
-                meta[e.file] = tf
-        text = work[e.file]
+        rel = str(e.file).strip().replace("\\", "/")
+        rel = rel[2:] if rel.startswith("./") else rel
+        p = _safe_path(root, rel)
+        if p == root or not p.name:
+            raise EditError(f"edit {i}: expected a file path inside the repository")
+        key = p.relative_to(root).as_posix()
+        if key not in work:
+            try:
+                raw = p.read_bytes()
+            except FileNotFoundError:
+                raw = None
+                tf = None
+            except OSError as exc:
+                raise EditError(f"edit {i}: cannot read {rel}: {exc}") from exc
+            if raw is not None:
+                decoded, encoding, bom = decode_bytes(raw, path_hint=p.name)
+                tf = TextFile(normalize_newlines(scrub(decoded)), encoding, bom, detect_newline(decoded), True)
+                meta[key] = tf
+                work[key] = tf.text
+            else:
+                tf = None
+                work[key] = None
+            originals[key], paths[key] = raw, p
+        text = work[key]
+        if e.require_absent and originals[key] is not None:
+            raise EditError(f"edit {i}: file {rel} already exists; refusing to overwrite a newly appeared file")
+        if e.expected is not None and text != e.expected:
+            raise EditError(f"edit {i}: file {rel} changed since it was read")
+        if e.replace_file:
+            if text is None:
+                raise EditError(f"edit {i}: file {rel} does not exist for expected-content replacement")
+            if e.expected is None:
+                raise EditError(f"edit {i}: full-file replacement requires expected content")
+            work[key] = e.replace
+            continue
         if text is None:
             if e.search.strip():
-                raise EditError(f"edit {i}: file {e.file} does not exist; use an empty `search` to create a new file")
-            work[e.file] = e.replace
+                raise EditError(f"edit {i}: file {rel} does not exist; use an empty `search` to create a new file")
+            work[key] = e.replace
+            continue
+        if not e.search and text == "" and e.expected == "":
+            work[key] = e.replace
             continue
         if not e.search.strip():
-            raise EditError(f"edit {i}: empty `search` for existing file {e.file}")
+            raise EditError(f"edit {i}: empty `search` for existing file {rel}; expected-content replacement is required")
         n = text.count(e.search)
         if n == 1:
-            work[e.file] = text.replace(e.search, e.replace, 1)
+            work[key] = text.replace(e.search, e.replace, 1)
             continue
         if n > 1:
-            raise EditError(f"edit {i}: `search` matches {n} places in {e.file}; include more surrounding lines to make it unique")
+            raise EditError(f"edit {i}: `search` matches {n} places in {rel}; include more surrounding lines to make it unique")
         lines, s_lines = text.split("\n"), e.search.strip("\n").split("\n")
         hits = _fuzzy(lines, s_lines)
         if len(hits) == 1:
@@ -90,17 +128,50 @@ def apply_edits(root: Path, edits: list[Edit], notes: list | None = None) -> lis
             r_lines = e.replace.strip("\n").split("\n")
             adj = [(" " * delta + l) if (delta > 0 and l.strip()) else (l[min(-delta, _indent(l)):] if delta < 0 else l) for l in r_lines]
             lines[at:at + len(s_lines)] = adj
-            work[e.file] = "\n".join(lines)
+            work[key] = "\n".join(lines)
             continue
-        raise EditError(f"edit {i}: `search` not found in {e.file} (copy it EXACTLY from the context). " + _closest(lines, s_lines))
-    changed = []
-    for f, txt in work.items():
-        p = _safe_path(root, f)
-        enc, upgraded = write_file(p, meta.get(f) or TextFile("", "utf-8", False, "\n", False), txt)
-        if upgraded and notes is not None:
-            notes.append(f"{f}: new text is not representable in the file's original encoding; saved as UTF-8")
-        changed.append(f)
-    return changed
+        raise EditError(f"edit {i}: `search` not found in {rel} (copy it EXACTLY from the context). " + _closest(lines, s_lines))
+
+    def unchanged(key: str) -> bool:
+        p, original = paths[key], originals[key]
+        try:
+            current = p.read_bytes()
+        except FileNotFoundError:
+            current = None
+        except OSError as exc:
+            raise EditError(f"cannot recheck {key} before writing: {exc}") from exc
+        if current != original:
+            raise EditError(f"file {key} changed since it was read")
+        return True
+
+    for key in work:
+        unchanged(key)
+
+    written: list[str] = []
+    try:
+        for key, txt in work.items():
+            unchanged(key)
+            tf = meta.get(key) or TextFile("", "utf-8", False, "\n", False)
+            _, upgraded = write_file(paths[key], tf, txt)
+            written.append(key)
+            if upgraded and notes is not None:
+                notes.append(f"{key}: new text is not representable in the file's original encoding; saved as UTF-8")
+    except Exception as exc:
+        rollback_errors = []
+        for key in reversed(written):
+            try:
+                original = originals[key]
+                if original is None:
+                    paths[key].unlink(missing_ok=True)
+                else:
+                    write_file(paths[key], meta[key])
+            except OSError as rollback_exc:
+                rollback_errors.append(f"{key}: {rollback_exc}")
+        detail = f"write failed: {type(exc).__name__}: {exc}"
+        if rollback_errors:
+            detail += "; rollback incomplete: " + "; ".join(rollback_errors)
+        raise EditError(detail) from exc
+    return list(work)
 
 
 def diff_symbols(rel: str, old: str | None, new: str | None) -> dict[str, list[str]]:

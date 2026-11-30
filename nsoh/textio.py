@@ -24,7 +24,9 @@ import codecs
 import locale
 import os
 import re
+import stat
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -243,11 +245,31 @@ def read_text(path, default: str | None = None) -> str:
 
 
 def write_file(path, tf: TextFile, text: str | None = None) -> tuple[str, bool]:
-    """Write `text` (or tf.text) using tf's encoding/BOM/newlines. Returns (encoding_used, upgraded_to_utf8)."""
+    """Atomically write using tf's encoding/BOM/newlines; return (encoding_used, upgraded_to_utf8)."""
     p = Path(path)
     data, enc, up = tf.encode(text)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(data)
+    mode = None
+    try:
+        if p.exists() and not p.is_symlink():
+            mode = stat.S_IMODE(p.stat().st_mode)
+    except OSError:
+        mode = None
+    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return enc, up
 
 
