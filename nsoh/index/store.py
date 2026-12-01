@@ -134,13 +134,13 @@ class Index:
             language = language_files[rel]["language"]
             if language in {"javascript", "typescript"}:
                 specifiers = re.findall(
-                    r"""(?:\\bfrom\\s*|\\bimport\\s*\\(|\\brequire\\s*\\()\\s*['"]([^'"]+)['"]""",
+                    r"""(?:\bfrom\s*|\bimport\s*\(|\brequire\s*\()\s*['"]([^'"]+)['"]""",
                     source,
                 )
             elif language in {"c", "cpp"}:
-                specifiers = re.findall(r"""^\\s*#\\s*include\\s*"([^"]+)" """.rstrip(), source, re.M)
+                specifiers = re.findall(r"""^\s*#\s*include\s*"([^"]+)" """.rstrip(), source, re.M)
             elif language == "matlab":
-                specifiers = re.findall(r"(?m)^\\s*import\\s+([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)", source)
+                specifiers = re.findall(r"(?m)^\s*import\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)", source)
             else:
                 specifiers = []
             for specifier in specifiers:
