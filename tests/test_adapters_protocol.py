@@ -146,8 +146,11 @@ def test_index_discovers_non_python_adapter_symbols(tmp_path):
     index = Index(tmp_path, tmp_path / ".nsoh-index.db")
     try:
         stats = index.update()
-        assert stats["language_files"] == 3
-        assert stats["language_symbols"] >= 3
+        assert stats["language_files"] == 4
+        assert stats["language_symbols"] >= 4
+        edge = next(edge for edge in index.language_dependencies if edge["source"] == "app.js")
+        assert edge["target"] == "util.js"
+        assert edge["confidence"] == "heuristic"
         assert {index.language_files[p]["language"] for p in index.language_files} == {
             "javascript", "c", "matlab"
         }
