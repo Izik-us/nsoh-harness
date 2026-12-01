@@ -34,6 +34,7 @@ class Index:
         self.adapters = default_adapters()
         self.language_files: dict[str, object] = {}
         self.language_symbols: dict[str, list] = {}
+        self.language_dependencies: list[dict] = []
 
     def close(self):
         self.db.close()
@@ -121,9 +122,43 @@ class Index:
                                        "capabilities": adapter.capabilities()}
                 language_symbols[rel] = []
         self.language_files, self.language_symbols = language_files, language_symbols
+        known = set(language_files) | set(files)
+        dependencies = []
+        candidates = ("", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h",
+                      ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m")
+        for rel in language_files:
+            try:
+                source = read_text(self.root / rel)
+            except OSError:
+                continue
+            language = language_files[rel]["language"]
+            if language in {"javascript", "typescript"}:
+                specifiers = re.findall(
+                    r"""(?:\\bfrom\\s*|\\bimport\\s*\\(|\\brequire\\s*\\()\\s*['"]([^'"]+)['"]""",
+                    source,
+                )
+            elif language in {"c", "cpp"}:
+                specifiers = re.findall(r"""^\\s*#\\s*include\\s*"([^"]+)" """.rstrip(), source, re.M)
+            elif language == "matlab":
+                specifiers = re.findall(r"(?m)^\\s*import\\s+([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)", source)
+            else:
+                specifiers = []
+            for specifier in specifiers:
+                target = None
+                if language in {"javascript", "typescript", "c", "cpp"} and (
+                        specifier.startswith(".") or language in {"c", "cpp"}):
+                    base = (Path(rel).parent / specifier).as_posix()
+                    options = [base] if Path(base).suffix else [base + ext for ext in candidates if ext]
+                    target = next((Path(option).as_posix() for option in options
+                                   if Path(option).as_posix() in known), None)
+                dependencies.append({"source": rel, "specifier": specifier, "target": target,
+                                     "kind": "imports", "confidence": "heuristic",
+                                     "resolution": "resolved" if target else "unresolved"})
+        self.language_dependencies = dependencies
         self.stats = {"files": len(files), "symbols": len(self.symbols), "reindexed": changed,
                       "language_files": len(language_files),
                       "language_symbols": sum(len(items) for items in language_symbols.values()),
+                      "language_dependencies": len(dependencies),
                       "parse_errors": [f"{f.file}: {f.error}" for f in files.values() if f.error]}
         return self.stats
 
