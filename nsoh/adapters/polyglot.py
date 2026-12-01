@@ -151,7 +151,7 @@ class CAdapter(LanguageAdapter):
             return AdapterResult(False, "NOT RUN - clang-format unavailable",
                                  unsupported=["format"], diagnostics=["clang-format executable not found"])
         try:
-            proc = subprocess.run([formatter], input=text, capture_output=True, text=True,
+            proc = subprocess.run([formatter, f"--assume-filename={path}"], input=text, capture_output=True, text=True,
                                   timeout=30, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return AdapterResult(False, diagnostics=[f"format failed: {type(exc).__name__}: {exc}"])
