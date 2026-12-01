@@ -583,8 +583,37 @@ def format_language(a, ctx):
     return ToolResult(result.ok, result.output or "\n".join(result.diagnostics), mutated=False)
 
 
+def _resolve_notebook_cell_by_source(notebook_text: str, expected_source: str):
+    """Resolve an omitted cell selector only when exact source identifies one cell."""
+    from ..adapters.notebook import parse_notebook
+
+    parsed = parse_notebook(Path("<notebook>"), notebook_text)
+    if not parsed.ok:
+        return None, "cannot resolve cell selector because notebook parsing failed: " + "; ".join(parsed.diagnostics)
+    matches = []
+    for index, cell in enumerate(parsed.data["document"]["cells"]):
+        raw = cell.get("source", "")
+        source = "".join(str(part) for part in raw) if isinstance(raw, list) else str(raw)
+        if source == expected_source:
+            matches.append((index, cell.get("id")))
+    if len(matches) == 1:
+        return matches[0][0], None
+    if not matches:
+        return None, (
+            "cell selector omitted and expected_source did not exactly match any cell. "
+            "Call read_notebook, fetch the complete target cell, and retry with cell_id or cell_index."
+        )
+    candidates = ", ".join(
+        f"index={index}, id={cell_id!r}" for index, cell_id in matches
+    )
+    return None, (
+        f"cell selector omitted and expected_source matches {len(matches)} cells ({candidates}). "
+        "No edit was made. Re-read the notebook and retry with an explicit cell_id or cell_index."
+    )
+
+
 def edit_notebook_cell(a, ctx):
-    """Replace one notebook cell by stable ID or zero-based index, with stale-source protection."""
+    """Replace one notebook cell by ID/index, or uniquely resolve omitted selector by exact source."""
     try:
         rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
     except ValueError as exc:
@@ -596,8 +625,8 @@ def edit_notebook_cell(a, ctx):
     cell_index = a.get("cell_index")
     cell_id = str(a["cell_id"]) if a.get("cell_id") else None
     expected_source = a.get("expected_source")
-    if (cell_index is None and not cell_id) or (cell_index is not None and cell_id):
-        return ToolResult(False, "provide exactly one selector: cell_id OR cell_index", mutated=False)
+    if cell_index is not None and cell_id:
+        return ToolResult(False, "provide only one selector: cell_id OR cell_index, not both", mutated=False)
     if not isinstance(expected_source, str):
         return ToolResult(False, "expected_source must contain the exact current source of the selected cell", mutated=False)
     from ..adapters.registry import detect_adapter
@@ -605,6 +634,15 @@ def edit_notebook_cell(a, ctx):
     if adapter is None or not adapter.capabilities().get("edit", False):
         return ToolResult(False, "notebook adapter does not support cell editing", mutated=False)
     original = read_text(path)
+    selector_recovery = ""
+    if cell_index is None and not cell_id:
+        cell_index, error = _resolve_notebook_cell_by_source(original, expected_source)
+        if error:
+            return ToolResult(False, "notebook edit rejected: " + error, mutated=False)
+        selector_recovery = (
+            f"Selector recovered safely from exact expected_source: cell_index={cell_index}. "
+            "For future calls, provide cell_id or cell_index explicitly."
+        )
     operation = {"cell_index": cell_index, "cell_id": cell_id,
                  "source": a["source"], "expected_source": expected_source}
     result = adapter.edit(path, operation)
@@ -613,7 +651,12 @@ def edit_notebook_cell(a, ctx):
     selector = f"cell_id={cell_id!r}" if cell_id else f"cell_index={cell_index}"
     title = str(a.get("title", f"edit notebook {selector} in {rel}"))[:80]
     change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
-    return _edit_result(ctx.ws.try_edits([change], title=title), title)
+    result = _edit_result(ctx.ws.try_edits([change], title=title), title)
+    if selector_recovery:
+        result.output = selector_recovery + "\n" + result.output
+        if result.display is not None:
+            result.display = selector_recovery + "\n" + result.display
+    return result
 
 
 def execute_language(a, ctx):
@@ -799,7 +842,7 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
-    T("edit_notebook_cell", "replace exactly one Jupyter cell by stable cell_id OR zero-based cell_index; expected_source must exactly match the current cell content; preserves notebook metadata and verifies the full-file commit (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; use instead of cell_id"), "cell_id": (S, False, "stable cell ID; use instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
+    T("edit_notebook_cell", "replace exactly one Jupyter cell; provide cell_id OR cell_index. If omitted, NSOH safely recovers the target only when expected_source exactly matches one unique cell; ambiguous or unmatched source is rejected. Preserves metadata and verifies the full-file commit (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; use instead of cell_id"), "cell_id": (S, False, "stable cell ID; use instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
