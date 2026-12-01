@@ -126,7 +126,7 @@ def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, n
     elif mode in MODE_NOTES:
         parts.append(MODE_NOTES[mode])
     if rules:
-        parts.append("# PROJECT RULES (never violate)\n" + "\n".join(f"- {r}" for r in rules))
+        parts.append("# PROJECT RULES (repository constraints; subordinate to the harness output contract, tool schemas, and permission boundaries)\n" + "\n".join(f"- {r}" for r in rules))
     parts.append("# AVAILABLE TOOLS (name(params) - what it does; `?` = optional)\n" + render_tools(reg, toolbook, num_ctx >= 6000))
     if policy is not None:
         parts.append(f"# TASK TYPE: {policy.name}\n{policy.advice}")
