@@ -5,7 +5,10 @@ import fnmatch
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from ..index.repomap import render_repo_map
@@ -532,6 +535,78 @@ def format_language(a, ctx):
     return ToolResult(result.ok, result.output or "\n".join(result.diagnostics), mutated=False)
 
 
+def execute_language(a, ctx):
+    """Execute supported source through the sandbox shell and its configured isolation wrapper."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid execution path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file():
+        return ToolResult(False, "execution requires an existing, non-sensitive workspace file", mutated=False)
+    from ..adapters.registry import detect_adapter
+    adapter = detect_adapter(path, ctx.ws.index.adapters)
+    if adapter is None or adapter.language in {"python", "jupyter"}:
+        return ToolResult(False, "no polyglot execution route for this file; use python_eval or execute_notebook",
+                          mutated=False)
+    if not adapter.capabilities().get("execute", False):
+        return ToolResult(False, f"NOT RUN - {adapter.language} runtime/compiler is unavailable", mutated=False)
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN - language execution requires permission policy", mutated=False)
+    timeout = max(1, min(int(a.get("timeout", 120)), 1800))
+    root = ctx.ws.sb.path
+
+    def quote(value):
+        return subprocess.list2cmdline([str(value)]) if os.name == "nt" else shlex.quote(str(value))
+
+    language = adapter.language
+    if language == "javascript":
+        runtime = shutil.which("node")
+        commands = [[runtime, str(path)]]
+    elif language == "typescript":
+        runtime = shutil.which("tsx") or shutil.which("ts-node")
+        commands = [[runtime, str(path)]]
+    elif language in {"c", "cpp"}:
+        runtime = (shutil.which("clang") or shutil.which("gcc")) if language == "c" else (
+            shutil.which("clang++") or shutil.which("g++"))
+        with tempfile.TemporaryDirectory(prefix=".nsoh-polyglot-", dir=root) as td:
+            binary = Path(td) / ("program.exe" if os.name == "nt" else "program")
+            compile_cmd = " ".join(quote(x) for x in [runtime, str(path), "-o", str(binary)])
+            run_cmd = quote(binary)
+            authorized, reason = ctx.perms.authorize("execute_language",
+                f"{language} compile and execute {rel}", "sandbox")
+            if not authorized:
+                return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+            built = run_shell(compile_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+            if built.rc != 0:
+                return ToolResult(False, f"[{language}] compile failed\\n{built.output}", mutated=False)
+            result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+            iso = capability()
+            return ToolResult(result.rc == 0,
+                f"[{language}] exit {result.rc} · {result.secs:.1f}s\\n{result.output}\\n[isolation] {iso.mode}: {iso.description}",
+                mutated=False)
+    elif language == "matlab":
+        octave, matlab = shutil.which("octave"), shutil.which("matlab")
+        if octave:
+            commands = [[octave, "--quiet", str(path)]]
+        elif matlab:
+            escaped = str(path).replace("'", "''")
+            commands = [[matlab, "-batch", f"run('{escaped}')"]]
+        else:
+            return ToolResult(False, "NOT RUN - MATLAB/Octave runtime unavailable", mutated=False)
+    else:
+        return ToolResult(False, f"no execution command registered for {language}", mutated=False)
+
+    command = " ".join(quote(part) for part in commands[0])
+    authorized, reason = ctx.perms.authorize("execute_language", f"{language} execute {rel}", "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+    result = run_shell(command, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+    iso = capability()
+    return ToolResult(result.rc == 0,
+        f"[{language}] exit {result.rc} · {result.secs:.1f}s\\n{result.output}\\n[isolation] {iso.mode}: {iso.description}",
+        mutated=False)
+
+
 def execute_notebook_tool(a, ctx):
     from ..adapters.notebook import execute_notebook
     try:
@@ -640,6 +715,7 @@ BUILTIN = [
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path")}, language_symbols),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
     T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
+    T("execute_language", "execute JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox through NSOH's permission and isolation-aware shell (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
     T("shell", "run a shell command (like a terminal). where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
       {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 120")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),
