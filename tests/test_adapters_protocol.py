@@ -10,7 +10,8 @@ from nsoh.adapters.polyglot import CAdapter, CppAdapter, MatlabAdapter
 from nsoh.adapters.notebook import execute_notebook, parse_notebook, render_notebook, replace_cell
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.reasoning.got import ThoughtGraph
-from nsoh.tools.registry import ToolContext
+from nsoh.tools.registry import ToolContext, ToolResult
+import nsoh.tools.builtin as builtin_tools
 from nsoh.tools.builtin import default_registry
 from nsoh.session import Session
 
@@ -402,6 +403,48 @@ def test_session_resolves_and_persists_notebook_cell_identity(tmp_path):
     ref, reason = restored.resolve_notebook_cell("identity.ipynb", "print('same')")
     assert ref is None
     assert "multiple previously-read cells" in reason
+
+
+def test_edit_notebook_cell_uses_session_reference_when_model_omits_selector(tmp_path, monkeypatch):
+    notebook_path = tmp_path / "Class 1.ipynb"
+    notebook_path.write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "target", "cell_type": "code", "metadata": {},
+             "source": "value = 1", "execution_count": None, "outputs": []},
+            {"id": "duplicate", "cell_type": "code", "metadata": {},
+             "source": "value = 1", "execution_count": None, "outputs": []},
+        ],
+    }), encoding="utf-8")
+    captured = {}
+    ws = SimpleNamespace(
+        sb=SimpleNamespace(path=tmp_path),
+        con=SimpleNamespace(sensitive_excludes=()),
+        index=SimpleNamespace(adapters=default_adapters()),
+        try_edits=lambda edits, title: captured.update(edits=edits, title=title) or {},
+    )
+    session = Session()
+    ctx = ToolContext(ws, None, None, perms=SimpleNamespace(mode="ask"), session=session)
+    registry = default_registry()
+
+    # Explicitly read one of two identical cells. The session records its identity.
+    read = registry.call("read_notebook", {
+        "path": "Class 1.ipynb", "cell_id": "target"
+    }, ctx)
+    assert read.ok
+
+    monkeypatch.setattr(
+        builtin_tools, "_edit_result",
+        lambda result, title: ToolResult(True, f"captured {title}", mutated=True),
+    )
+    edited = registry.call("edit_notebook_cell", {
+        "path": "Class 1.ipynb",
+        "expected_source": "value = 1",
+        "source": "value = 2",
+    }, ctx)
+    assert edited.ok
+    assert "cell_id='target'" in captured["title"]
+    assert captured["edits"][0].replace_file is True
 
 
 def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
