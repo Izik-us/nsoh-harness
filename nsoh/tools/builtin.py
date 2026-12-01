@@ -25,7 +25,7 @@ from ..util import run
 from ..verify.traceback import compress_output
 from .registry import Registry, Tool, ToolContext, ToolResult
 
-TEXT_EXT = (".py", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
+TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".m", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
 
 
 def _sym(ctx: ToolContext, ref: str):
@@ -142,7 +142,7 @@ def grep(a, ctx):
         rx = re.compile(a["pattern"])
     except re.error as e:
         return ToolResult(False, f"bad regex: {e}")
-    glob, hits, root = a.get("glob", "*.py"), [], ctx.ws.sb.path
+    glob, hits, root = a.get("glob", "*"), [], ctx.ws.sb.path
     sensitive = ctx.ws.con.sensitive_excludes
     for dp, dn, fn in os.walk(root):
         dn[:] = [d for d in dn if d not in SKIP_DIRS and
@@ -740,7 +740,7 @@ BUILTIN = [
     T("read_symbol", "full source of ONE function/class/method. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
     T("list_symbols", "list VALID symbol ids, optionally under a directory/file path or matching a query. Use it when unsure how a symbol is spelled", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
     T("read_file", "numbered lines of a file", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
-    T("grep", "regex search across repo text files", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default *.py")}, grep),
+    T("grep", "regex search across Python and indexed polyglot source files (optionally filter with glob)", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
     T("find_callers", "who references this symbol (static)", {"symbol": (S, True, "symbol")}, _rel("callers")),
     T("find_callees", "what this symbol references (static)", {"symbol": (S, True, "symbol")}, _rel("callees")),
     T("impact", "dependents and impacted test files for a symbol", {"symbol": (S, True, "symbol"), "depth": (I, False, "hops")}, impact),
