@@ -150,16 +150,23 @@ def test_index_discovers_non_python_adapter_symbols(tmp_path):
     (tmp_path / "util.js").write_text("export function helper(x) { return x; }\n")
     (tmp_path / "main.c").write_text("int add(int a, int b) { return a + b; }\n")
     (tmp_path / "script.m").write_text("function y = twice(x)\ny = x * 2;\nend\n")
+    (tmp_path / "app.ts").write_text("export interface Config { width: number }\nexport function calc(x: number): number { return x }\n")
+    (tmp_path / "engine.cpp").write_text("class Engine { public: int run(); };\n")
+    (tmp_path / "demo.ipynb").write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{"id": "c1", "cell_type": "code", "metadata": {},
+                   "source": "x = 1", "execution_count": None, "outputs": []}],
+    }))
     index = Index(tmp_path, tmp_path / ".nsoh-index.db")
     try:
         stats = index.update()
-        assert stats["language_files"] == 4
-        assert stats["language_symbols"] >= 4
+        assert stats["language_files"] == 7
+        assert stats["language_symbols"] >= 7
         edge = next(edge for edge in index.language_dependencies if edge["source"] == "app.js")
         assert edge["target"] == "util.js"
         assert edge["confidence"] == "heuristic"
         assert {index.language_files[p]["language"] for p in index.language_files} == {
-            "javascript", "c", "matlab"
+            "javascript", "typescript", "c", "cpp", "matlab", "jupyter"
         }
         assert any(s.name == "total" for s in index.language_symbols["app.js"])
     finally:
