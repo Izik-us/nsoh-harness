@@ -25,7 +25,7 @@ from ..util import run
 from ..verify.traceback import compress_output
 from .registry import Registry, Tool, ToolContext, ToolResult
 
-TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".ipynb", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
+TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
 
 
 def _sym(ctx: ToolContext, ref: str):
@@ -786,7 +786,7 @@ BUILTIN = [
     T("list_symbols", "list Python AST symbol ids; use language_symbols for JavaScript, TypeScript, C, C++, MATLAB and notebook cells", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
     T("read_file", "numbered lines of a text source file; use read_notebook for .ipynb files", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
     T("read_notebook", "first call lists a compact inventory of up to 10 explicitly delimited cells; select cell_id OR cell_index to read that cell's complete source; use start_cell/max_cells to page through larger notebooks", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "optional zero-based cell index for complete source"), "cell_id": (S, False, "optional stable cell ID for complete source; do not combine with cell_index"), "start_cell": (I, False, "inventory page start index, default 0"), "max_cells": (I, False, "inventory page size, 1-40, default 10")}, read_notebook),
-    T("grep", "regex search across Python and indexed polyglot source files (optionally filter with glob)", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
+    T("grep", "regex search across text source files; .ipynb files are excluded, use read_notebook to search within cell structure", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
     T("find_callers", "who references this symbol (static)", {"symbol": (S, True, "symbol")}, _rel("callers")),
     T("find_callees", "what this symbol references (static)", {"symbol": (S, True, "symbol")}, _rel("callees")),
     T("impact", "dependents and impacted test files for a symbol", {"symbol": (S, True, "symbol"), "depth": (I, False, "hops")}, impact),
@@ -808,9 +808,9 @@ BUILTIN = [
     T("shell", "run a shell command (like a terminal). where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
       {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 120")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),
-    T("edit", "apply search/replace edits; auto-verified (syntax/scope/lint/graph/tests/contracts), committed or rolled back",
+    T("edit", "apply search/replace edits to ordinary text files only; use edit_notebook_cell for .ipynb; changes are verified and committed or rolled back",
       {"edits": (A, True, "[{file, search, replace}]"), "title": (S, False, "short description")}, edit, readonly=False),
-    T("write_file", "create or overwrite a whole file in the sandbox; verified like edit (use edit for small changes)",
+    T("write_file", "create or overwrite ordinary text files in the sandbox; .ipynb files require edit_notebook_cell; verified like edit",
       {"path": (S, True, "relative path"), "content": (S, True, "full file content"), "title": (S, False, "short description")}, write_file, readonly=False),
     T("ask_user", "ask the human a clarifying question and wait for the answer", {"question": (S, True, "the question"), "options": (A, False, "optional choices")}, ask_user, local_only=True),
     T("recall_step", "full, untruncated output of an earlier step in this session (long outputs come in pages: part=N)", {"n": (I, True, "step number"), "part": (I, False, "page, default 1")}, recall_step, local_only=True),
