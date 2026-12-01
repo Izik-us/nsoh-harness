@@ -12,6 +12,7 @@ from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
 from ..textio import read_text
 from ..util import sha1
 from .symbols import FileIndex, Symbol, index_source
+from ..adapters.registry import default_adapters, detect_adapter
 
 SKIP_DIRS = {".git", ".nsoh", "__pycache__", "node_modules", ".venv", "venv", "build", "dist", ".tox",
              ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages", ".eggs"}
@@ -30,6 +31,10 @@ class Index:
         self.symbols: dict[str, Symbol] = {}
         self.imports: list = []
         self.stats: dict = {}
+        self.adapters = default_adapters()
+        self.language_files: dict[str, object] = {}
+        self.language_symbols: dict[str, list] = {}
+        self.language_dependencies: list[dict] = []
 
     def close(self):
         self.db.close()
@@ -51,6 +56,29 @@ class Index:
                 except OSError:
                     continue
                 yield rel, p
+
+    def _walk_languages(self):
+        """Yield supported non-Python source files for the language-adapter index."""
+        supported = {ext.lower() for adapter in self.adapters for ext in adapter.extensions}
+        supported.discard(".py")
+        for dp, dn, fn in os.walk(self.root):
+            dn[:] = sorted(d for d in dn if d not in SKIP_DIRS and d not in self.skip_dirs
+                           and not d.endswith(".egg-info")
+                           and not is_sensitive_path((Path(dp) / d).relative_to(self.root), self.sensitive_excludes))
+            for name in sorted(fn):
+                if Path(name).suffix.lower() not in supported:
+                    continue
+                path = Path(dp) / name
+                rel = path.relative_to(self.root).as_posix()
+                if is_sensitive_path(rel, self.sensitive_excludes) or any(
+                        fnmatch.fnmatch(rel, pattern) for pattern in self.ignore):
+                    continue
+                try:
+                    if path.stat().st_size > MAX_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                yield rel, path
 
     def update(self) -> dict:
         cached = dict(self.db.execute("SELECT path, sha FROM files"))
@@ -76,7 +104,63 @@ class Index:
         self.files = files
         self.symbols = {s.id: s for fi in files.values() for s in fi.symbols}
         self.imports = [i for fi in files.values() for i in fi.imports]
+        language_files, language_symbols = {}, {}
+        for rel, path in self._walk_languages():
+            adapter = detect_adapter(path, self.adapters)
+            if adapter is None:
+                continue
+            try:
+                source = read_text(path)
+                parsed = adapter.parse(path, source)
+                language_files[rel] = {"language": adapter.language, "ok": parsed.ok,
+                                       "diagnostics": list(parsed.diagnostics),
+                                       "capabilities": adapter.capabilities()}
+                language_symbols[rel] = adapter.symbols(path, source) if parsed.ok else []
+            except (OSError, UnicodeError, ValueError) as exc:
+                language_files[rel] = {"language": adapter.language, "ok": False,
+                                       "diagnostics": [f"index failed: {type(exc).__name__}: {exc}"],
+                                       "capabilities": adapter.capabilities()}
+                language_symbols[rel] = []
+        self.language_files, self.language_symbols = language_files, language_symbols
+        known = set(language_files) | set(files)
+        dependencies = []
+        candidates = ("", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h",
+                      ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m")
+        for rel in language_files:
+            try:
+                source = read_text(self.root / rel)
+            except OSError:
+                continue
+            language = language_files[rel]["language"]
+            if language in {"javascript", "typescript"}:
+                specifiers = re.findall(
+                    r"""(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]([^'"]+)['"]""",
+                    source,
+                )
+            elif language in {"c", "cpp"}:
+                specifiers = re.findall(r"""^\s*#\s*include\s*"([^"]+)" """.rstrip(), source, re.M)
+            elif language == "matlab":
+                specifiers = re.findall(r"(?m)^\s*import\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)", source)
+            else:
+                specifiers = []
+            for specifier in specifiers:
+                target = None
+                if language in {"javascript", "typescript", "c", "cpp"} and (
+                        specifier.startswith(".") or language in {"c", "cpp"}):
+                    base = (Path(rel).parent / specifier).as_posix()
+                    options = [base] if Path(base).suffix else [base + ext for ext in candidates if ext]
+                    target = next((Path(option).as_posix() for option in options
+                                   if Path(option).as_posix() in known), None)
+                dependencies.append({"source": rel, "specifier": specifier, "target": target,
+                                     "kind": "imports", "confidence": "heuristic",
+                                     "resolution": "resolved" if target else "unresolved"})
+        self.language_dependencies = dependencies
         self.stats = {"files": len(files), "symbols": len(self.symbols), "reindexed": changed,
+                      "language_files": len(language_files),
+                      "language_symbols": sum(len(items) for items in language_symbols.values()),
+                      "language_dependencies": len(dependencies),
+                      "language_errors": [f"{path}: {'; '.join(data['diagnostics'])}"
+                                          for path, data in language_files.items() if not data["ok"]],
                       "parse_errors": [f"{f.file}: {f.error}" for f in files.values() if f.error]}
         return self.stats
 

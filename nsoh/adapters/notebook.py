@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 from copy import deepcopy
 from pathlib import Path
 
+from ..shell import run_shell
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 
@@ -61,34 +63,30 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
     if not jupyter:
         return AdapterResult(False, "NOT RUN - Jupyter execution is unavailable",
                              diagnostics=["Jupyter executable not found"])
-    with tempfile.TemporaryDirectory(prefix="nsoh-notebook-") as td:
+    with tempfile.TemporaryDirectory(prefix=".nsoh-notebook-", dir=str(cwd)) as td:
         out = Path(td)
         copied = out / path.name
         shutil.copy2(path, copied)
-        try:
-            proc = subprocess.run(
-                [jupyter, "nbconvert", "--to", "notebook", "--execute",
-                 "--output", "executed.ipynb",
-                 f"--ExecutePreprocessor.timeout={max(1, min(timeout, 3600))}",
-                 str(copied)],
-                cwd=str(cwd), capture_output=True, text=True, timeout=timeout + 10, check=False,
-            )
-        except subprocess.TimeoutExpired:
+        command_parts = [
+            jupyter, "nbconvert", "--to", "notebook", "--execute",
+            "--output", "executed.ipynb",
+            f"--ExecutePreprocessor.timeout={max(1, min(timeout, 3600))}",
+            str(copied),
+        ]
+        command = (subprocess.list2cmdline(command_parts) if os.name == "nt"
+                   else " ".join(shlex.quote(part) for part in command_parts))
+        proc = run_shell(command, cwd, timeout + 10)
+        text = (proc.output or "").strip()
+        if proc.timed_out:
             return AdapterResult(False, "NOT RUN - notebook execution timed out",
-                                 diagnostics=["timeout"])
-        except OSError as exc:
-            return AdapterResult(False, f"NOT RUN - cannot start Jupyter: {exc}",
-                                 diagnostics=[type(exc).__name__])
-        text = "\n".join(part for part in (proc.stdout or "", proc.stderr or "") if part).strip()
-        if proc.returncode != 0:
+                                 diagnostics=[text or "timeout"])
+        if proc.rc != 0:
             return AdapterResult(False, "NOT RUN - notebook execution failed"
                                  if "NoSuchKernel" in text or "Kernel not found" in text
-                                 else f"FAILED - notebook execution exited {proc.returncode}",
+                                 else f"FAILED - notebook execution exited {proc.rc}",
                                  text[:output_limit], diagnostics=[text[:output_limit]])
         executed = out / "executed.ipynb"
-        data = None
-        if executed.exists():
-            data = executed.read_bytes()[:output_limit]
+        data = executed.read_bytes()[:output_limit] if executed.exists() else None
         return AdapterResult(True, text[:output_limit] or "PASSED - notebook executed",
                              data=data)
 
@@ -110,6 +108,17 @@ class NotebookAdapter(LanguageAdapter):
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         return execute_notebook(path, cwd, timeout)
+
+    def edit(self, path: Path, operation: dict) -> AdapterResult:
+        try:
+            index = int(operation["cell_index"])
+            source = operation["source"]
+            if not isinstance(source, str):
+                return AdapterResult(False, diagnostics=["cell source must be a string"])
+            text = Path(path).read_text(encoding="utf-8")
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            return AdapterResult(False, diagnostics=[f"invalid notebook edit: {exc}"])
+        return replace_cell(Path(path), text, index, source)
 
     def symbols(self, path: Path, text: str) -> list[SymbolMetadata]:
         parsed = parse_notebook(path, text)

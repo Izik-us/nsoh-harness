@@ -15,7 +15,7 @@ class PythonAdapter(LanguageAdapter):
 
     def capabilities(self) -> dict[str, bool]:
         return {"parse": True, "symbols": True, "diagnostics": True,
-                "format": False, "execute": True, "edit": True, "notebook": False}
+                "format": False, "execute": True, "edit": False, "notebook": False}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
         try:

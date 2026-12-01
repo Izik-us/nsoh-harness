@@ -5,7 +5,11 @@ import fnmatch
 import json
 import os
 import re
+import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from ..index.repomap import render_repo_map
@@ -21,7 +25,7 @@ from ..util import run
 from ..verify.traceback import compress_output
 from .registry import Registry, Tool, ToolContext, ToolResult
 
-TEXT_EXT = (".py", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
+TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".ipynb", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
 
 
 def _sym(ctx: ToolContext, ref: str):
@@ -138,7 +142,7 @@ def grep(a, ctx):
         rx = re.compile(a["pattern"])
     except re.error as e:
         return ToolResult(False, f"bad regex: {e}")
-    glob, hits, root = a.get("glob", "*.py"), [], ctx.ws.sb.path
+    glob, hits, root = a.get("glob", "*"), [], ctx.ws.sb.path
     sensitive = ctx.ws.con.sensitive_excludes
     for dp, dn, fn in os.walk(root):
         dn[:] = [d for d in dn if d not in SKIP_DIRS and
@@ -472,6 +476,184 @@ def spec_check(a, ctx):
     return ToolResult(True, "\n".join(f"[{f.severity}] {f.message}" for f in rep.findings[:10]) or "no drift found")
 
 
+def language_symbols(a, ctx):
+    """List adapter-derived symbols for one file or the indexed polyglot workspace."""
+    path_filter = str(a.get("path", "") or "").replace("\\", "/").strip()
+    name_filter = str(a.get("query", "") or "").strip().lower()
+    index = ctx.ws.index
+    paths = [path_filter] if path_filter else sorted(index.language_symbols)
+    rows = []
+    for rel in paths:
+        if rel not in index.language_symbols:
+            continue
+        for symbol in index.language_symbols[rel]:
+            if name_filter and name_filter not in symbol.name.lower():
+                continue
+            rows.append(f"{rel}:{symbol.lineno} [{symbol.kind}] {symbol.name}")
+    return ToolResult(True, "\n".join(rows) or "no adapter-indexed symbols found")
+
+
+def language_dependencies(a, ctx):
+    """Report adapter-derived cross-language import edges, always labelled heuristic."""
+    dependencies = ctx.ws.index.language_dependencies
+    query = str(a.get("path", "") or "").replace("\\", "/").strip()
+    if query:
+        dependencies = [edge for edge in dependencies if edge["source"] == query]
+    if not dependencies:
+        return ToolResult(True, "no polyglot dependency references found")
+    lines = []
+    for edge in dependencies[:200]:
+        target = edge["target"] or "[unresolved/external]"
+        lines.append(f'{edge["source"]} -> {target}  ({edge["specifier"]}; {edge["confidence"]})')
+    return ToolResult(True, "\n".join(lines))
+
+
+def language_diagnostics(a, ctx):
+    """Run the selected adapter's diagnostics against supplied text or current sandbox source."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid source path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file():
+        return ToolResult(False, "diagnostics require an existing, non-sensitive workspace file", mutated=False)
+    from ..adapters.registry import detect_adapter
+    adapter = detect_adapter(path, ctx.ws.index.adapters)
+    if adapter is None:
+        return ToolResult(False, f"no language adapter registered for {rel}", mutated=False)
+    if not adapter.capabilities().get("diagnostics", False):
+        return ToolResult(False, f"NOT RUN - {adapter.language} diagnostics are unavailable on this machine",
+                          mutated=False)
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN - language diagnostics require permission policy", mutated=False)
+    authorized, reason = ctx.perms.authorize("language_diagnostics", f"{adapter.language} diagnostics {rel}", "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+    source = str(a["source"]) if "source" in a else read_text(path)
+    result = adapter.diagnostics(path, source)
+    output = result.output or "\n".join(result.diagnostics) or ("diagnostics passed" if result.ok else "diagnostics failed")
+    return ToolResult(result.ok, f"[{adapter.language}] {output}", mutated=False)
+
+
+def format_language(a, ctx):
+    """Format proposed source text without modifying workspace files."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid source path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file():
+        return ToolResult(False, "formatting requires an existing, non-sensitive workspace file", mutated=False)
+    from ..adapters.registry import detect_adapter
+    adapter = detect_adapter(path, ctx.ws.index.adapters)
+    if adapter is None or not adapter.capabilities().get("format", False):
+        return ToolResult(False, "NOT RUN - formatter capability is unavailable for this file", mutated=False)
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN - formatting requires permission policy", mutated=False)
+    authorized, reason = ctx.perms.authorize("language_format", f"{adapter.language} format {rel}", "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+    source = str(a["source"]) if "source" in a else read_text(path)
+    result = adapter.format(path, source)
+    return ToolResult(result.ok, result.output or "\n".join(result.diagnostics), mutated=False)
+
+
+def edit_notebook_cell(a, ctx):
+    """Replace one notebook cell through the adapter, then commit via workspace verification."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid notebook path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file() or path.suffix.lower() != ".ipynb":
+        return ToolResult(False, "cell editing requires an existing, non-sensitive .ipynb file", mutated=False)
+    if ctx.perms is None or ctx.perms.mode == "plan":
+        return ToolResult(False, "NOT RUN - notebook editing is unavailable without write permission", mutated=False)
+    from ..adapters.registry import detect_adapter
+    adapter = detect_adapter(path, ctx.ws.index.adapters)
+    if adapter is None or not adapter.capabilities().get("edit", False):
+        return ToolResult(False, "notebook adapter does not support cell editing", mutated=False)
+    original = read_text(path)
+    result = adapter.edit(path, {"cell_index": a["cell_index"], "source": a["source"]})
+    if not result.ok:
+        return ToolResult(False, "notebook edit rejected: " + "; ".join(result.diagnostics), mutated=False)
+    title = str(a.get("title", f"edit notebook cell {a['cell_index']} in {rel}"))[:80]
+    change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
+    return _edit_result(ctx.ws.try_edits([change], title=title), title)
+
+
+def execute_language(a, ctx):
+    """Execute supported source through the sandbox shell and its configured isolation wrapper."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid execution path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file():
+        return ToolResult(False, "execution requires an existing, non-sensitive workspace file", mutated=False)
+    from ..adapters.registry import detect_adapter
+    adapter = detect_adapter(path, ctx.ws.index.adapters)
+    if adapter is None or adapter.language in {"python", "jupyter"}:
+        return ToolResult(False, "no polyglot execution route for this file; use python_eval or execute_notebook",
+                          mutated=False)
+    if path.suffix.lower() in {".h", ".hpp", ".hh", ".hxx", ".h++"}:
+        return ToolResult(False, "header files cannot be executed directly; compile a source translation unit",
+                          mutated=False)
+    if not adapter.capabilities().get("execute", False):
+        return ToolResult(False, f"NOT RUN - {adapter.language} runtime/compiler is unavailable", mutated=False)
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN - language execution requires permission policy", mutated=False)
+    timeout = max(1, min(int(a.get("timeout", 120)), 1800))
+    root = ctx.ws.sb.path
+
+    def quote(value):
+        return subprocess.list2cmdline([str(value)]) if os.name == "nt" else shlex.quote(str(value))
+
+    language = adapter.language
+    if language == "javascript":
+        runtime = shutil.which("node")
+        commands = [[runtime, str(path)]]
+    elif language == "typescript":
+        runtime = shutil.which("tsx") or shutil.which("ts-node")
+        commands = [[runtime, str(path)]]
+    elif language in {"c", "cpp"}:
+        runtime = (shutil.which("clang") or shutil.which("gcc")) if language == "c" else (
+            shutil.which("clang++") or shutil.which("g++"))
+        with tempfile.TemporaryDirectory(prefix=".nsoh-polyglot-", dir=root) as td:
+            binary = Path(td) / ("program.exe" if os.name == "nt" else "program")
+            compile_cmd = " ".join(quote(x) for x in [runtime, str(path), "-o", str(binary)])
+            run_cmd = quote(binary)
+            authorized, reason = ctx.perms.authorize("execute_language",
+                f"{language} compile and execute {rel}", "sandbox")
+            if not authorized:
+                return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+            built = run_shell(compile_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+            if built.rc != 0:
+                return ToolResult(False, f"[{language}] compile failed\n{built.output}", mutated=False)
+            result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+            iso = capability()
+            return ToolResult(result.rc == 0,
+                f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
+                mutated=False)
+    elif language == "matlab":
+        octave, matlab = shutil.which("octave"), shutil.which("matlab")
+        if octave:
+            commands = [[octave, "--quiet", str(path)]]
+        elif matlab:
+            escaped = str(path).replace("'", "''")
+            commands = [[matlab, "-batch", f"run('{escaped}')"]]
+        else:
+            return ToolResult(False, "NOT RUN - MATLAB/Octave runtime unavailable", mutated=False)
+    else:
+        return ToolResult(False, f"no execution command registered for {language}", mutated=False)
+
+    command = " ".join(quote(part) for part in commands[0])
+    authorized, reason = ctx.perms.authorize("execute_language", f"{language} execute {rel}", "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+    result = run_shell(command, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+    iso = capability()
+    return ToolResult(result.rc == 0,
+        f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
+        mutated=False)
+
+
 def execute_notebook_tool(a, ctx):
     from ..adapters.notebook import execute_notebook
     try:
@@ -495,6 +677,8 @@ def execute_notebook_tool(a, ctx):
     output = f"{status} - {result.output}" if result.output else status
     if result.diagnostics:
         output += "\n" + "\n".join(result.diagnostics)
+    iso = capability()
+    output += f"\n[isolation] {iso.mode}: {iso.description}"
     return ToolResult(result.ok, output, mutated=False)
 
 
@@ -560,11 +744,11 @@ def graph_get_node(a, ctx):
 S, I, A, O = "string", "integer", "array", "object"
 T = Tool
 BUILTIN = [
-    T("search_code", "hybrid search over symbols (names, docs, params)", {"query": (S, True, "keywords"), "k": (I, False, "max results"), "tests": ("boolean", False, "include tests")}, search_code),
+    T("search_code", "hybrid search over Python AST symbols (names, docs, params); use language_symbols for polyglot files", {"query": (S, True, "keywords"), "k": (I, False, "max results"), "tests": ("boolean", False, "include tests")}, search_code),
     T("read_symbol", "full source of ONE function/class/method. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
-    T("list_symbols", "list VALID symbol ids, optionally under a directory/file path or matching a query. Use it when unsure how a symbol is spelled", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
+    T("list_symbols", "list Python AST symbol ids; use language_symbols for JavaScript, TypeScript, C, C++, MATLAB and notebook cells", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
     T("read_file", "numbered lines of a file", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
-    T("grep", "regex search across repo text files", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default *.py")}, grep),
+    T("grep", "regex search across Python and indexed polyglot source files (optionally filter with glob)", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
     T("find_callers", "who references this symbol (static)", {"symbol": (S, True, "symbol")}, _rel("callers")),
     T("find_callees", "what this symbol references (static)", {"symbol": (S, True, "symbol")}, _rel("callees")),
     T("impact", "dependents and impacted test files for a symbol", {"symbol": (S, True, "symbol"), "depth": (I, False, "hops")}, impact),
@@ -577,6 +761,12 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
+    T("edit_notebook_cell", "replace one Jupyter cell while preserving notebook metadata, then verify and commit the notebook (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, True, "zero-based cell index"), "source": (S, True, "replacement cell source"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
+    T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
+    T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
+    T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
+    T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
+    T("execute_language", "execute JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox through NSOH's permission and isolation-aware shell (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
     T("shell", "run a shell command (like a terminal). where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
       {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 120")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),

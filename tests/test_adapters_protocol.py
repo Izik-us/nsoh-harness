@@ -2,9 +2,13 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+
+from nsoh.index.store import Index
+from nsoh.adapters.polyglot import CAdapter, CppAdapter, MatlabAdapter
 
 from nsoh.adapters.notebook import execute_notebook, parse_notebook, replace_cell
-from nsoh.adapters.registry import detect_adapter
+from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.reasoning.got import ThoughtGraph
 from nsoh.tools.registry import ToolContext
 from nsoh.tools.builtin import default_registry
@@ -40,11 +44,17 @@ def test_notebook_parsing_and_cell_edit_preserve_metadata(tmp_path):
         ],
     }
     text = json.dumps(notebook)
-    parsed = parse_notebook(tmp_path / "demo.ipynb", text)
+    notebook_path = tmp_path / "demo.ipynb"
+    notebook_path.write_text(text, encoding="utf-8")
+    parsed = parse_notebook(notebook_path, text)
     assert parsed.ok
     assert parsed.data["summary"][1]["execution_count"] == 3
-    edited = replace_cell(tmp_path / "demo.ipynb", text, 1, "x = 2")
+    edited = replace_cell(notebook_path, text, 1, "x = 2")
     assert edited.ok
+    adapter = detect_adapter(notebook_path)
+    adapter_edit = adapter.edit(notebook_path, {"cell_index": 1, "source": "x = 3"})
+    assert adapter_edit.ok
+    assert json.loads(adapter_edit.data)["cells"][1]["source"] == "x = 3"
     saved = json.loads(edited.data)
     assert saved["metadata"]["kernelspec"]["name"] == "python3"
     assert saved["cells"][1]["metadata"]["tags"] == ["kept"]
@@ -133,3 +143,104 @@ def test_isolation_status_is_explicit(monkeypatch):
     assert cap.mode in {"job-object", "bwrap", "firejail", "sandbox-exec", "policy-only"}
     assert isinstance(cap.available, bool)
     assert cap.description
+
+
+def test_index_discovers_non_python_adapter_symbols(tmp_path):
+    (tmp_path / "app.js").write_text("import { helper } from './util';\nexport function total(xs) { return helper(xs.length); }\n")
+    (tmp_path / "util.js").write_text("export function helper(x) { return x; }\n")
+    (tmp_path / "main.c").write_text("int add(int a, int b) { return a + b; }\n")
+    (tmp_path / "script.m").write_text("function y = twice(x)\ny = x * 2;\nend\n")
+    (tmp_path / "app.ts").write_text("export interface Config { width: number }\nexport function calc(x: number): number { return x }\n")
+    (tmp_path / "engine.cpp").write_text("class Engine { public: int run(); };\n")
+    (tmp_path / "demo.ipynb").write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{"id": "c1", "cell_type": "code", "metadata": {},
+                   "source": "x = 1", "execution_count": None, "outputs": []}],
+    }))
+    index = Index(tmp_path, tmp_path / ".nsoh-index.db")
+    try:
+        stats = index.update()
+        assert stats["language_files"] == 7
+        assert stats["language_symbols"] >= 7
+        edge = next(edge for edge in index.language_dependencies if edge["source"] == "app.js")
+        assert edge["target"] == "util.js"
+        assert edge["confidence"] == "heuristic"
+        assert {index.language_files[p]["language"] for p in index.language_files} == {
+            "javascript", "typescript", "c", "cpp", "matlab", "jupyter"
+        }
+        assert any(s.name == "total" for s in index.language_symbols["app.js"])
+    finally:
+        index.close()
+
+
+def test_c_and_cpp_format_capability_matches_implemented_formatter(monkeypatch, tmp_path):
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
+                        lambda name: "/usr/bin/clang-format" if name == "clang-format" else None)
+    def fake_run(args, **kwargs):
+        return SimpleNamespace(returncode=0, stdout="int main() {}\n", stderr="")
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    for adapter in (CAdapter(), CppAdapter()):
+        assert adapter.capabilities()["format"] is True
+        result = adapter.format(tmp_path / "main.c", "int main(){}")
+        assert result.ok and result.output == "int main() {}\n"
+
+
+def test_matlab_diagnostics_validate_proposed_text_not_stale_file(monkeypatch, tmp_path):
+    original = tmp_path / "script.m"
+    original.write_text("this is stale invalid content")
+    observed = {}
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
+                        lambda name: "/usr/bin/matlab" if name == "matlab" else None)
+    def fake_run(args, **kwargs):
+        candidate = Path(args[-1].split("checkcode('", 1)[1].rsplit("')", 1)[0])
+        observed["source"] = candidate.read_text(encoding="utf-8")
+        observed["path"] = candidate
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    result = MatlabAdapter().diagnostics(original, "function y = good(x)\ny = x;\nend")
+    assert result.ok
+    assert "function y = good" in observed["source"]
+    assert observed["path"] != original
+
+
+def test_polyglot_tools_are_registered_and_execution_is_permission_gated(tmp_path, monkeypatch):
+    from nsoh.tools.registry import ToolContext
+    source = tmp_path / "app.js"
+    source.write_text("console.log('must not run')")
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
+                        lambda name: "/usr/bin/node" if name == "node" else None)
+
+    class Deny:
+        def authorize(self, *args):
+            return False, "test denial"
+
+    ws = SimpleNamespace(
+        sb=SimpleNamespace(path=tmp_path),
+        con=SimpleNamespace(sensitive_excludes=()),
+        index=SimpleNamespace(adapters=default_adapters()),
+    )
+    ctx = ToolContext(ws, None, None, perms=Deny())
+    registry = default_registry()
+    for name in ("language_symbols", "language_dependencies", "language_diagnostics", "format_language", "execute_language", "edit_notebook_cell"):
+        assert name in registry.tools
+    assert registry.tools["execute_language"].readonly is False
+    result = registry.call("execute_language", {"path": "app.js"}, ctx)
+    assert not result.ok
+    assert "test denial" in result.output
+
+
+def test_adapters_do_not_advertise_unimplemented_edit_methods(monkeypatch):
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which", lambda _name: None)
+    for adapter in default_adapters():
+        assert adapter.capabilities()["edit"] is (adapter.language == "jupyter")
+
+
+def test_octave_is_not_advertised_as_static_matlab_diagnostics(monkeypatch):
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
+                        lambda name: "/usr/bin/octave" if name == "octave" else None)
+    adapter = MatlabAdapter()
+    assert adapter.capabilities()["execute"] is True
+    assert adapter.capabilities()["diagnostics"] is False
+    result = adapter.diagnostics(Path("script.m"), "disp('this must not execute')")
+    assert not result.ok
+    assert "source() executes code" in " ".join(result.diagnostics)
