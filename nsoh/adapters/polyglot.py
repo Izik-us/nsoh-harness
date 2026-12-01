@@ -119,6 +119,20 @@ class CAdapter(LanguageAdapter):
                 "format": bool(shutil.which("clang-format")), "execute": bool(compiler),
                 "edit": True, "notebook": False}
 
+    def format(self, path: Path, text: str) -> AdapterResult:
+        formatter = shutil.which("clang-format")
+        if not formatter:
+            return AdapterResult(False, "NOT RUN - clang-format unavailable",
+                                 unsupported=["format"], diagnostics=["clang-format executable not found"])
+        try:
+            proc = subprocess.run([formatter], input=text, capture_output=True, text=True,
+                                  timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return AdapterResult(False, diagnostics=[f"format failed: {type(exc).__name__}: {exc}"])
+        if proc.returncode:
+            return AdapterResult(False, proc.stderr.strip(), diagnostics=[proc.stderr.strip() or "clang-format failed"])
+        return AdapterResult(True, proc.stdout)
+
     def parse(self, path: Path, text: str) -> AdapterResult:
         symbols = []
         for match in re.finditer(r"(?m)^(?:[\w\s\*]+?\s+)?([A-Za-z_]\w*)\s*\([^;]*\)\s*\{", text):
@@ -170,6 +184,20 @@ class CppAdapter(CAdapter):
         return {"parse": True, "symbols": True, "diagnostics": bool(compiler),
                 "format": bool(shutil.which("clang-format")), "execute": bool(compiler),
                 "edit": True, "notebook": False}
+
+    def format(self, path: Path, text: str) -> AdapterResult:
+        formatter = shutil.which("clang-format")
+        if not formatter:
+            return AdapterResult(False, "NOT RUN - clang-format unavailable",
+                                 unsupported=["format"], diagnostics=["clang-format executable not found"])
+        try:
+            proc = subprocess.run([formatter], input=text, capture_output=True, text=True,
+                                  timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return AdapterResult(False, diagnostics=[f"format failed: {type(exc).__name__}: {exc}"])
+        if proc.returncode:
+            return AdapterResult(False, proc.stderr.strip(), diagnostics=[proc.stderr.strip() or "clang-format failed"])
+        return AdapterResult(True, proc.stdout)
 
     def parse(self, path: Path, text: str) -> AdapterResult:
         symbols = []
@@ -236,13 +264,27 @@ class MatlabAdapter(RegexAdapter):
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
         octave = shutil.which("octave")
-        if octave:
-            proc = subprocess.run([octave, "--quiet", "--eval", f"source('{str(path).replace(chr(39), chr(92)+chr(39))}')"],
-                                  capture_output=True, text=True, timeout=60)
-            return AdapterResult(proc.returncode == 0, proc.stdout or proc.stderr,
-                                 diagnostics=[] if proc.returncode == 0 else [proc.stderr or proc.stdout])
-        return AdapterResult(False, "NOT RUN - MATLAB/Octave runtime unavailable",
-                             diagnostics=["matlab/octave executable not found"])
+        if not octave:
+            return AdapterResult(False, "NOT RUN - MATLAB/Octave runtime unavailable",
+                                 unsupported=["diagnostics"], diagnostics=["octave executable not found"])
+        # Validate the proposed buffer, never the potentially stale workspace file.
+        try:
+            with tempfile.TemporaryDirectory(prefix="nsoh-matlab-check-") as td:
+                candidate = Path(td) / (path.stem + ".m")
+                candidate.write_text(text, encoding="utf-8")
+                escaped = str(candidate).replace("\\", "/").replace("'", "''")
+                proc = subprocess.run(
+                    [octave, "--quiet", "--eval", f"source('{escaped}')"],
+                    capture_output=True, text=True, timeout=60, check=False,
+                )
+        except subprocess.TimeoutExpired:
+            return AdapterResult(False, "NOT RUN - MATLAB/Octave diagnostics timed out",
+                                 diagnostics=["timeout"])
+        except OSError as exc:
+            return AdapterResult(False, diagnostics=[f"cannot run Octave diagnostics: {exc}"])
+        output = (proc.stdout or "") + (proc.stderr or "")
+        return AdapterResult(proc.returncode == 0, output.strip(),
+                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"Octave exited {proc.returncode}"])
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         octave = shutil.which("octave")
