@@ -610,7 +610,9 @@ def edit_notebook_cell(a, ctx):
     result = adapter.edit(path, operation)
     if not result.ok:
         return ToolResult(False, "notebook edit rejected: " + "; ".join(result.diagnostics), mutated=False)
-    selector = f"cell_id={cell_id!r}" if cell_id else f"cell_index={cell_index}"
+    selector = (f"cell_id={cell_id!r}" if cell_id else
+                f"cell_index={cell_index}" if cell_index is not None else
+                "unique expected_source match")
     title = str(a.get("title", f"edit notebook {selector} in {rel}"))[:80]
     change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
     return _edit_result(ctx.ws.try_edits([change], title=title), title)
