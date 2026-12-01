@@ -211,8 +211,24 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
 
 
 def manifest_block(notes: list[str], extra: list[str] | None = None) -> str:
-    rows = list(extra or []) + notes
-    return ("# CONTEXT MANIFEST (what you can NOT see right now, and how to get it)\n" + "\n".join(f"- {r}" for r in rows)) if rows else ""
+    """Render a bounded recovery manifest; manifest metadata must not crowd out the evidence."""
+    rows = list(extra or []) + list(notes)
+    if not rows:
+        return ""
+    # Keep the recovery paths most likely to be actionable. Long per-section labels
+    # are useful in telemetry, but duplicating all of them in every model prompt can
+    # consume more context than the content they describe.
+    priority = ("history:", "gathered:", "status:", "editor:", "cards:", "conversation:")
+    rows.sort(key=lambda row: next((i for i, prefix in enumerate(priority) if row.startswith(prefix)),
+                                  len(priority)))
+    compact = []
+    for row in rows:
+        row = " ".join(str(row).split())
+        if len(row) > 220:
+            row = row[:217].rstrip() + "..."
+        compact.append(row)
+    compact = compact[:6]
+    return "# CONTEXT MANIFEST (recovery paths)\\n" + "\\n".join(f"- {row}" for row in compact)
 
 
 # =============================================================================================== source windows
