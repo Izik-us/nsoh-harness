@@ -130,11 +130,31 @@ def read_file(a, ctx):
         return ToolResult(False, f"blocked sensitive path: {rel}", mutated=False)
     if rel == "." or not p.is_file():
         return ToolResult(False, f"{a['path']} is not a file inside the repository")
+    if p.suffix.lower() == ".ipynb":
+        return ToolResult(False, f"{rel} is a structured Jupyter notebook. Use read_notebook(path={rel!r}) to preserve cell boundaries, IDs and cell types.", mutated=False)
     lines = read_text(p).split("\n")
     start = max(1, int(a.get("start", 1)))
     end = min(len(lines), int(a.get("end", start + 599)), start + 1999)
     body = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(start, end + 1))
     return ToolResult(True, f"# {a['path']} lines {start}-{end} of {len(lines)}\n{body}", [(f"read {a['path']}:{start}-{end}", [a["path"]])])
+
+
+def read_notebook(a, ctx):
+    """Read a notebook using lossless, explicit cell delimiters rather than serialized JSON lines."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid notebook path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file() or path.suffix.lower() != ".ipynb":
+        return ToolResult(False, "read_notebook requires an existing, non-sensitive .ipynb file", mutated=False)
+    from ..adapters.notebook import render_notebook
+    raw_index = a.get("cell_index")
+    cell_index = int(raw_index) if raw_index is not None else None
+    cell_id = str(a["cell_id"]) if a.get("cell_id") else None
+    result = render_notebook(path, read_text(path), cell_index=cell_index, cell_id=cell_id)
+    if not result.ok:
+        return ToolResult(False, "notebook read rejected: " + "; ".join(result.diagnostics), mutated=False)
+    return ToolResult(True, result.output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])])
 
 
 def grep(a, ctx):
@@ -305,6 +325,8 @@ def edit(a, ctx):
         edits = []
         for e in a["edits"]:
             path = str(e["file"]).strip().replace("\\", "/")
+            if path.lower().endswith(".ipynb"):
+                return ToolResult(False, f"generic search/replace editing is disabled for {path}; use read_notebook, then edit_notebook_cell with the cell ID or index and its exact expected_source", mutated=False)
             if is_sensitive_path(path, ctx.ws.con.sensitive_excludes):
                 return ToolResult(False, f"blocked sensitive path: {path}", mutated=False)
             edits.append(Edit(path[2:] if path.startswith("./") else path, str(e["search"]), str(e["replace"])))
@@ -328,6 +350,8 @@ def write_file(a, ctx):
     tf = read_tf(p) if p.exists() else None
     if p.exists() and (tf is None or not tf.existed):
         return ToolResult(False, f"cannot read existing file {rel}", mutated=False)
+    if p.suffix.lower() == ".ipynb":
+        return ToolResult(False, f"generic whole-file writes are disabled for {rel}; use read_notebook and edit_notebook_cell", mutated=False)
     old = tf.text if tf else None
     content = str(a["content"])
     ed = Edit(rel, "", content, require_absent=True) if old is None else \
@@ -557,7 +581,7 @@ def format_language(a, ctx):
 
 
 def edit_notebook_cell(a, ctx):
-    """Replace one notebook cell through the adapter, then commit via workspace verification."""
+    """Replace one notebook cell by stable ID or zero-based index, with stale-source protection."""
     try:
         rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
     except ValueError as exc:
@@ -566,15 +590,25 @@ def edit_notebook_cell(a, ctx):
         return ToolResult(False, "cell editing requires an existing, non-sensitive .ipynb file", mutated=False)
     if ctx.perms is None or ctx.perms.mode == "plan":
         return ToolResult(False, "NOT RUN - notebook editing is unavailable without write permission", mutated=False)
+    cell_index = a.get("cell_index")
+    cell_id = str(a["cell_id"]) if a.get("cell_id") else None
+    expected_source = a.get("expected_source")
+    if (cell_index is None and not cell_id) or (cell_index is not None and cell_id):
+        return ToolResult(False, "provide exactly one selector: cell_id OR cell_index", mutated=False)
+    if not isinstance(expected_source, str):
+        return ToolResult(False, "expected_source must contain the exact current source of the selected cell", mutated=False)
     from ..adapters.registry import detect_adapter
     adapter = detect_adapter(path, ctx.ws.index.adapters)
     if adapter is None or not adapter.capabilities().get("edit", False):
         return ToolResult(False, "notebook adapter does not support cell editing", mutated=False)
     original = read_text(path)
-    result = adapter.edit(path, {"cell_index": a["cell_index"], "source": a["source"]})
+    operation = {"cell_index": cell_index, "cell_id": cell_id,
+                 "source": a["source"], "expected_source": expected_source}
+    result = adapter.edit(path, operation)
     if not result.ok:
         return ToolResult(False, "notebook edit rejected: " + "; ".join(result.diagnostics), mutated=False)
-    title = str(a.get("title", f"edit notebook cell {a['cell_index']} in {rel}"))[:80]
+    selector = f"cell_id={cell_id!r}" if cell_id else f"cell_index={cell_index}"
+    title = str(a.get("title", f"edit notebook {selector} in {rel}"))[:80]
     change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
     return _edit_result(ctx.ws.try_edits([change], title=title), title)
 
@@ -747,7 +781,8 @@ BUILTIN = [
     T("search_code", "hybrid search over Python AST symbols (names, docs, params); use language_symbols for polyglot files", {"query": (S, True, "keywords"), "k": (I, False, "max results"), "tests": ("boolean", False, "include tests")}, search_code),
     T("read_symbol", "full source of ONE function/class/method. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
     T("list_symbols", "list Python AST symbol ids; use language_symbols for JavaScript, TypeScript, C, C++, MATLAB and notebook cells", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
-    T("read_file", "numbered lines of a file", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
+    T("read_file", "numbered lines of a text source file; use read_notebook for .ipynb files", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
+    T("read_notebook", "read a .ipynb file as complete, explicitly delimited cells with stable IDs and cell types; optionally select one cell", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "optional zero-based cell index"), "cell_id": (S, False, "optional stable cell ID; do not combine with cell_index")}, read_notebook),
     T("grep", "regex search across Python and indexed polyglot source files (optionally filter with glob)", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
     T("find_callers", "who references this symbol (static)", {"symbol": (S, True, "symbol")}, _rel("callers")),
     T("find_callees", "what this symbol references (static)", {"symbol": (S, True, "symbol")}, _rel("callees")),
@@ -761,7 +796,7 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
-    T("edit_notebook_cell", "replace one Jupyter cell while preserving notebook metadata, then verify and commit the notebook (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, True, "zero-based cell index"), "source": (S, True, "replacement cell source"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
+    T("edit_notebook_cell", "replace exactly one Jupyter cell by stable cell_id OR zero-based cell_index; expected_source must exactly match the current cell content; preserves notebook metadata and verifies the full-file commit (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; use instead of cell_id"), "cell_id": (S, False, "stable cell ID; use instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
