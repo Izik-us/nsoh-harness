@@ -208,9 +208,26 @@ def test_polyglot_tools_are_registered_and_execution_is_permission_gated(tmp_pat
     )
     ctx = ToolContext(ws, None, None, perms=Deny())
     registry = default_registry()
-    for name in ("language_symbols", "language_diagnostics", "format_language", "execute_language"):
+    for name in ("language_symbols", "language_dependencies", "language_diagnostics", "format_language", "execute_language"):
         assert name in registry.tools
     assert registry.tools["execute_language"].readonly is False
     result = registry.call("execute_language", {"path": "app.js"}, ctx)
     assert not result.ok
     assert "test denial" in result.output
+
+
+def test_adapters_do_not_advertise_unimplemented_edit_methods(monkeypatch):
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which", lambda _name: None)
+    for adapter in default_adapters():
+        assert adapter.capabilities()["edit"] is False
+
+
+def test_octave_is_not_advertised_as_static_matlab_diagnostics(monkeypatch):
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
+                        lambda name: "/usr/bin/octave" if name == "octave" else None)
+    adapter = MatlabAdapter()
+    assert adapter.capabilities()["execute"] is True
+    assert adapter.capabilities()["diagnostics"] is False
+    result = adapter.diagnostics(Path("script.m"), "disp('this must not execute')")
+    assert not result.ok
+    assert "source() executes code" in " ".join(result.diagnostics)
