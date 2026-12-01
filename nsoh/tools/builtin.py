@@ -744,9 +744,9 @@ def graph_get_node(a, ctx):
 S, I, A, O = "string", "integer", "array", "object"
 T = Tool
 BUILTIN = [
-    T("search_code", "hybrid search over symbols (names, docs, params)", {"query": (S, True, "keywords"), "k": (I, False, "max results"), "tests": ("boolean", False, "include tests")}, search_code),
+    T("search_code", "hybrid search over Python AST symbols (names, docs, params); use language_symbols for polyglot files", {"query": (S, True, "keywords"), "k": (I, False, "max results"), "tests": ("boolean", False, "include tests")}, search_code),
     T("read_symbol", "full source of ONE function/class/method. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
-    T("list_symbols", "list VALID symbol ids, optionally under a directory/file path or matching a query. Use it when unsure how a symbol is spelled", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
+    T("list_symbols", "list Python AST symbol ids; use language_symbols for JavaScript, TypeScript, C, C++, MATLAB and notebook cells", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
     T("read_file", "numbered lines of a file", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
     T("grep", "regex search across Python and indexed polyglot source files (optionally filter with glob)", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
     T("find_callers", "who references this symbol (static)", {"symbol": (S, True, "symbol")}, _rel("callers")),
