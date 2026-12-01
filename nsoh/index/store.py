@@ -134,7 +134,7 @@ class Index:
             language = language_files[rel]["language"]
             if language in {"javascript", "typescript"}:
                 specifiers = re.findall(
-                    r"""(?:\bfrom\s*|\bimport\s*\(|\brequire\s*\()\s*['"]([^'"]+)['"]""",
+                    r"""(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]([^'"]+)['"]""",
                     source,
                 )
             elif language in {"c", "cpp"}:
