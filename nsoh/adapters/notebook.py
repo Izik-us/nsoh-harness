@@ -52,6 +52,11 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
         return AdapterResult(False, diagnostics=parsed.diagnostics)
     doc = parsed.data["document"]
     cells = doc["cells"]
+    id_counts: dict[str, int] = {}
+    for cell in cells:
+        candidate_id = cell.get("id")
+        if isinstance(candidate_id, str) and candidate_id:
+            id_counts[candidate_id] = id_counts.get(candidate_id, 0) + 1
     if cell_index is not None and cell_id:
         return AdapterResult(False, diagnostics=["select a cell by index OR id, not both"])
     if cell_id:
@@ -104,7 +109,8 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
             f"CELL_INDEX: {index}",
             f"CELL_ID: {cell.get('id') or '(no id)'}",
             "CELL_SELECTOR_JSON: " + json.dumps(
-                {"cell_id": cell["id"]} if isinstance(cell.get("id"), str) and cell.get("id")
+                {"cell_id": cell["id"]}
+                if isinstance(cell.get("id"), str) and cell.get("id") and id_counts.get(cell["id"]) == 1
                 else {"cell_index": index},
                 ensure_ascii=False, separators=(",", ":")
             ),
@@ -130,7 +136,8 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
             cell = cells[index]
             cell_refs.append({
                 "index": index,
-                "id": cell.get("id") if isinstance(cell.get("id"), str) else None,
+                "id": cell.get("id") if isinstance(cell.get("id"), str)
+                      and id_counts.get(cell.get("id")) == 1 else None,
                 "source_sha256": hashlib.sha256(_cell_source(cell).encode("utf-8")).hexdigest(),
             })
     return AdapterResult(True, output="\n".join(rows), data={
