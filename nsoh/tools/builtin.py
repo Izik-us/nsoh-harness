@@ -472,6 +472,66 @@ def spec_check(a, ctx):
     return ToolResult(True, "\n".join(f"[{f.severity}] {f.message}" for f in rep.findings[:10]) or "no drift found")
 
 
+def language_symbols(a, ctx):
+    """List adapter-derived symbols for one file or the indexed polyglot workspace."""
+    query = str(a.get("path", "") or "").replace("\\", "/").strip()
+    index = ctx.ws.index
+    paths = [query] if query else sorted(index.language_symbols)
+    rows = []
+    for rel in paths:
+        if rel not in index.language_symbols:
+            continue
+        for symbol in index.language_symbols[rel]:
+            rows.append(f"{rel}:{symbol.lineno} [{symbol.kind}] {symbol.name}")
+    return ToolResult(True, "\\n".join(rows) or "no adapter-indexed symbols found")
+
+
+def language_diagnostics(a, ctx):
+    """Run the selected adapter's diagnostics against supplied text or current sandbox source."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid source path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file():
+        return ToolResult(False, "diagnostics require an existing, non-sensitive workspace file", mutated=False)
+    from ..adapters.registry import detect_adapter
+    adapter = detect_adapter(path, ctx.ws.index.adapters)
+    if adapter is None:
+        return ToolResult(False, f"no language adapter registered for {rel}", mutated=False)
+    if not adapter.capabilities().get("diagnostics", False):
+        return ToolResult(False, f"NOT RUN - {adapter.language} diagnostics are unavailable on this machine",
+                          mutated=False)
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN - language diagnostics require permission policy", mutated=False)
+    authorized, reason = ctx.perms.authorize("language_diagnostics", f"{adapter.language} diagnostics {rel}", "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+    source = str(a["source"]) if "source" in a else read_text(path)
+    result = adapter.diagnostics(path, source)
+    output = result.output or "\\n".join(result.diagnostics) or ("diagnostics passed" if result.ok else "diagnostics failed")
+    return ToolResult(result.ok, f"[{adapter.language}] {output}", mutated=False)
+
+
+def format_language(a, ctx):
+    """Format proposed source text without modifying workspace files."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid source path: {exc}", mutated=False)
+    from ..adapters.registry import detect_adapter
+    adapter = detect_adapter(path, ctx.ws.index.adapters)
+    if adapter is None or not adapter.capabilities().get("format", False):
+        return ToolResult(False, "NOT RUN - formatter capability is unavailable for this file", mutated=False)
+    if ctx.perms is None:
+        return ToolResult(False, "NOT RUN - formatting requires permission policy", mutated=False)
+    authorized, reason = ctx.perms.authorize("language_format", f"{adapter.language} format {rel}", "sandbox")
+    if not authorized:
+        return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
+    source = str(a["source"]) if "source" in a else read_text(path)
+    result = adapter.format(path, source)
+    return ToolResult(result.ok, result.output or "\\n".join(result.diagnostics), mutated=False)
+
+
 def execute_notebook_tool(a, ctx):
     from ..adapters.notebook import execute_notebook
     try:
@@ -577,6 +637,9 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
+    T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path")}, language_symbols),
+    T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
+    T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
     T("shell", "run a shell command (like a terminal). where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
       {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 120")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),
