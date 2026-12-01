@@ -318,6 +318,41 @@ def test_notebook_cell_edit_supports_stable_id_and_expected_source(tmp_path):
     assert "changed since it was read" in " ".join(stale.diagnostics)
 
 
+def test_notebook_edit_resolves_omitted_selector_only_from_unique_exact_source(tmp_path):
+    notebook = {
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "first", "cell_type": "code", "metadata": {},
+             "source": "x = 1", "execution_count": None, "outputs": []},
+            {"id": "second", "cell_type": "code", "metadata": {},
+             "source": "y = 2", "execution_count": None, "outputs": []},
+        ],
+    }
+    path = tmp_path / "resolve.ipynb"
+    text = json.dumps(notebook)
+
+    # Missing selector is recoverable when exact source identifies one cell.
+    result = replace_cell(path, text, None, "y = 3",
+                          cell_id=None, expected_source="y = 2")
+    assert result.ok
+    updated = json.loads(result.data)
+    assert updated["cells"][0]["source"] == "x = 1"
+    assert updated["cells"][1]["source"] == "y = 3"
+
+    # Duplicate source is ambiguous and must never select an arbitrary cell.
+    duplicate = json.loads(text)
+    duplicate["cells"][1]["source"] = "x = 1"
+    ambiguous = replace_cell(path, json.dumps(duplicate), None, "x = 9",
+                             cell_id=None, expected_source="x = 1")
+    assert not ambiguous.ok
+    assert "matched 2 cells" in " ".join(ambiguous.diagnostics)
+
+    missing = replace_cell(path, text, None, "z = 3",
+                           cell_id=None, expected_source="not present")
+    assert not missing.ok
+    assert "matched 0 cells" in " ".join(missing.diagnostics)
+
+
 def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     path = tmp_path / "Class 1.ipynb"
     path.write_text(json.dumps({
