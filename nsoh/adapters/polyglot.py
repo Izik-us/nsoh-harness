@@ -45,7 +45,7 @@ class JavaScriptAdapter(RegexAdapter):
 
     def capabilities(self) -> dict[str, bool]:
         return {"parse": True, "symbols": True, "diagnostics": bool(shutil.which("node")),
-                "format": False, "execute": bool(shutil.which("node")), "edit": True, "notebook": False}
+                "format": False, "execute": bool(shutil.which("node")), "edit": False, "notebook": False}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
         symbols = self._symbols(path, text, (
@@ -93,7 +93,7 @@ class TypeScriptAdapter(JavaScriptAdapter):
     def capabilities(self) -> dict[str, bool]:
         return {"parse": True, "symbols": True, "diagnostics": bool(shutil.which("tsc")),
                 "format": False, "execute": bool(shutil.which("tsx") or shutil.which("ts-node")),
-                "edit": True, "notebook": False}
+                "edit": False, "notebook": False}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
         base = super().parse(path, text)
@@ -143,7 +143,7 @@ class CAdapter(LanguageAdapter):
         compiler = shutil.which("clang") or shutil.which("gcc")
         return {"parse": True, "symbols": True, "diagnostics": bool(compiler),
                 "format": bool(shutil.which("clang-format")), "execute": bool(compiler),
-                "edit": True, "notebook": False}
+                "edit": False, "notebook": False}
 
     def format(self, path: Path, text: str) -> AdapterResult:
         formatter = shutil.which("clang-format")
@@ -213,7 +213,7 @@ class CppAdapter(CAdapter):
         compiler = shutil.which("clang++") or shutil.which("g++")
         return {"parse": True, "symbols": True, "diagnostics": bool(compiler),
                 "format": bool(shutil.which("clang-format")), "execute": bool(compiler),
-                "edit": True, "notebook": False}
+                "edit": False, "notebook": False}
 
     def format(self, path: Path, text: str) -> AdapterResult:
         formatter = shutil.which("clang-format")
@@ -288,7 +288,7 @@ class MatlabAdapter(RegexAdapter):
         matlab = shutil.which("matlab")
         runtime = matlab or shutil.which("octave")
         return {"parse": True, "symbols": True, "diagnostics": bool(matlab),
-                "format": False, "execute": bool(runtime), "edit": True, "notebook": False}
+                "format": False, "execute": bool(runtime), "edit": False, "notebook": False}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
         symbols = self._symbols(path, text, (
