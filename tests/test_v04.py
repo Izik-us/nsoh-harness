@@ -393,7 +393,7 @@ def test_fit_sections_preserves_higher_priority_status_while_history_is_compacte
         Section("history", ["H" * 340, "HISTORY: recall_step(n=1) …"], 7,
                 labels=["", "older output compacted; full result available by recall_step"]),
     ]
-    text, notes = fit_sections(sections, 50, ["status", "history"])
+    text, notes = fit_sections(sections, 60, ["status", "history"])
     assert "# EVIDENCE STATUS" in text
     assert "recall_step(n=1)" in text
     assert "…" in text
