@@ -589,6 +589,9 @@ def execute_language(a, ctx):
     if adapter is None or adapter.language in {"python", "jupyter"}:
         return ToolResult(False, "no polyglot execution route for this file; use python_eval or execute_notebook",
                           mutated=False)
+    if path.suffix.lower() in {".h", ".hpp", ".hh", ".hxx", ".h++"}:
+        return ToolResult(False, "header files cannot be executed directly; compile a source translation unit",
+                          mutated=False)
     if not adapter.capabilities().get("execute", False):
         return ToolResult(False, f"NOT RUN - {adapter.language} runtime/compiler is unavailable", mutated=False)
     if ctx.perms is None:
