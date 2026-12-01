@@ -537,6 +537,8 @@ def format_language(a, ctx):
         rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
     except ValueError as exc:
         return ToolResult(False, f"invalid source path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file():
+        return ToolResult(False, "formatting requires an existing, non-sensitive workspace file", mutated=False)
     from ..adapters.registry import detect_adapter
     adapter = detect_adapter(path, ctx.ws.index.adapters)
     if adapter is None or not adapter.capabilities().get("format", False):
