@@ -384,3 +384,17 @@ def test_agent_retries_invalid_json_with_actionable_feedback_at_low_temperature(
     assert len(invalid_events) == 1
     assert invalid_events[0]["raw_response"] == "not JSON at all"
     ws.close()
+
+
+def test_fit_sections_preserves_higher_priority_status_while_history_is_compacted():
+    sections = [
+        Section("status", ["# EVIDENCE STATUS", ""], 8,
+                labels=["", "evidence status not shown"]),
+        Section("history", ["H" * 340, "HISTORY: recall_step(n=1) …"], 7,
+                labels=["", "older output compacted; full result available by recall_step"]),
+    ]
+    text, notes = fit_sections(sections, 50, ["status", "history"])
+    assert "# EVIDENCE STATUS" in text
+    assert "recall_step(n=1)" in text
+    assert "…" in text
+    assert not any("status: evidence status not shown" in note for note in notes)
