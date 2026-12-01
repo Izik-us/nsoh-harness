@@ -227,7 +227,9 @@ class NotebookAdapter(LanguageAdapter):
     def edit(self, path: Path, operation: dict) -> AdapterResult:
         try:
             raw_index = operation.get("cell_index")
-            index = int(raw_index) if raw_index is not None else None
+            if raw_index is not None and (isinstance(raw_index, bool) or not isinstance(raw_index, int)):
+                return AdapterResult(False, diagnostics=["cell_index must be a zero-based integer"])
+            index = raw_index
             cell_id = operation.get("cell_id")
             source = operation["source"]
             expected_source = operation.get("expected_source")
