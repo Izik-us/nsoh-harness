@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import shlex
 import shutil
@@ -123,7 +124,18 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
             f"========== CELL {index} END ==========",
             "",
         ])
-    return AdapterResult(True, output="\n".join(rows), data={"indices": selected, "total_cells": len(cells)})
+    cell_refs = []
+    if full_source:
+        for index in selected:
+            cell = cells[index]
+            cell_refs.append({
+                "index": index,
+                "id": cell.get("id") if isinstance(cell.get("id"), str) else None,
+                "source_sha256": hashlib.sha256(_cell_source(cell).encode("utf-8")).hexdigest(),
+            })
+    return AdapterResult(True, output="\n".join(rows), data={
+        "indices": selected, "total_cells": len(cells), "cell_refs": cell_refs,
+    })
 
 
 def replace_cell(path: Path, text: str, index: int | None, source: str,
