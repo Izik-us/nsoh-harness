@@ -4,7 +4,7 @@ import json
 import re
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
@@ -15,7 +15,8 @@ class LLMResult:
     ok: bool = True
     error: str = ""
     mean_logprob: float | None = None
-    stats: Any = None            # telemetry.CallStats when available
+    stats: Any = None
+    response_meta: dict = field(default_factory=dict)
 
 
 class LLM(Protocol):
@@ -67,24 +68,36 @@ def validate(obj: Any, schema: dict, path: str = "$") -> list[str]:
 
 
 def extract_json(text: str) -> Any:
+    """Parse one complete JSON value, or one outer JSON object surrounded by prose/fences.
+
+    Only the first object boundary is considered. This deliberately refuses to salvage a
+    nested argument/example object from a malformed outer agent response.
+    """
+    if not isinstance(text, str):
+        raise ValueError("response text must be a string")
     t = text.strip()
-    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t)
+    if not t:
+        raise ValueError("empty model response")
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", t, flags=re.IGNORECASE | re.DOTALL)
+    if fenced:
+        t = fenced.group(1).strip()
     try:
         return json.loads(t)
-    except Exception:
-        pass
-    start = t.find("{")
-    while start != -1:
-        depth = 0
-        for i in range(start, len(t)):
-            depth += (t[i] == "{") - (t[i] == "}")
-            if depth == 0:
-                try:
-                    return json.loads(t[start:i + 1])
-                except Exception:
-                    break
-        start = t.find("{", start + 1)
-    raise ValueError("no JSON object found")
+    except json.JSONDecodeError as whole_error:
+        start = t.find("{")
+        if start < 0:
+            raise ValueError("response contains no JSON object (plain text or empty output)") from whole_error
+        try:
+            value, end = json.JSONDecoder().raw_decode(t, start)
+        except json.JSONDecodeError as exc:
+            if exc.pos >= len(t) - 1 or "Unterminated" in exc.msg or "Expecting value" in exc.msg:
+                reason = "truncated or malformed JSON object"
+            else:
+                reason = f"malformed JSON object: {exc.msg} at character {exc.pos}"
+            raise ValueError(reason) from exc
+        if not isinstance(value, dict):
+            raise ValueError("agent response must be a JSON object")
+        return value
 
 
 def _purpose(schema: dict | None) -> str:
@@ -108,6 +121,7 @@ class OllamaLLM:
             if not on_token:
                 return json.loads(r.read())
             text, final = [], {}
+            complete = False
             for line in r:
                 if not line.strip():
                     continue
@@ -116,15 +130,16 @@ class OllamaLLM:
                 if piece:
                     text.append(piece)
                     on_token(piece)
-                if d.get("done"):
-                    final = d
-            return {**{k: v for k, v in final.items() if k != "message"}, "message": {"content": "".join(text)}}
+                if d.get("done") is True:
+                    final, complete = d, True
+            return {**{k: v for k, v in final.items() if k != "message"},
+                    "message": {"content": "".join(text)}, "_stream_complete": complete}
 
     def chat(self, messages, schema=None, temperature=0.2, seed=None, max_tokens=2048, purpose="", on_token=None) -> LLMResult:
         payload: dict = {
             "model": self.model, "messages": messages, "stream": bool(on_token),
             "options": {"temperature": temperature, "num_ctx": self.num_ctx, "num_predict": max_tokens},
-            "logprobs": True,  # ignored by servers that don't support it
+            "logprobs": True,
         }
         if seed is not None:
             payload["options"]["seed"] = seed
@@ -133,9 +148,10 @@ class OllamaLLM:
         try:
             resp = self._post("/api/chat", payload, on_token)
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            return LLMResult(ok=False, error=f"ollama: {e}")
+            return LLMResult(ok=False, error=f"ollama: {e}", response_meta={"temperature": temperature, "max_tokens": max_tokens})
         except json.JSONDecodeError as e:
-            return LLMResult(ok=False, error=f"ollama: invalid JSON response: {e}")
+            return LLMResult(ok=False, error=f"ollama: invalid JSON response: {e}",
+                             response_meta={"temperature": temperature, "max_tokens": max_tokens})
         if not isinstance(resp, dict):
             return LLMResult(ok=False, error="ollama: response must be a JSON object")
         if "error" in resp:
@@ -144,19 +160,25 @@ class OllamaLLM:
         if not isinstance(message, dict) or not isinstance(message.get("content"), str):
             return LLMResult(ok=False, error="ollama: response is missing message.content")
         text = message["content"]
+        meta = {"done": resp.get("done"), "done_reason": resp.get("done_reason"),
+                "stream_complete": resp.get("_stream_complete", True), "temperature": temperature,
+                "max_tokens": max_tokens, "model": self.model,
+                "prompt_eval_count": resp.get("prompt_eval_count"), "eval_count": resp.get("eval_count")}
         lps = [x.get("logprob") for x in resp.get("logprobs", []) or []
                if isinstance(x, dict) and x.get("logprob") is not None]
-        res = LLMResult(text=text, mean_logprob=(sum(lps) / len(lps)) if lps else None)
+        res = LLMResult(text=text, mean_logprob=(sum(lps) / len(lps)) if lps else None, response_meta=meta)
         from ..telemetry import from_ollama
         res.stats = from_ollama(resp, purpose or _purpose(schema), self.model, self.num_ctx)
-        if schema:
+        if meta["stream_complete"] is False or (resp.get("done") is False):
+            res.ok, res.error = False, "incomplete generation: Ollama stream ended without a done=true chunk"
+        elif schema:
             try:
                 res.data = extract_json(text)
                 errs = validate(res.data, schema)
                 if errs:
-                    res.ok, res.error = False, "; ".join(errs[:3])
+                    res.ok, res.error = False, "schema validation failed: " + "; ".join(errs[:5])
             except ValueError as e:
-                res.ok, res.error = False, str(e)
+                res.ok, res.error = False, f"JSON extraction failed: {e}"
         res.stats.ok = res.ok
         if self.telemetry is not None:
             self.telemetry.record(res.stats)
