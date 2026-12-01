@@ -125,18 +125,24 @@ class OllamaLLM:
                 return json.loads(r.read())
             text, final = [], {}
             complete = False
-            for line in r:
-                if not line.strip():
-                    continue
-                d = json.loads(line)
-                piece = d.get("message", {}).get("content", "")
-                if piece:
-                    text.append(piece)
-                    on_token(piece)
-                if d.get("done") is True:
-                    final, complete = d, True
+            stream_error = ""
+            try:
+                for line in r:
+                    if not line.strip():
+                        continue
+                    d = json.loads(line)
+                    piece = d.get("message", {}).get("content", "")
+                    if piece:
+                        text.append(piece)
+                        on_token(piece)
+                    if d.get("done") is True:
+                        final, complete = d, True
+            except (OSError, TimeoutError, json.JSONDecodeError) as exc:
+                # Keep already received tokens so the caller can diagnose/recover from a partial generation.
+                stream_error = f"{type(exc).__name__}: {exc}"
             return {**{k: v for k, v in final.items() if k != "message"},
-                    "message": {"content": "".join(text)}, "_stream_complete": complete}
+                    "message": {"content": "".join(text)}, "_stream_complete": complete,
+                    "_stream_error": stream_error}
 
     def chat(self, messages, schema=None, temperature=0.2, seed=None, max_tokens=2048, purpose="", on_token=None) -> LLMResult:
         payload: dict = {
@@ -164,7 +170,8 @@ class OllamaLLM:
             return LLMResult(ok=False, error="ollama: response is missing message.content")
         text = message["content"]
         meta = {"done": resp.get("done"), "done_reason": resp.get("done_reason"),
-                "stream_complete": resp.get("_stream_complete", True), "temperature": temperature,
+                "stream_complete": resp.get("_stream_complete", True), "stream_error": resp.get("_stream_error", ""),
+                "temperature": temperature,
                 "max_tokens": max_tokens, "model": self.model,
                 "prompt_eval_count": resp.get("prompt_eval_count"), "eval_count": resp.get("eval_count")}
         lps = [x.get("logprob") for x in resp.get("logprobs", []) or []
@@ -173,7 +180,7 @@ class OllamaLLM:
         from ..telemetry import from_ollama
         res.stats = from_ollama(resp, purpose or _purpose(schema), self.model, self.num_ctx)
         if meta["stream_complete"] is False or (resp.get("done") is False):
-            res.ok, res.error = False, "incomplete generation: Ollama stream ended without a done=true chunk"
+            res.ok, res.error = False, ("incomplete generation: " + (meta["stream_error"] or "Ollama stream ended without a done=true chunk"))
         elif schema:
             try:
                 res.data = extract_json(text)
