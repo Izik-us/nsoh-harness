@@ -140,7 +140,8 @@ def test_isolation_status_is_explicit(monkeypatch):
 
 
 def test_index_discovers_non_python_adapter_symbols(tmp_path):
-    (tmp_path / "app.js").write_text("export function total(xs) { return xs.length; }\n")
+    (tmp_path / "app.js").write_text("import { helper } from './util';\nexport function total(xs) { return helper(xs.length); }\n")
+    (tmp_path / "util.js").write_text("export function helper(x) { return x; }\n")
     (tmp_path / "main.c").write_text("int add(int a, int b) { return a + b; }\n")
     (tmp_path / "script.m").write_text("function y = twice(x)\ny = x * 2;\nend\n")
     index = Index(tmp_path, tmp_path / ".nsoh-index.db")
