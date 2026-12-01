@@ -12,6 +12,7 @@ from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.reasoning.got import ThoughtGraph
 from nsoh.tools.registry import ToolContext
 from nsoh.tools.builtin import default_registry
+from nsoh.session import Session
 
 
 def test_python_adapter_detects_and_extracts_symbols(tmp_path):
@@ -365,6 +366,42 @@ def test_notebook_edit_resolves_omitted_selector_only_from_unique_exact_source(t
                            cell_id=None, expected_source="not present")
     assert not missing.ok
     assert "matched 0 cells" in " ".join(missing.diagnostics)
+
+
+def test_session_resolves_and_persists_notebook_cell_identity(tmp_path):
+    notebook = {
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "target-cell", "cell_type": "code", "metadata": {},
+             "source": "print('same')", "execution_count": None, "outputs": []},
+            {"id": "duplicate-cell", "cell_type": "code", "metadata": {},
+             "source": "print('same')", "execution_count": None, "outputs": []},
+        ],
+    }
+    path = tmp_path / "identity.ipynb"
+    rendered = render_notebook(path, json.dumps(notebook), cell_id="target-cell")
+    assert rendered.ok and len(rendered.data["cell_refs"]) == 1
+
+    session = Session()
+    session.path = tmp_path / "session.json"
+    session.remember_notebook_cell("identity.ipynb", rendered.data["cell_refs"][0])
+    ref, reason = session.resolve_notebook_cell("identity.ipynb", "print('same')")
+    assert reason == ""
+    assert ref["id"] == "target-cell"
+    assert ref["index"] == 0
+
+    session.save()
+    restored = Session.load(session.path)
+    ref, reason = restored.resolve_notebook_cell("identity.ipynb", "print('same')")
+    assert reason == ""
+    assert ref["id"] == "target-cell"
+
+    # Two explicitly-read duplicate cells are ambiguous; never choose arbitrarily.
+    second = render_notebook(path, json.dumps(notebook), cell_id="duplicate-cell")
+    restored.remember_notebook_cell("identity.ipynb", second.data["cell_refs"][0])
+    ref, reason = restored.resolve_notebook_cell("identity.ipynb", "print('same')")
+    assert ref is None
+    assert "multiple previously-read cells" in reason
 
 
 def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
