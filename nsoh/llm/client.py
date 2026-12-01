@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -137,7 +138,7 @@ class OllamaLLM:
                         on_token(piece)
                     if d.get("done") is True:
                         final, complete = d, True
-            except (OSError, TimeoutError, json.JSONDecodeError) as exc:
+            except (OSError, TimeoutError, http.client.HTTPException, json.JSONDecodeError) as exc:
                 # Keep already received tokens so the caller can diagnose/recover from a partial generation.
                 stream_error = f"{type(exc).__name__}: {exc}"
             return {**{k: v for k, v in final.items() if k != "message"},
