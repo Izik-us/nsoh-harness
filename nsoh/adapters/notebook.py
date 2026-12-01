@@ -100,7 +100,7 @@ class NotebookAdapter(LanguageAdapter):
     def capabilities(self) -> dict[str, bool]:
         return {"parse": True, "symbols": True, "diagnostics": True,
                 "format": False, "execute": bool(shutil.which("jupyter")),
-                "edit": False, "notebook": True}
+                "edit": True, "notebook": True}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
         return parse_notebook(path, text)
@@ -110,6 +110,17 @@ class NotebookAdapter(LanguageAdapter):
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         return execute_notebook(path, cwd, timeout)
+
+    def edit(self, path: Path, operation: dict) -> AdapterResult:
+        try:
+            index = int(operation["cell_index"])
+            source = operation["source"]
+            if not isinstance(source, str):
+                return AdapterResult(False, diagnostics=["cell source must be a string"])
+            text = Path(path).read_text(encoding="utf-8")
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            return AdapterResult(False, diagnostics=[f"invalid notebook edit: {exc}"])
+        return replace_cell(Path(path), text, index, source)
 
     def symbols(self, path: Path, text: str) -> list[SymbolMetadata]:
         parsed = parse_notebook(path, text)
