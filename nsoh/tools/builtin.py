@@ -165,6 +165,11 @@ def read_notebook(a, ctx):
                              start_cell=start_cell, max_cells=max_cells)
     if not result.ok:
         return ToolResult(False, "notebook read rejected: " + "; ".join(result.diagnostics), mutated=False)
+    # Only complete cell reads create identity receipts. Inventory previews are
+    # deliberately insufficient to authorize a later selector-free edit.
+    if ctx.session is not None:
+        for cell_ref in result.data.get("cell_refs", []):
+            ctx.session.remember_notebook_cell(rel, cell_ref)
     return ToolResult(True, result.output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])])
 
 
@@ -607,7 +612,16 @@ def edit_notebook_cell(a, ctx):
     if cell_index is not None and cell_id:
         return ToolResult(False, "provide only one selector: cell_id OR cell_index, not both", mutated=False)
     if not isinstance(expected_source, str):
-        return ToolResult(False, "expected_source must contain the exact current source; if the selector is omitted it must uniquely identify one cell", mutated=False)
+        return ToolResult(False, "expected_source must contain the exact current source; read the complete cell before editing", mutated=False)
+    # Prefer the harness-owned identity receipt from the most recent complete
+    # read. This avoids depending on the model carrying cell IDs through prose.
+    if cell_index is None and cell_id is None and ctx.session is not None:
+        ref, _reason = ctx.session.resolve_notebook_cell(rel, expected_source)
+        if ref is not None:
+            if ref.get("id"):
+                cell_id = ref["id"]
+            else:
+                cell_index = ref["index"]
     from ..adapters.registry import detect_adapter
     adapter = detect_adapter(path, ctx.ws.index.adapters)
     if adapter is None or not adapter.capabilities().get("edit", False):
