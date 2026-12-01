@@ -596,10 +596,10 @@ def edit_notebook_cell(a, ctx):
     cell_index = a.get("cell_index")
     cell_id = str(a["cell_id"]) if a.get("cell_id") else None
     expected_source = a.get("expected_source")
-    if (cell_index is None and not cell_id) or (cell_index is not None and cell_id):
-        return ToolResult(False, "provide exactly one selector: cell_id OR cell_index", mutated=False)
+    if cell_index is not None and cell_id:
+        return ToolResult(False, "provide only one selector: cell_id OR cell_index, not both", mutated=False)
     if not isinstance(expected_source, str):
-        return ToolResult(False, "expected_source must contain the exact current source of the selected cell", mutated=False)
+        return ToolResult(False, "expected_source must contain the exact current source; if the selector is omitted it must uniquely identify one cell", mutated=False)
     from ..adapters.registry import detect_adapter
     adapter = detect_adapter(path, ctx.ws.index.adapters)
     if adapter is None or not adapter.capabilities().get("edit", False):
@@ -799,7 +799,7 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
-    T("edit_notebook_cell", "replace exactly one Jupyter cell by stable cell_id OR zero-based cell_index; expected_source must exactly match the current cell content; preserves notebook metadata and verifies the full-file commit (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; use instead of cell_id"), "cell_id": (S, False, "stable cell ID; use instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
+    T("edit_notebook_cell", "replace exactly one Jupyter cell. Prefer cell_id; cell_index is an alternative. If the model omits both, NSOH resolves the target only when expected_source exactly matches one unique cell; ambiguous or stale matches are rejected. Never infer the last cell. Include exact expected_source from a full read. Preserves notebook metadata and verifies the full-file commit (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; use instead of cell_id"), "cell_id": (S, False, "stable cell ID; use instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook; used for safe unique-match fallback if selector omitted"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
