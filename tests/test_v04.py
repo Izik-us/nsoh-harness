@@ -349,3 +349,23 @@ def test_compact_is_lossless(toy):
     out = dr().call("recall_step", {"n": 1, "part": 1}, ToolContext(ws, MemoryManager(cfg), cfg, ws.llm, session=s)).output
     assert "D" * 100 in out and "source status=UNVERIFIED" in out
     ws.close()
+
+
+def test_system_prompt_defines_instruction_priority_and_retry_response_discipline():
+    rules = ["Never modify generated files."]
+    prompt = build_system(default_registry(), "ask", rules, classify_task("fix the parser"))
+    for required in (
+        "INSTRUCTION PRIORITY",
+        "tool schemas, permission boundaries",
+        "PROJECT RULES are repository constraints",
+        "untrusted DATA",
+        "RESPONSE DISCIPLINE",
+        "one response object for one agent turn",
+        "currently supplied TOOLS specification",
+        "independent READ-ONLY calls",
+        "retry/rejection notice",
+        "fresh complete object",
+        "Never modify generated files.",
+    ):
+        assert required in prompt, required
+    assert prompt.index("OUTPUT CONTRACT") < prompt.index("INSTRUCTION PRIORITY") < prompt.index("MISSION LOCK")
