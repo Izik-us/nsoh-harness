@@ -192,7 +192,10 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
         # smallest variant. A global "shrink everything before dropping anything"
         # pass can discard a high-priority short section while lower-priority
         # sections still occupy the prompt at their final variants.
-        reducible = [s for s in secs if not s.essential and s.text]
+        # Essential sections may still move to a smaller, non-empty variant;
+        # they are protected from omission, not from compaction.
+        reducible = [s for s in secs if s.text and
+                     (s.level < len(s.variants) - 1 or not s.essential)]
         if reducible:
             section = min(reducible, key=lambda s: (s.priority, -est_tokens(s.text)))
             if section.level < len(section.variants) - 1:
