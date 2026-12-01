@@ -32,19 +32,108 @@ def parse_notebook(path: Path, text: str) -> AdapterResult:
         elif not isinstance(source, str):
             return AdapterResult(False, diagnostics=[f"invalid cell {index}: source must be a string or array"])
         summary.append({"index": index, "id": cell.get("id"),
-                        "cell_type": cell["cell_type"], "source": source[:500],
+                        "cell_type": cell["cell_type"], "source_length": len(source),
                         "execution_count": cell.get("execution_count")})
     return AdapterResult(True, data={"document": doc, "summary": summary})
 
 
-def replace_cell(path: Path, text: str, index: int, source: str) -> AdapterResult:
+def _cell_source(cell: dict) -> str:
+    source = cell.get("source", "")
+    return "".join(str(part) for part in source) if isinstance(source, list) else str(source)
+
+
+def render_notebook(path: Path, text: str, cell_index: int | None = None,
+                    cell_id: str | None = None) -> AdapterResult:
+    """Render a notebook as explicit, lossless cell-delimited context for an agent."""
+    parsed = parse_notebook(path, text)
+    if not parsed.ok:
+        return AdapterResult(False, diagnostics=parsed.diagnostics)
+    doc = parsed.data["document"]
+    cells = doc["cells"]
+    if cell_index is not None and cell_id:
+        return AdapterResult(False, diagnostics=["select a cell by index OR id, not both"])
+    if cell_id:
+        matches = [i for i, cell in enumerate(cells) if cell.get("id") == cell_id]
+        if len(matches) != 1:
+            return AdapterResult(False, diagnostics=[
+                f"cell id {cell_id!r} matched {len(matches)} cells; use a unique cell id or cell index"
+            ])
+        selected = matches
+    elif cell_index is not None:
+        if cell_index < 0 or cell_index >= len(cells):
+            return AdapterResult(False, diagnostics=[f"cell index out of range: {cell_index}"])
+        selected = [cell_index]
+    else:
+        selected = list(range(len(cells)))
+
+    metadata = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+    kernel = metadata.get("kernelspec", {}) if isinstance(metadata.get("kernelspec"), dict) else {}
+    language_info = metadata.get("language_info", {}) if isinstance(metadata.get("language_info"), dict) else {}
+    language = language_info.get("name") or kernel.get("language") or "unknown"
+    rows = [
+        f"NOTEBOOK: {Path(path).name}",
+        f"FORMAT: nbformat {doc.get('nbformat')}.{doc.get('nbformat_minor', 0)}",
+        f"KERNEL_LANGUAGE: {language}",
+        f"TOTAL_CELLS: {len(cells)}",
+        f"SELECTED_CELLS: {len(selected)}",
+        "CELL_ORDER: zero-based order in the original notebook",
+        "CELL_BOUNDARIES: explicit markers below; never merge adjacent cells",
+        "",
+    ]
+    for index in selected:
+        cell = cells[index]
+        source = _cell_source(cell)
+        cell_meta = cell.get("metadata") if isinstance(cell.get("metadata"), dict) else {}
+        source_end = f"<<<CELL_SOURCE_END_{index}>>>"
+        while source_end in source:
+            source_end += "_X"
+        outputs = cell.get("outputs", []) if isinstance(cell.get("outputs"), list) else []
+        output_types = [str(item.get("output_type", "unknown")) for item in outputs if isinstance(item, dict)]
+        rows.extend([
+            f"========== CELL {index} BEGIN ==========",
+            f"CELL_ID: {cell.get('id') or '(no id)'}",
+            f"CELL_TYPE: {cell.get('cell_type')}",
+            f"EXECUTION_COUNT: {cell.get('execution_count')}",
+            f"SOURCE_LENGTH: {len(source)} characters",
+            f"OUTPUT_COUNT: {len(outputs)}",
+            f"OUTPUT_TYPES: {', '.join(output_types) if output_types else '(none)'}",
+            f"CELL_METADATA_JSON: {json.dumps(cell_meta, ensure_ascii=False, sort_keys=True)}",
+            "SOURCE_BEGIN:",
+        ])
+        rows.append(source)
+        rows.extend([
+            source_end,
+            f"========== CELL {index} END ==========",
+            "",
+        ])
+    return AdapterResult(True, output="\n".join(rows), data={"indices": selected, "total_cells": len(cells)})
+
+
+def replace_cell(path: Path, text: str, index: int | None, source: str,
+                 cell_id: str | None = None, expected_source: str | None = None) -> AdapterResult:
     parsed = parse_notebook(path, text)
     if not parsed.ok:
         return parsed
     doc = deepcopy(parsed.data["document"])
-    if index < 0 or index >= len(doc["cells"]):
-        return AdapterResult(False, diagnostics=[f"cell index out of range: {index}"])
-    doc["cells"][index]["source"] = source
+    if cell_id:
+        matches = [i for i, cell in enumerate(doc["cells"]) if cell.get("id") == cell_id]
+        if len(matches) != 1:
+            return AdapterResult(False, diagnostics=[
+                f"cell id {cell_id!r} matched {len(matches)} cells; use a unique cell id or index"
+            ])
+        target = matches[0]
+    elif index is not None:
+        if index < 0 or index >= len(doc["cells"]):
+            return AdapterResult(False, diagnostics=[f"cell index out of range: {index}"])
+        target = index
+    else:
+        return AdapterResult(False, diagnostics=["a cell_index or cell_id is required"])
+    current = _cell_source(doc["cells"][target])
+    if expected_source is not None and current != expected_source:
+        return AdapterResult(False, diagnostics=[
+            f"cell {target} changed since it was read; re-read the notebook cell before editing"
+        ])
+    doc["cells"][target]["source"] = source
     try:
         rendered = json.dumps(doc, ensure_ascii=False, indent=1)
     except (TypeError, ValueError) as exc:
@@ -111,14 +200,21 @@ class NotebookAdapter(LanguageAdapter):
 
     def edit(self, path: Path, operation: dict) -> AdapterResult:
         try:
-            index = int(operation["cell_index"])
+            raw_index = operation.get("cell_index")
+            index = int(raw_index) if raw_index is not None else None
+            cell_id = operation.get("cell_id")
             source = operation["source"]
+            expected_source = operation.get("expected_source")
             if not isinstance(source, str):
                 return AdapterResult(False, diagnostics=["cell source must be a string"])
+            if expected_source is not None and not isinstance(expected_source, str):
+                return AdapterResult(False, diagnostics=["expected cell source must be a string"])
+            if index is not None and cell_id:
+                return AdapterResult(False, diagnostics=["select a cell by index OR id, not both"])
             text = Path(path).read_text(encoding="utf-8")
         except (KeyError, TypeError, ValueError, OSError) as exc:
             return AdapterResult(False, diagnostics=[f"invalid notebook edit: {exc}"])
-        return replace_cell(Path(path), text, index, source)
+        return replace_cell(Path(path), text, index, source, cell_id, expected_source)
 
     def symbols(self, path: Path, text: str) -> list[SymbolMetadata]:
         parsed = parse_notebook(path, text)
