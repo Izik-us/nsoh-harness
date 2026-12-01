@@ -188,8 +188,11 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
         notes = [
             f"{s.name}: {s.label() or ('omitted to fit the window' if not s.text else f'reduced (level {s.level})')}"
             for s in secs if s.level > 0
+            # A compact history block that already carries exact recall_step selectors
+            # is self-describing; duplicating its long label in the manifest wastes budget.
+            and not (s.name == "history" and "recall_step(n=" in s.text)
         ]
-        manifest = manifest_block(notes)
+        manifest = manifest_block(notes, budget_tokens=max(0, budget_tokens - est_tokens(text)))
         full = "\n\n".join(part for part in (text, manifest) if part)
         return text, notes, est_tokens(full)
 
@@ -224,25 +227,55 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
         )
 
 
-def manifest_block(notes: list[str], extra: list[str] | None = None) -> str:
-    """Render a bounded recovery manifest; manifest metadata must not crowd out the evidence."""
+def manifest_block(notes: list[str], extra: list[str] | None = None,
+                  budget_tokens: int | None = None) -> str:
+    """Render recovery metadata within its own token allowance.
+
+    The manifest is secondary to the task, evidence and instructions. It must never
+    make otherwise-fitting mandatory prompt content fail to fit.
+    """
     rows = list(extra or []) + list(notes)
     if not rows:
         return ""
-    # Keep the recovery paths most likely to be actionable. Long per-section labels
-    # are useful in telemetry, but duplicating all of them in every model prompt can
-    # consume more context than the content they describe.
+
     priority = ("history:", "gathered:", "status:", "editor:", "cards:", "conversation:")
     rows.sort(key=lambda row: next((i for i, prefix in enumerate(priority) if row.startswith(prefix)),
                                   len(priority)))
+
     compact = []
-    for row in rows:
-        row = " ".join(str(row).split())
+    for raw in rows:
+        row = " ".join(str(raw).split())
+        section, sep, detail = row.partition(":")
+        if section in {"history", "gathered"}:
+            refs = list(dict.fromkeys(re.findall(r"recall_step\\(n=\\d+\\)", row)))
+            if refs:
+                row = f"{section}: " + ", ".join(refs)
+            else:
+                row = f"{section}: recover the full result with recall_step(n=<step>)"
+        elif section == "status":
+            # The status section itself remains in the prompt in compact form.
+            row = "status: detailed status shortened"
+        elif sep:
+            detail = detail.split("; content omitted", 1)[0]
+            row = f"{section}: {detail[:72]}".rstrip()
         if len(row) > 220:
             row = row[:217].rstrip() + "..."
-        compact.append(row)
+        if row not in compact:
+            compact.append(row)
     compact = compact[:6]
-    return "# CONTEXT MANIFEST (recovery paths)\\n" + "\\n".join(f"- {row}" for row in compact)
+
+    header = "# CONTEXT MANIFEST (recovery paths)"
+    if budget_tokens is None:
+        return header + "\\n" + "\\n".join(f"- {row}" for row in compact)
+
+    if budget_tokens <= est_tokens(header):
+        return ""
+    selected = []
+    for row in compact:
+        candidate = header + "\\n" + "\\n".join(f"- {item}" for item in selected + [row])
+        if est_tokens(candidate) <= budget_tokens:
+            selected.append(row)
+    return header + ("\\n" + "\\n".join(f"- {row}" for row in selected) if selected else "")
 
 
 # =============================================================================================== source windows
