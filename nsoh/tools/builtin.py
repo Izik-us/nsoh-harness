@@ -151,7 +151,10 @@ def read_notebook(a, ctx):
     raw_index = a.get("cell_index")
     cell_index = int(raw_index) if raw_index is not None else None
     cell_id = str(a["cell_id"]) if a.get("cell_id") else None
-    result = render_notebook(path, read_text(path), cell_index=cell_index, cell_id=cell_id)
+    start_cell = int(a.get("start_cell", 0))
+    max_cells = int(a.get("max_cells", 10))
+    result = render_notebook(path, read_text(path), cell_index=cell_index, cell_id=cell_id,
+                             start_cell=start_cell, max_cells=max_cells)
     if not result.ok:
         return ToolResult(False, "notebook read rejected: " + "; ".join(result.diagnostics), mutated=False)
     return ToolResult(True, result.output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])])
@@ -782,7 +785,7 @@ BUILTIN = [
     T("read_symbol", "full source of ONE function/class/method. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
     T("list_symbols", "list Python AST symbol ids; use language_symbols for JavaScript, TypeScript, C, C++, MATLAB and notebook cells", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
     T("read_file", "numbered lines of a text source file; use read_notebook for .ipynb files", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
-    T("read_notebook", "read a .ipynb file as complete, explicitly delimited cells with stable IDs and cell types; optionally select one cell", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "optional zero-based cell index"), "cell_id": (S, False, "optional stable cell ID; do not combine with cell_index")}, read_notebook),
+    T("read_notebook", "first call lists a compact inventory of up to 10 explicitly delimited cells; select cell_id OR cell_index to read that cell's complete source; use start_cell/max_cells to page through larger notebooks", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "optional zero-based cell index for complete source"), "cell_id": (S, False, "optional stable cell ID for complete source; do not combine with cell_index"), "start_cell": (I, False, "inventory page start index, default 0"), "max_cells": (I, False, "inventory page size, 1-40, default 10")}, read_notebook),
     T("grep", "regex search across Python and indexed polyglot source files (optionally filter with glob)", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
     T("find_callers", "who references this symbol (static)", {"symbol": (S, True, "symbol")}, _rel("callers")),
     T("find_callees", "what this symbol references (static)", {"symbol": (S, True, "symbol")}, _rel("callees")),
