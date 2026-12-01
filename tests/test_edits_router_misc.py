@@ -98,7 +98,7 @@ def test_traceback_compression():
 
 
 def test_extract_json_handles_braces_inside_strings_and_fences():
-    assert extract_json('prefix ```json\\n{"thought":"literal { brace }","action":{}}\\n``` suffix') == {
+    assert extract_json('prefix ```json\n{"thought":"literal { brace }","action":{}}\n``` suffix') == {
         "thought": "literal { brace }", "action": {}
     }
 
