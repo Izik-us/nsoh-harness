@@ -140,9 +140,9 @@ def test_isolation_status_is_explicit(monkeypatch):
 
 
 def test_index_discovers_non_python_adapter_symbols(tmp_path):
-    (tmp_path / "app.js").write_text("export function total(xs) { return xs.length; }\\n")
-    (tmp_path / "main.c").write_text("int add(int a, int b) { return a + b; }\\n")
-    (tmp_path / "script.m").write_text("function y = twice(x)\\ny = x * 2;\\nend\\n")
+    (tmp_path / "app.js").write_text("export function total(xs) { return xs.length; }\n")
+    (tmp_path / "main.c").write_text("int add(int a, int b) { return a + b; }\n")
+    (tmp_path / "script.m").write_text("function y = twice(x)\ny = x * 2;\nend\n")
     index = Index(tmp_path, tmp_path / ".nsoh-index.db")
     try:
         stats = index.update()
@@ -160,12 +160,12 @@ def test_c_and_cpp_format_capability_matches_implemented_formatter(monkeypatch, 
     monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
                         lambda name: "/usr/bin/clang-format" if name == "clang-format" else None)
     def fake_run(args, **kwargs):
-        return SimpleNamespace(returncode=0, stdout="int main() {}\\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="int main() {}\n", stderr="")
     monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
     for adapter in (CAdapter(), CppAdapter()):
         assert adapter.capabilities()["format"] is True
         result = adapter.format(tmp_path / "main.c", "int main(){}")
-        assert result.ok and result.output == "int main() {}\\n"
+        assert result.ok and result.output == "int main() {}\n"
 
 
 def test_matlab_diagnostics_validate_proposed_text_not_stale_file(monkeypatch, tmp_path):
@@ -173,14 +173,14 @@ def test_matlab_diagnostics_validate_proposed_text_not_stale_file(monkeypatch, t
     original.write_text("this is stale invalid content")
     observed = {}
     monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
-                        lambda name: "/usr/bin/octave" if name == "octave" else None)
+                        lambda name: "/usr/bin/matlab" if name == "matlab" else None)
     def fake_run(args, **kwargs):
-        candidate = Path(args[-1].split("source('", 1)[1].rsplit("')", 1)[0])
+        candidate = Path(args[-1].split("checkcode('", 1)[1].rsplit("')", 1)[0])
         observed["source"] = candidate.read_text(encoding="utf-8")
         observed["path"] = candidate
         return SimpleNamespace(returncode=0, stdout="ok", stderr="")
     monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
-    result = MatlabAdapter().diagnostics(original, "function y = good(x)\\ny = x;\\nend")
+    result = MatlabAdapter().diagnostics(original, "function y = good(x)\ny = x;\nend")
     assert result.ok
     assert "function y = good" in observed["source"]
     assert observed["path"] != original
