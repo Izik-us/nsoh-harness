@@ -21,18 +21,48 @@ def parse_notebook(path: Path, text: str) -> AdapterResult:
         doc = json.loads(text)
     except json.JSONDecodeError as exc:
         return AdapterResult(False, diagnostics=[f"line {exc.lineno}: {exc.msg}"])
-    if not isinstance(doc, dict) or doc.get("nbformat") is None or not isinstance(doc.get("cells"), list):
-        return AdapterResult(False, diagnostics=["invalid notebook: nbformat and cells are required"])
+    if (not isinstance(doc, dict) or doc.get("nbformat") != 4
+            or not isinstance(doc.get("nbformat_minor"), int)
+            or isinstance(doc.get("nbformat_minor"), bool)
+            or not isinstance(doc.get("metadata"), dict)
+            or not isinstance(doc.get("cells"), list)):
+        return AdapterResult(False, diagnostics=[
+            "invalid notebook: nbformat 4, integer nbformat_minor, metadata object, and cells array are required"
+        ])
     summary = []
+    seen_ids: set[str] = set()
     for index, cell in enumerate(doc["cells"]):
         if not isinstance(cell, dict) or cell.get("cell_type") not in {"code", "markdown", "raw"}:
             return AdapterResult(False, diagnostics=[f"invalid cell {index}: unsupported or missing cell_type"])
-        source = cell.get("source", [])
+        if not isinstance(cell.get("metadata"), dict):
+            return AdapterResult(False, diagnostics=[f"invalid cell {index}: metadata must be an object"])
+        if "source" not in cell:
+            return AdapterResult(False, diagnostics=[f"invalid cell {index}: source is required"])
+        source = cell["source"]
         if isinstance(source, list):
-            source = "".join(str(part) for part in source)
+            if not all(isinstance(part, str) for part in source):
+                return AdapterResult(False, diagnostics=[f"invalid cell {index}: source array must contain only strings"])
+            source = "".join(source)
         elif not isinstance(source, str):
-            return AdapterResult(False, diagnostics=[f"invalid cell {index}: source must be a string or array"])
-        summary.append({"index": index, "id": cell.get("id"),
+            return AdapterResult(False, diagnostics=[f"invalid cell {index}: source must be a string or array of strings"])
+        cell_id = cell.get("id")
+        if cell_id is not None:
+            if not isinstance(cell_id, str) or not cell_id:
+                return AdapterResult(False, diagnostics=[f"invalid cell {index}: id must be a non-empty string"])
+            if cell_id in seen_ids:
+                return AdapterResult(False, diagnostics=[f"invalid notebook: duplicate cell id {cell_id!r}"])
+            seen_ids.add(cell_id)
+        if cell["cell_type"] == "code":
+            if ("execution_count" not in cell
+                    or (cell["execution_count"] is not None
+                        and (isinstance(cell["execution_count"], bool)
+                             or not isinstance(cell["execution_count"], int)))):
+                return AdapterResult(False, diagnostics=[
+                    f"invalid code cell {index}: execution_count must be an integer or null"
+                ])
+            if not isinstance(cell.get("outputs"), list):
+                return AdapterResult(False, diagnostics=[f"invalid code cell {index}: outputs must be an array"])
+        summary.append({"index": index, "id": cell_id,
                         "cell_type": cell["cell_type"], "source_length": len(source),
                         "execution_count": cell.get("execution_count")})
     return AdapterResult(True, data={"document": doc, "summary": summary})
@@ -184,7 +214,13 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
         return AdapterResult(False, diagnostics=[
             f"cell {target} changed since it was read; re-read the notebook cell before editing"
         ])
-    doc["cells"][target]["source"] = source
+    cell = doc["cells"][target]
+    cell["source"] = source
+    # A code edit invalidates its previous execution state. Keep all other
+    # cell metadata and notebook-level metadata intact.
+    if cell.get("cell_type") == "code":
+        cell["execution_count"] = None
+        cell["outputs"] = []
     try:
         rendered = json.dumps(doc, ensure_ascii=False, indent=1)
     except (TypeError, ValueError) as exc:
