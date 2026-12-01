@@ -159,6 +159,8 @@ class Index:
                       "language_files": len(language_files),
                       "language_symbols": sum(len(items) for items in language_symbols.values()),
                       "language_dependencies": len(dependencies),
+                      "language_errors": [f"{path}: {'; '.join(data['diagnostics'])}"
+                                          for path, data in language_files.items() if not data["ok"]],
                       "parse_errors": [f"{f.file}: {f.error}" for f in files.values() if f.error]}
         return self.stats
 
