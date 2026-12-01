@@ -149,10 +149,18 @@ def read_notebook(a, ctx):
         return ToolResult(False, "read_notebook requires an existing, non-sensitive .ipynb file", mutated=False)
     from ..adapters.notebook import render_notebook
     raw_index = a.get("cell_index")
-    cell_index = int(raw_index) if raw_index is not None else None
-    cell_id = str(a["cell_id"]) if a.get("cell_id") else None
-    start_cell = int(a.get("start_cell", 0))
-    max_cells = int(a.get("max_cells", 10))
+    if raw_index is not None and (isinstance(raw_index, bool) or not isinstance(raw_index, int)):
+        return ToolResult(False, "cell_index must be a zero-based integer", mutated=False)
+    cell_index = raw_index
+    cell_id = a.get("cell_id")
+    if cell_id is not None and not isinstance(cell_id, str):
+        return ToolResult(False, "cell_id must be a string", mutated=False)
+    raw_start = a.get("start_cell", 0)
+    raw_max = a.get("max_cells", 10)
+    if (isinstance(raw_start, bool) or not isinstance(raw_start, int)
+            or isinstance(raw_max, bool) or not isinstance(raw_max, int)):
+        return ToolResult(False, "start_cell and max_cells must be integers", mutated=False)
+    start_cell, max_cells = raw_start, raw_max
     result = render_notebook(path, read_text(path), cell_index=cell_index, cell_id=cell_id,
                              start_cell=start_cell, max_cells=max_cells)
     if not result.ok:
