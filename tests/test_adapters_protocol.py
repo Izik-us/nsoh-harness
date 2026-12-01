@@ -44,11 +44,17 @@ def test_notebook_parsing_and_cell_edit_preserve_metadata(tmp_path):
         ],
     }
     text = json.dumps(notebook)
-    parsed = parse_notebook(tmp_path / "demo.ipynb", text)
+    notebook_path = tmp_path / "demo.ipynb"
+    notebook_path.write_text(text, encoding="utf-8")
+    parsed = parse_notebook(notebook_path, text)
     assert parsed.ok
     assert parsed.data["summary"][1]["execution_count"] == 3
-    edited = replace_cell(tmp_path / "demo.ipynb", text, 1, "x = 2")
+    edited = replace_cell(notebook_path, text, 1, "x = 2")
     assert edited.ok
+    adapter = detect_adapter(notebook_path)
+    adapter_edit = adapter.edit(notebook_path, {"cell_index": 1, "source": "x = 3"})
+    assert adapter_edit.ok
+    assert json.loads(adapter_edit.data)["cells"][1]["source"] == "x = 3"
     saved = json.loads(edited.data)
     assert saved["metadata"]["kernelspec"]["name"] == "python3"
     assert saved["cells"][1]["metadata"]["tags"] == ["kept"]
@@ -208,7 +214,7 @@ def test_polyglot_tools_are_registered_and_execution_is_permission_gated(tmp_pat
     )
     ctx = ToolContext(ws, None, None, perms=Deny())
     registry = default_registry()
-    for name in ("language_symbols", "language_dependencies", "language_diagnostics", "format_language", "execute_language"):
+    for name in ("language_symbols", "language_dependencies", "language_diagnostics", "format_language", "execute_language", "edit_notebook_cell"):
         assert name in registry.tools
     assert registry.tools["execute_language"].readonly is False
     result = registry.call("execute_language", {"path": "app.js"}, ctx)
@@ -219,7 +225,7 @@ def test_polyglot_tools_are_registered_and_execution_is_permission_gated(tmp_pat
 def test_adapters_do_not_advertise_unimplemented_edit_methods(monkeypatch):
     monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which", lambda _name: None)
     for adapter in default_adapters():
-        assert adapter.capabilities()["edit"] is False
+        assert adapter.capabilities()["edit"] is (adapter.language == "jupyter")
 
 
 def test_octave_is_not_advertised_as_static_matlab_diagnostics(monkeypatch):
