@@ -187,10 +187,17 @@ class AgentLoop:
                                      "retrieval receipts not shown; use recall_step(n=...)"]))
         if steps:
             lv = [(2, 14, 1400), (2, 9, 1400), (1, 6, 1200), (1, 4, 900), (1, 3, 600), (0, 2, 300)]
-            S.append(Section("history", ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv], 7,
-                             labels=["", "older steps this turn shown as one-liners (recall_step n)", "older steps this turn shown as one-liners (recall_step n)",
-                                     "only the newest steps shown in full (recall_step n for any step)", "only the newest steps shown in full (recall_step n)",
-                                     "only one-line summaries of the newest steps (recall_step n for the rest)"]))
+            # The manifest is the last-resort recovery path when APCM removes history.
+            # Give the model executable, concrete selectors rather than the ambiguous
+            # prose "recall_step n"; preserve the omitted-content marker as well.
+            recall_refs = ", ".join(f"recall_step(n={s.n})" for s in steps)
+            history_recovery = f"… history compacted; full step output: {recall_refs}"
+            S.append(Section("history", ["# HISTORY (this turn)\\n" + self._history(steps, f, k, v) for f, k, v in lv], 7,
+                             labels=["", f"older steps summarized; {history_recovery}",
+                                     f"older steps summarized; {history_recovery}",
+                                     f"only newest steps shown in full; {history_recovery}",
+                                     f"only newest steps shown in full; {history_recovery}",
+                                     f"one-line summaries only; {history_recovery}"]))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
