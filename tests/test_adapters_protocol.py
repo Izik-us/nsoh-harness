@@ -485,3 +485,55 @@ def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     notebook_tool = registry.tools["edit_notebook_cell"]
     assert "expected_source" in notebook_tool.json_schema()["required"]
     assert "cell_id" in notebook_tool.params and "cell_index" in notebook_tool.params
+
+
+
+def test_notebook_code_edit_clears_stale_execution_state_and_preserves_metadata(tmp_path):
+    notebook = {
+        "nbformat": 4, "nbformat_minor": 5,
+        "metadata": {"kernelspec": {"name": "python3"}, "custom": {"keep": True}},
+        "cells": [{
+            "id": "code-cell", "cell_type": "code",
+            "metadata": {"tags": ["important"]},
+            "execution_count": 7, "outputs": [
+                {"output_type": "stream", "name": "stdout", "text": ["old result"]}
+            ],
+            "source": ["value = 1"],
+        }],
+    }
+    path = tmp_path / "valid.ipynb"
+    result = replace_cell(path, json.dumps(notebook), 0, "value = 2",
+                          cell_id="code-cell", expected_source="value = 1")
+    assert result.ok
+    updated = json.loads(result.data)
+    cell = updated["cells"][0]
+    assert cell["source"] == "value = 2"
+    assert cell["execution_count"] is None
+    assert cell["outputs"] == []
+    assert cell["metadata"] == {"tags": ["important"]}
+    assert updated["metadata"] == notebook["metadata"]
+    assert parse_notebook(path, result.data).ok
+
+
+def test_notebook_parser_rejects_invalid_structure_and_duplicate_cell_ids(tmp_path):
+    valid = {
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{
+            "id": "same", "cell_type": "code", "metadata": {},
+            "execution_count": None, "outputs": [], "source": "x = 1",
+        }],
+    }
+    cases = []
+    missing_outputs = json.loads(json.dumps(valid))
+    del missing_outputs["cells"][0]["outputs"]
+    cases.append((missing_outputs, "outputs must be an array"))
+    bad_metadata = json.loads(json.dumps(valid))
+    bad_metadata["cells"][0]["metadata"] = []
+    cases.append((bad_metadata, "metadata must be an object"))
+    duplicate_ids = json.loads(json.dumps(valid))
+    duplicate_ids["cells"].append(dict(duplicate_ids["cells"][0]))
+    cases.append((duplicate_ids, "duplicate cell id"))
+    for document, expected in cases:
+        result = parse_notebook(tmp_path / "invalid.ipynb", json.dumps(document))
+        assert not result.ok
+        assert expected in " ".join(result.diagnostics)
