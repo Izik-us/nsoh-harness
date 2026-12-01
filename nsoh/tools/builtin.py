@@ -478,14 +478,17 @@ def spec_check(a, ctx):
 
 def language_symbols(a, ctx):
     """List adapter-derived symbols for one file or the indexed polyglot workspace."""
-    query = str(a.get("path", "") or "").replace("\\", "/").strip()
+    path_filter = str(a.get("path", "") or "").replace("\\", "/").strip()
+    name_filter = str(a.get("query", "") or "").strip().lower()
     index = ctx.ws.index
-    paths = [query] if query else sorted(index.language_symbols)
+    paths = [path_filter] if path_filter else sorted(index.language_symbols)
     rows = []
     for rel in paths:
         if rel not in index.language_symbols:
             continue
         for symbol in index.language_symbols[rel]:
+            if name_filter and name_filter not in symbol.name.lower():
+                continue
             rows.append(f"{rel}:{symbol.lineno} [{symbol.kind}] {symbol.name}")
     return ToolResult(True, "\n".join(rows) or "no adapter-indexed symbols found")
 
@@ -757,7 +760,7 @@ BUILTIN = [
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
     T("edit_notebook_cell", "replace one Jupyter cell while preserving notebook metadata, then verify and commit the notebook (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, True, "zero-based cell index"), "source": (S, True, "replacement cell source"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
-    T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path")}, language_symbols),
+    T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
     T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
