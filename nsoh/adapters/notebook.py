@@ -100,7 +100,13 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
         output_types = [str(item.get("output_type", "unknown")) for item in outputs if isinstance(item, dict)]
         rows.extend([
             f"========== CELL {index} BEGIN ==========",
+            f"CELL_INDEX: {index}",
             f"CELL_ID: {cell.get('id') or '(no id)'}",
+            "CELL_SELECTOR_JSON: " + json.dumps(
+                {"cell_id": cell["id"]} if isinstance(cell.get("id"), str) and cell.get("id")
+                else {"cell_index": index},
+                ensure_ascii=False, separators=(",", ":")
+            ),
             f"CELL_TYPE: {cell.get('cell_type')}",
             f"EXECUTION_COUNT: {cell.get('execution_count')}",
             f"SOURCE_LENGTH: {len(source)} characters",
