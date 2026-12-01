@@ -490,6 +490,21 @@ def language_symbols(a, ctx):
     return ToolResult(True, "\n".join(rows) or "no adapter-indexed symbols found")
 
 
+def language_dependencies(a, ctx):
+    """Report adapter-derived cross-language import edges, always labelled heuristic."""
+    dependencies = ctx.ws.index.language_dependencies
+    query = str(a.get("path", "") or "").replace("\\", "/").strip()
+    if query:
+        dependencies = [edge for edge in dependencies if edge["source"] == query]
+    if not dependencies:
+        return ToolResult(True, "no polyglot dependency references found")
+    lines = []
+    for edge in dependencies[:200]:
+        target = edge["target"] or "[unresolved/external]"
+        lines.append(f'{edge["source"]} -> {target}  ({edge["specifier"]}; {edge["confidence"]})')
+    return ToolResult(True, "\n".join(lines))
+
+
 def language_diagnostics(a, ctx):
     """Run the selected adapter's diagnostics against supplied text or current sandbox source."""
     try:
@@ -714,6 +729,7 @@ BUILTIN = [
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path")}, language_symbols),
+    T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
     T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
     T("execute_language", "execute JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox through NSOH's permission and isolation-aware shell (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
