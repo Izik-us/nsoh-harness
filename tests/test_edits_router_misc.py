@@ -95,3 +95,26 @@ def test_traceback_compression():
     out = compress_output(raw)
     assert "ValueError" in out and "noise" not in out
     assert error_sig("ValueError: bad 12345") == "ValueError: bad N"
+
+
+def test_extract_json_handles_braces_inside_strings_and_fences():
+    assert extract_json('prefix ```json\\n{"thought":"literal { brace }","action":{}}\\n``` suffix') == {
+        "thought": "literal { brace }", "action": {}
+    }
+
+
+@pytest.mark.parametrize("raw, message", [
+    ("", "empty model response"),
+    ("I will inspect the file now.", "no JSON object"),
+    ('{"thought":"unfinished"', "truncated or malformed JSON object"),
+    ('{"outer": {"valid": true}, broken {"thought":"x","action":{}}', "malformed JSON object"),
+])
+def test_extract_json_reports_distinct_invalid_responses(raw, message):
+    with pytest.raises(ValueError, match=message):
+        extract_json(raw)
+
+
+def test_extract_json_does_not_salvage_inner_object_from_malformed_outer():
+    raw = '{"wrapper": {"thought":"not an agent response"}, broken {"action":{}}'
+    with pytest.raises(ValueError, match="malformed JSON object"):
+        extract_json(raw)
