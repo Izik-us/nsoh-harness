@@ -8,7 +8,7 @@ from nsoh.index.store import Index
 from nsoh.adapters.polyglot import CAdapter, CppAdapter, MatlabAdapter
 
 from nsoh.adapters.notebook import execute_notebook, parse_notebook, replace_cell
-from nsoh.adapters.registry import detect_adapter
+from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.reasoning.got import ThoughtGraph
 from nsoh.tools.registry import ToolContext
 from nsoh.tools.builtin import default_registry
@@ -184,3 +184,29 @@ def test_matlab_diagnostics_validate_proposed_text_not_stale_file(monkeypatch, t
     assert result.ok
     assert "function y = good" in observed["source"]
     assert observed["path"] != original
+
+
+def test_polyglot_tools_are_registered_and_execution_is_permission_gated(tmp_path, monkeypatch):
+    from nsoh.tools.registry import ToolContext
+    source = tmp_path / "app.js"
+    source.write_text("console.log('must not run')")
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
+                        lambda name: "/usr/bin/node" if name == "node" else None)
+
+    class Deny:
+        def authorize(self, *args):
+            return False, "test denial"
+
+    ws = SimpleNamespace(
+        sb=SimpleNamespace(path=tmp_path),
+        con=SimpleNamespace(sensitive_excludes=()),
+        index=SimpleNamespace(adapters=default_adapters()),
+    )
+    ctx = ToolContext(ws, None, None, perms=Deny())
+    registry = default_registry()
+    for name in ("language_symbols", "language_diagnostics", "format_language", "execute_language"):
+        assert name in registry.tools
+    assert registry.tools["execute_language"].readonly is False
+    result = registry.call("execute_language", {"path": "app.js"}, ctx)
+    assert not result.ok
+    assert "test denial" in result.output
