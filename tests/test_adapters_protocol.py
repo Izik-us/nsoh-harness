@@ -272,6 +272,10 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
     assert "========== CELL 0 END ==========" in rendered.output
     assert "========== CELL 1 BEGIN ==========" in rendered.output
     assert "========== CELL 1 END ==========" in rendered.output
+    assert "CELL_INDEX: 0" in rendered.output
+    assert "CELL_INDEX: 1" in rendered.output
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"intro"}' in rendered.output
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"calculation"}' in rendered.output
     assert "CELL_ID: intro" in rendered.output
     assert "CELL_ID: calculation" in rendered.output
     assert "CELL_TYPE: markdown" in rendered.output
@@ -286,6 +290,16 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
 
     page = render_notebook(path, text, start_cell=1, max_cells=1)
     assert page.ok and "CELL_RANGE: 1-1 of 2" in page.output
+
+    # Notebooks without stable cell IDs still expose a directly usable index selector.
+    legacy = {"nbformat": 4, "metadata": {}, "cells": [
+        {"cell_type": "code", "metadata": {}, "source": "legacy = True"}
+    ]}
+    legacy_text = json.dumps(legacy)
+    legacy_view = render_notebook(path, legacy_text)
+    assert legacy_view.ok
+    assert "CELL_INDEX: 0" in legacy_view.output
+    assert 'CELL_SELECTOR_JSON: {"cell_index":0}' in legacy_view.output
 
 
 def test_notebook_cell_edit_supports_stable_id_and_expected_source(tmp_path):
@@ -372,9 +386,13 @@ def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     assert structured.ok
     assert "========== CELL 0 BEGIN ==========" in structured.output
     assert "CELL_ID: cell-a" in structured.output
+    assert "CELL_INDEX: 0" in structured.output
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-a"}' in structured.output
     assert "print('hello')" in structured.output
     full_cell = registry.call("read_notebook", {"path": "Class 1.ipynb", "cell_id": "cell-a"}, ctx)
     assert full_cell.ok and "SOURCE_MODE: FULL" in full_cell.output
+    full_by_index = registry.call("read_notebook", {"path": "Class 1.ipynb", "cell_index": 0}, ctx)
+    assert full_by_index.ok and "CELL_INDEX: 0" in full_by_index.output
 
     raw = registry.call("read_file", {"path": "Class 1.ipynb"}, ctx)
     assert not raw.ok and "read_notebook" in raw.output
