@@ -553,6 +553,29 @@ def format_language(a, ctx):
     return ToolResult(result.ok, result.output or "\n".join(result.diagnostics), mutated=False)
 
 
+def edit_notebook_cell(a, ctx):
+    """Replace one notebook cell through the adapter, then commit via workspace verification."""
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid notebook path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file() or path.suffix.lower() != ".ipynb":
+        return ToolResult(False, "cell editing requires an existing, non-sensitive .ipynb file", mutated=False)
+    if ctx.perms is None or ctx.perms.mode == "plan":
+        return ToolResult(False, "NOT RUN - notebook editing is unavailable without write permission", mutated=False)
+    from ..adapters.registry import detect_adapter
+    adapter = detect_adapter(path, ctx.ws.index.adapters)
+    if adapter is None or not adapter.capabilities().get("edit", False):
+        return ToolResult(False, "notebook adapter does not support cell editing", mutated=False)
+    original = read_text(path)
+    result = adapter.edit(path, {"cell_index": a["cell_index"], "source": a["source"]})
+    if not result.ok:
+        return ToolResult(False, "notebook edit rejected: " + "; ".join(result.diagnostics), mutated=False)
+    title = str(a.get("title", f"edit notebook cell {a['cell_index']} in {rel}"))[:80]
+    change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
+    return _edit_result(ctx.ws.try_edits([change], title=title), title)
+
+
 def execute_language(a, ctx):
     """Execute supported source through the sandbox shell and its configured isolation wrapper."""
     try:
@@ -730,6 +753,7 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
+    T("edit_notebook_cell", "replace one Jupyter cell while preserving notebook metadata, then verify and commit the notebook (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, True, "zero-based cell index"), "source": (S, True, "replacement cell source"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
