@@ -177,7 +177,7 @@ class CAdapter(LanguageAdapter):
 
 class CppAdapter(CAdapter):
     language = "cpp"
-    extensions = (".cpp", ".cc", ".cxx", ".hpp", ".hh")
+    extensions = (".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++")
 
     def capabilities(self) -> dict[str, bool]:
         compiler = shutil.which("clang++") or shutil.which("g++")
