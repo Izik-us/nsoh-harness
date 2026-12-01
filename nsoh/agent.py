@@ -396,20 +396,24 @@ class AgentLoop:
                     ev = ""
                     if sig in seen:
                         repeats += 1
-                        k, p_ok, _, p_disp = seen[sig]
+                        k, p_ok, p_obs, p_disp = seen[sig]
                         if repeats >= cfg.loop_limit:
                             return finish(f"Stopped: {repeats} consecutive repeats of calls that changed nothing. The agent was going in circles; rephrase the task or give it a hint.", False, "loop")
                         r_ok = p_ok
-                        obs = (f"[DUPLICATE REQUEST #{repeats}] {tool} with these exact arguments already ran at step {k}; "
-                               "nothing has changed since. Check GATHERED EVIDENCE INDEX or call "
-                               f"recall_step(n={k}) if you need the full result. Do not repeat this request; "
-                               "continue with a different missing item or synthesize the answer.")
+                        # A duplicate is a cache hit, not an empty result. Replay the original
+                        # observation to the model so repeating read_file/recall_step cannot
+                        # hide the evidence behind another warning. The tool is never re-executed.
+                        obs = (f"[DUPLICATE REQUEST #{repeats}] {tool} with these exact arguments "
+                               f"already ran at step {k}; replaying its cached result (no tool rerun).\n"
+                               f"{p_obs}")
                         disp, cached = p_disp, k
-                        note = (f"You repeated {tool} with the same arguments as step {k}. The result is already "
-                                f"available in GATHERED EVIDENCE INDEX; use recall_step(n={k}) only if necessary. "
-                                "Do not reread it. Continue to the next missing item or synthesize your findings.")
+                        note = (f"DUPLICATE RECOVERY: {tool} with these exact arguments already ran at step {k}. "
+                                "Its cached result is included in the latest tool observation above. Read and use "
+                                "that result; do not call this same request again or retrieve the same step again. "
+                                "Choose the next missing item, perform the required verification, or synthesize "
+                                "the answer from the evidence already returned.")
                         streamed = False
-                        emit("nudge", {"n": n, "repeats": repeats, "of": k})
+                        emit("nudge", {"n": n, "repeats": repeats, "of": k, "replayed": True})
                     else:
                         repeats = 0
                         blocked = self._gate(tool, args)
