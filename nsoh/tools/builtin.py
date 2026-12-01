@@ -483,7 +483,7 @@ def language_symbols(a, ctx):
             continue
         for symbol in index.language_symbols[rel]:
             rows.append(f"{rel}:{symbol.lineno} [{symbol.kind}] {symbol.name}")
-    return ToolResult(True, "\\n".join(rows) or "no adapter-indexed symbols found")
+    return ToolResult(True, "\n".join(rows) or "no adapter-indexed symbols found")
 
 
 def language_diagnostics(a, ctx):
@@ -508,7 +508,7 @@ def language_diagnostics(a, ctx):
         return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
     source = str(a["source"]) if "source" in a else read_text(path)
     result = adapter.diagnostics(path, source)
-    output = result.output or "\\n".join(result.diagnostics) or ("diagnostics passed" if result.ok else "diagnostics failed")
+    output = result.output or "\n".join(result.diagnostics) or ("diagnostics passed" if result.ok else "diagnostics failed")
     return ToolResult(result.ok, f"[{adapter.language}] {output}", mutated=False)
 
 
@@ -529,7 +529,7 @@ def format_language(a, ctx):
         return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
     source = str(a["source"]) if "source" in a else read_text(path)
     result = adapter.format(path, source)
-    return ToolResult(result.ok, result.output or "\\n".join(result.diagnostics), mutated=False)
+    return ToolResult(result.ok, result.output or "\n".join(result.diagnostics), mutated=False)
 
 
 def execute_notebook_tool(a, ctx):
