@@ -247,7 +247,7 @@ def manifest_block(notes: list[str], extra: list[str] | None = None,
         row = " ".join(str(raw).split())
         section, sep, detail = row.partition(":")
         if section in {"history", "gathered"}:
-            refs = list(dict.fromkeys(re.findall(r"recall_step\\(n=\\d+\\)", row)))
+            refs = list(dict.fromkeys(re.findall(r"recall_step\(n=\d+\)", row)))
             if refs:
                 row = f"{section}: " + ", ".join(refs)
             else:
@@ -266,16 +266,16 @@ def manifest_block(notes: list[str], extra: list[str] | None = None,
 
     header = "# CONTEXT MANIFEST (recovery paths)"
     if budget_tokens is None:
-        return header + "\\n" + "\\n".join(f"- {row}" for row in compact)
+        return header + "\n" + "\n".join(f"- {row}" for row in compact)
 
     if budget_tokens <= est_tokens(header):
         return ""
     selected = []
     for row in compact:
-        candidate = header + "\\n" + "\\n".join(f"- {item}" for item in selected + [row])
+        candidate = header + "\n" + "\n".join(f"- {item}" for item in selected + [row])
         if est_tokens(candidate) <= budget_tokens:
             selected.append(row)
-    return header + ("\\n" + "\\n".join(f"- {row}" for row in selected) if selected else "")
+    return header + ("\n" + "\n".join(f"- {row}" for row in selected) if selected else "")
 
 
 # =============================================================================================== source windows
