@@ -369,3 +369,18 @@ def test_system_prompt_defines_instruction_priority_and_retry_response_disciplin
     ):
         assert required in prompt, required
     assert prompt.index("OUTPUT CONTRACT") < prompt.index("INSTRUCTION PRIORITY") < prompt.index("MISSION LOCK")
+
+
+def test_agent_retries_invalid_json_with_actionable_feedback_at_low_temperature(toy):
+    ag, ws, llm, events = make(toy, ["not JSON at all", act("final", {"answer": "recovered"})])
+    result = ag.run("say recovered")
+    assert result.ok and result.final == "recovered"
+    assert len(llm.calls) == 2
+    assert [call["temperature"] for call in llm.calls] == [0.2, 0.2]
+    retry_messages = llm.calls[1]["messages"]
+    assert any("RESPONSE RECOVERY" in message.get("content", "") for message in retry_messages)
+    assert any("no JSON object" in message.get("content", "") for message in retry_messages)
+    invalid_events = [data for kind, data in events if kind == "invalid"]
+    assert len(invalid_events) == 1
+    assert invalid_events[0]["raw_response"] == "not JSON at all"
+    ws.close()
