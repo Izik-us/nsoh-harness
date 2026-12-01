@@ -677,6 +677,8 @@ def execute_notebook_tool(a, ctx):
     output = f"{status} - {result.output}" if result.output else status
     if result.diagnostics:
         output += "\n" + "\n".join(result.diagnostics)
+    iso = capability()
+    output += f"\n[isolation] {iso.mode}: {iso.description}"
     return ToolResult(result.ok, output, mutated=False)
 
 
