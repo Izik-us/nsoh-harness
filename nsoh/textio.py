@@ -6,8 +6,9 @@ Why this exists (v0.4): on Windows the default text encoding is the ANSI code pa
 that code page. One hard-coded encoding is the wrong fix because real repositories mix encodings (UTF-8, UTF-8 with
 BOM, UTF-16, cp1252, latin-1, Shift-JIS ...). So instead:
 
-* READ  : sniff the encoding per file (BOM -> PEP 263 cookie -> strict UTF-8 -> UTF-16 heuristic -> optional
-          charset-normalizer/chardet -> locale ANSI code page -> cp1252 -> latin-1, which can never fail).
+* READ  : sniff the encoding per file (BOM -> PEP 263 cookie -> strict UTF-8 -> UTF-16 heuristic -> explicit
+          fallbacks -> locale ANSI code page -> optional charset-normalizer/chardet -> OEM code page -> cp1252 ->
+          latin-1, which can never fail).
 * WRITE : write a file back in the encoding it was read in (BOM and CRLF/LF/CR style preserved). Only if new text
           cannot be represented in that encoding is the file upgraded to UTF-8 (reported, never silent).
           New files are UTF-8 (no BOM).
@@ -142,7 +143,7 @@ def decode_bytes(data: bytes, hint: str | None = None, path_hint: str = "", fall
         if t is not None:
             return t, enc, False
     guess = _detector(data)
-    for enc in [guess, *fallbacks, _ansi_codepage(), _oem_codepage(), "cp1252"]:
+    for enc in [*fallbacks, _ansi_codepage(), guess, _oem_codepage(), "cp1252"]:
         if enc and enc not in ("ascii",):
             t = _strict(data, enc)
             if t is not None:

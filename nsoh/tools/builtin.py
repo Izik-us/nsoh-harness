@@ -421,7 +421,7 @@ def ask_user(a, ctx):
     return ToolResult(True, f"user answered: {ans}" if ans else "the user gave no answer; make a reasonable assumption and continue", mutated=False)
 
 
-PAGE_CHARS = 2400
+PAGE_CHARS = 6400
 
 
 def recall_step(a, ctx):
