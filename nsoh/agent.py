@@ -126,6 +126,9 @@ class AgentLoop:
             steps = steps[-keep:]
         for i, s in enumerate(steps):
             tag = f" [cached from step {s.cached}]" if s.cached else ""
+            if view <= 0:
+                out.append(f"… step {s.n}: {s.tool} {'ok' if s.ok else 'FAILED'}{tag}; full: recall_step(n={s.n})")
+                continue
             head = f"step {s.n}: {s.tool}({clip(json.dumps(s.args, ensure_ascii=False), 140)}) {'ok' if s.ok else 'FAILED'}{tag}"
             out.append(head + ("\n" + self._view(s, view) if i >= len(steps) - full_last else
                               f" -> {s.summary}" + (f"  [full: recall_step({s.n})]" if len(s.obs) > len(s.summary) + 40 else "")))
@@ -179,10 +182,8 @@ class AgentLoop:
         if editor:
             S.append(Section("editor", [f"# EDITOR CONTEXT\n{clip(editor, m)}" for m in (3000, 1500, 700, 400)], 6,
                              labels=["", "editor context shortened", "editor context shortened", "editor context cut to its first 400 chars"]))
-        S.append(Section("status", [self.suff.block(),
-                                            "# EVIDENCE STATUS (compact)\nUse GATHERED EVIDENCE INDEX before repeating reads; recover omitted details with recall_step(n=...)."],
-                             8, essential=True,
-                             labels=["", "compact evidence status; detailed status omitted"]))
+        S.append(Section("status", [self.suff.block(), self.suff.compact_block()], 8, essential=True,
+                         labels=["", "compact evidence status; detailed status omitted"]))
         gathered = self._retrieval_memory(steps)
         if gathered:
             S.append(Section("gathered", [gathered, clip(gathered, 1800), ""], 9,
@@ -195,12 +196,15 @@ class AgentLoop:
             # prose "recall_step n"; preserve the omitted-content marker as well.
             recall_refs = ", ".join(f"recall_step(n={s.n})" for s in steps)
             history_recovery = f"… history compacted; full step output: {recall_refs}"
-            S.append(Section("history", ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv], 7, essential=False,
-                             labels=["", f"older steps summarized; {history_recovery}",
-                                     f"older steps summarized; {history_recovery}",
-                                     f"only newest steps shown in full; {history_recovery}",
-                                     f"only newest steps shown in full; {history_recovery}",
-                                     f"one-line summaries only; {history_recovery}"]))
+            history_variants = ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv]
+            history_variants.append("# HISTORY (compact)\n" + self._history(steps, 0, 2, 0))
+            history_labels = ["", f"older steps summarized; {history_recovery}",
+                              f"older steps summarized; {history_recovery}",
+                              f"only newest steps shown in full; {history_recovery}",
+                              f"only newest steps shown in full; {history_recovery}",
+                              f"one-line summaries only; {history_recovery}",
+                              f"compact step selectors; {history_recovery}"]
+            S.append(Section("history", history_variants, 7, essential=False, labels=history_labels))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
@@ -219,7 +223,7 @@ class AgentLoop:
         budget = available - est_tokens(system + "\n\n" + footer) - 2
         for _ in range(32):
             text, notes = fit_sections(sections, budget, self.ORDER)
-            man = manifest_block(notes)
+            man = manifest_block(notes, budget_tokens=max(0, budget - est_tokens(text)))
             user = "\n\n".join(x for x in (text, man, footer) if x)
             if est_tokens(system + "\n\n" + user) <= available:
                 self._last_manifest = notes
