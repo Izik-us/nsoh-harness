@@ -274,9 +274,18 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
     assert "========== CELL 1 END ==========" in rendered.output
     assert "CELL_ID: intro" in rendered.output
     assert "CELL_ID: calculation" in rendered.output
-    assert long_source in rendered.output
     assert "CELL_TYPE: markdown" in rendered.output
     assert "CELL_TYPE: code" in rendered.output
+    assert "READ_MODE: CELL_INVENTORY_WITH_PREVIEWS" in rendered.output
+    assert "SOURCE_TRUNCATED: true" in rendered.output
+    assert long_source not in rendered.output
+
+    full_cell = render_notebook(path, text, cell_id="calculation")
+    assert full_cell.ok and "READ_MODE: FULL_SOURCE" in full_cell.output
+    assert long_source in full_cell.output
+
+    page = render_notebook(path, text, start_cell=1, max_cells=1)
+    assert page.ok and "CELL_RANGE: 1-1 of 2" in page.output
 
 
 def test_notebook_cell_edit_supports_stable_id_and_expected_source(tmp_path):
@@ -329,6 +338,8 @@ def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     assert "========== CELL 0 BEGIN ==========" in structured.output
     assert "CELL_ID: cell-a" in structured.output
     assert "print('hello')" in structured.output
+    full_cell = registry.call("read_notebook", {"path": "Class 1.ipynb", "cell_id": "cell-a"}, ctx)
+    assert full_cell.ok and "SOURCE_MODE: FULL" in full_cell.output
 
     raw = registry.call("read_file", {"path": "Class 1.ipynb"}, ctx)
     assert not raw.ok and "read_notebook" in raw.output
