@@ -10,8 +10,10 @@ from nsoh.adapters.polyglot import CAdapter, CppAdapter, MatlabAdapter
 from nsoh.adapters.notebook import execute_notebook, parse_notebook, render_notebook, replace_cell
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.reasoning.got import ThoughtGraph
-from nsoh.tools.registry import ToolContext
+from nsoh.tools.registry import ToolContext, ToolResult
+import nsoh.tools.builtin as builtin_tools
 from nsoh.tools.builtin import default_registry
+from nsoh.session import Session
 
 
 def test_python_adapter_detects_and_extracts_symbols(tmp_path):
@@ -272,6 +274,10 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
     assert "========== CELL 0 END ==========" in rendered.output
     assert "========== CELL 1 BEGIN ==========" in rendered.output
     assert "========== CELL 1 END ==========" in rendered.output
+    assert "CELL_INDEX: 0" in rendered.output
+    assert "CELL_INDEX: 1" in rendered.output
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"intro"}' in rendered.output
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"calculation"}' in rendered.output
     assert "CELL_ID: intro" in rendered.output
     assert "CELL_ID: calculation" in rendered.output
     assert "CELL_TYPE: markdown" in rendered.output
@@ -286,6 +292,16 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
 
     page = render_notebook(path, text, start_cell=1, max_cells=1)
     assert page.ok and "CELL_RANGE: 1-1 of 2" in page.output
+
+    # Notebooks without stable cell IDs still expose a directly usable index selector.
+    legacy = {"nbformat": 4, "metadata": {}, "cells": [
+        {"cell_type": "code", "metadata": {}, "source": "legacy = True"}
+    ]}
+    legacy_text = json.dumps(legacy)
+    legacy_view = render_notebook(path, legacy_text)
+    assert legacy_view.ok
+    assert "CELL_INDEX: 0" in legacy_view.output
+    assert 'CELL_SELECTOR_JSON: {"cell_index":0}' in legacy_view.output
 
 
 def test_notebook_cell_edit_supports_stable_id_and_expected_source(tmp_path):
@@ -318,6 +334,119 @@ def test_notebook_cell_edit_supports_stable_id_and_expected_source(tmp_path):
     assert "changed since it was read" in " ".join(stale.diagnostics)
 
 
+def test_notebook_edit_resolves_omitted_selector_only_from_unique_exact_source(tmp_path):
+    notebook = {
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "first", "cell_type": "code", "metadata": {},
+             "source": "x = 1", "execution_count": None, "outputs": []},
+            {"id": "second", "cell_type": "code", "metadata": {},
+             "source": "y = 2", "execution_count": None, "outputs": []},
+        ],
+    }
+    path = tmp_path / "resolve.ipynb"
+    text = json.dumps(notebook)
+
+    # Missing selector is recoverable when exact source identifies one cell.
+    result = replace_cell(path, text, None, "y = 3",
+                          cell_id=None, expected_source="y = 2")
+    assert result.ok
+    updated = json.loads(result.data)
+    assert updated["cells"][0]["source"] == "x = 1"
+    assert updated["cells"][1]["source"] == "y = 3"
+
+    # Duplicate source is ambiguous and must never select an arbitrary cell.
+    duplicate = json.loads(text)
+    duplicate["cells"][1]["source"] = "x = 1"
+    ambiguous = replace_cell(path, json.dumps(duplicate), None, "x = 9",
+                             cell_id=None, expected_source="x = 1")
+    assert not ambiguous.ok
+    assert "matched 2 cells" in " ".join(ambiguous.diagnostics)
+
+    missing = replace_cell(path, text, None, "z = 3",
+                           cell_id=None, expected_source="not present")
+    assert not missing.ok
+    assert "matched 0 cells" in " ".join(missing.diagnostics)
+
+
+def test_session_resolves_and_persists_notebook_cell_identity(tmp_path):
+    notebook = {
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "target-cell", "cell_type": "code", "metadata": {},
+             "source": "print('same')", "execution_count": None, "outputs": []},
+            {"id": "duplicate-cell", "cell_type": "code", "metadata": {},
+             "source": "print('same')", "execution_count": None, "outputs": []},
+        ],
+    }
+    path = tmp_path / "identity.ipynb"
+    rendered = render_notebook(path, json.dumps(notebook), cell_id="target-cell")
+    assert rendered.ok and len(rendered.data["cell_refs"]) == 1
+
+    session = Session()
+    session.path = tmp_path / "session.json"
+    session.remember_notebook_cell("identity.ipynb", rendered.data["cell_refs"][0])
+    ref, reason = session.resolve_notebook_cell("identity.ipynb", "print('same')")
+    assert reason == ""
+    assert ref["id"] == "target-cell"
+    assert ref["index"] == 0
+
+    session.save()
+    restored = Session.load(session.path)
+    ref, reason = restored.resolve_notebook_cell("identity.ipynb", "print('same')")
+    assert reason == ""
+    assert ref["id"] == "target-cell"
+
+    # Two explicitly-read duplicate cells are ambiguous; never choose arbitrarily.
+    second = render_notebook(path, json.dumps(notebook), cell_id="duplicate-cell")
+    restored.remember_notebook_cell("identity.ipynb", second.data["cell_refs"][0])
+    ref, reason = restored.resolve_notebook_cell("identity.ipynb", "print('same')")
+    assert ref is None
+    assert "multiple previously-read cells" in reason
+
+
+def test_edit_notebook_cell_uses_session_reference_when_model_omits_selector(tmp_path, monkeypatch):
+    notebook_path = tmp_path / "Class 1.ipynb"
+    notebook_path.write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "target", "cell_type": "code", "metadata": {},
+             "source": "value = 1", "execution_count": None, "outputs": []},
+            {"id": "duplicate", "cell_type": "code", "metadata": {},
+             "source": "value = 1", "execution_count": None, "outputs": []},
+        ],
+    }), encoding="utf-8")
+    captured = {}
+    ws = SimpleNamespace(
+        sb=SimpleNamespace(path=tmp_path),
+        con=SimpleNamespace(sensitive_excludes=()),
+        index=SimpleNamespace(adapters=default_adapters()),
+        try_edits=lambda edits, title: captured.update(edits=edits, title=title) or {},
+    )
+    session = Session()
+    ctx = ToolContext(ws, None, None, perms=SimpleNamespace(mode="ask"), session=session)
+    registry = default_registry()
+
+    # Explicitly read one of two identical cells. The session records its identity.
+    read = registry.call("read_notebook", {
+        "path": "Class 1.ipynb", "cell_id": "target"
+    }, ctx)
+    assert read.ok
+
+    monkeypatch.setattr(
+        builtin_tools, "_edit_result",
+        lambda result, title: ToolResult(True, f"captured {title}", mutated=True),
+    )
+    edited = registry.call("edit_notebook_cell", {
+        "path": "Class 1.ipynb",
+        "expected_source": "value = 1",
+        "source": "value = 2",
+    }, ctx)
+    assert edited.ok
+    assert "cell_id='target'" in captured["title"]
+    assert captured["edits"][0].replace_file is True
+
+
 def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     path = tmp_path / "Class 1.ipynb"
     path.write_text(json.dumps({
@@ -337,9 +466,13 @@ def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     assert structured.ok
     assert "========== CELL 0 BEGIN ==========" in structured.output
     assert "CELL_ID: cell-a" in structured.output
+    assert "CELL_INDEX: 0" in structured.output
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-a"}' in structured.output
     assert "print('hello')" in structured.output
     full_cell = registry.call("read_notebook", {"path": "Class 1.ipynb", "cell_id": "cell-a"}, ctx)
     assert full_cell.ok and "SOURCE_MODE: FULL" in full_cell.output
+    full_by_index = registry.call("read_notebook", {"path": "Class 1.ipynb", "cell_index": 0}, ctx)
+    assert full_by_index.ok and "CELL_INDEX: 0" in full_by_index.output
 
     raw = registry.call("read_file", {"path": "Class 1.ipynb"}, ctx)
     assert not raw.ok and "read_notebook" in raw.output

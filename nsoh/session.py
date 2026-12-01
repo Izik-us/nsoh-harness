@@ -6,6 +6,7 @@ available on demand through the `recall_step` tool and the `/expand` command."""
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import time
 from pathlib import Path
@@ -33,6 +34,9 @@ class Session:
         self.got: ThoughtGraph | None = None
         self.step_no = 0
         self.usage = {"calls": 0, "prompt_tokens": 0, "gen_tokens": 0}
+        # Full-cell reads create short, persisted identity receipts. These let the
+        # harness recover a missing selector without asking the model to remember it.
+        self.notebook_refs: list[dict] = []
 
     # ------------------------------------------------------------ construction
     @classmethod
@@ -55,6 +59,12 @@ class Session:
             raise ValueError(f"unreadable session file {path}")
         s = cls(path, d["id"])
         s.created, s.turns, s.steps, s.step_no = d.get("created", 0), d.get("turns", []), d.get("steps", []), d.get("step_no", 0)
+        raw_refs = d.get("notebook_refs", [])
+        s.notebook_refs = [ref for ref in raw_refs if isinstance(ref, dict)
+                           and isinstance(ref.get("path"), str)
+                           and isinstance(ref.get("source_sha256"), str)
+                           and isinstance(ref.get("index"), int)
+                           and not isinstance(ref.get("index"), bool)][:500] if isinstance(raw_refs, list) else []
         raw_usage = d.get("usage", {})
         if isinstance(raw_usage, dict):
             s.usage = {key: max(0, raw_usage.get(key, 0)) if isinstance(raw_usage.get(key, 0), int)
@@ -126,6 +136,40 @@ class Session:
     def step(self, n: int) -> dict | None:
         return next((s for s in self.steps if s["n"] == n), None)
 
+    def remember_notebook_cell(self, path: str, cell_ref: dict) -> None:
+        """Remember the identity of a cell whose complete source was actually read."""
+        if not isinstance(path, str) or not isinstance(cell_ref, dict):
+            return
+        index = cell_ref.get("index")
+        digest = cell_ref.get("source_sha256")
+        cell_id = cell_ref.get("id")
+        if (isinstance(index, bool) or not isinstance(index, int) or index < 0
+                or not isinstance(digest, str) or len(digest) != 64):
+            return
+        if cell_id is not None and not isinstance(cell_id, str):
+            return
+        ref = {"path": path, "index": index, "id": cell_id, "source_sha256": digest,
+               "step": self.step_no + 1, "ts": time.time()}
+        self.notebook_refs = [old for old in self.notebook_refs
+                              if not (old.get("path") == path and old.get("index") == index
+                                      and old.get("id") == cell_id)]
+        self.notebook_refs.append(ref)
+        self.notebook_refs = self.notebook_refs[-500:]
+
+    def resolve_notebook_cell(self, path: str, expected_source: str) -> tuple[dict | None, str]:
+        """Resolve a missing selector only from a previously read, exact cell identity."""
+        if not isinstance(path, str) or not isinstance(expected_source, str):
+            return None, "invalid notebook reference lookup"
+        digest = hashlib.sha256(expected_source.encode("utf-8")).hexdigest()
+        matches = [ref for ref in self.notebook_refs
+                   if ref.get("path") == path and ref.get("source_sha256") == digest]
+        selectors = {(ref.get("id"), ref.get("index")): ref for ref in matches}
+        if len(selectors) == 1:
+            return next(iter(selectors.values())), ""
+        if len(selectors) > 1:
+            return None, "multiple previously-read cells match this source; provide cell_id or cell_index"
+        return None, "no previously-read full cell matches this source"
+
     # ------------------------------------------------------------ what the MODEL sees (bounded digest)
     def conversation_block(self, max_chars: int = 12000, exclude_current: bool = True) -> str:
         done = self.turns[:-1] if exclude_current else list(self.turns)
@@ -174,7 +218,7 @@ class Session:
             return
         write_json(self.path, {"id": self.id, "created": self.created, "turns": self.turns, "steps": self.steps,
                                "step_no": self.step_no, "graph": self.got.to_json() if self.got else None,
-                               "usage": self.usage})
+                               "usage": self.usage, "notebook_refs": self.notebook_refs})
 
     def to_markdown(self) -> str:
         out = [f"# NSOH session {self.id}", ""]

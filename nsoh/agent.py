@@ -143,7 +143,11 @@ class AgentLoop:
                 continue
             seen.add(key)
             result = " ".join(s.obs.split())
-            limit = 180 if s.tool in ("read_file", "read_symbol") else 260
+            # Keep notebook cell identity/selectors visible when older reads move
+            # from full history into the compact retrieval receipt.
+            limit = 1200 if s.tool == "read_notebook" else (
+                180 if s.tool in ("read_file", "read_symbol") else 260
+            )
             result = clip(result, limit)
             freshness = self.ws.evidence.status(s.ev, self.ws.index) if s.ev else "UNVERIFIED"
             source_note = "" if freshness == "CURRENT" else f" [source evidence {freshness}; historical only, re-read before relying]"

@@ -149,14 +149,27 @@ def read_notebook(a, ctx):
         return ToolResult(False, "read_notebook requires an existing, non-sensitive .ipynb file", mutated=False)
     from ..adapters.notebook import render_notebook
     raw_index = a.get("cell_index")
-    cell_index = int(raw_index) if raw_index is not None else None
-    cell_id = str(a["cell_id"]) if a.get("cell_id") else None
-    start_cell = int(a.get("start_cell", 0))
-    max_cells = int(a.get("max_cells", 10))
+    if raw_index is not None and (isinstance(raw_index, bool) or not isinstance(raw_index, int)):
+        return ToolResult(False, "cell_index must be a zero-based integer", mutated=False)
+    cell_index = raw_index
+    cell_id = a.get("cell_id")
+    if cell_id is not None and not isinstance(cell_id, str):
+        return ToolResult(False, "cell_id must be a string", mutated=False)
+    raw_start = a.get("start_cell", 0)
+    raw_max = a.get("max_cells", 10)
+    if (isinstance(raw_start, bool) or not isinstance(raw_start, int)
+            or isinstance(raw_max, bool) or not isinstance(raw_max, int)):
+        return ToolResult(False, "start_cell and max_cells must be integers", mutated=False)
+    start_cell, max_cells = raw_start, raw_max
     result = render_notebook(path, read_text(path), cell_index=cell_index, cell_id=cell_id,
                              start_cell=start_cell, max_cells=max_cells)
     if not result.ok:
         return ToolResult(False, "notebook read rejected: " + "; ".join(result.diagnostics), mutated=False)
+    # Only complete cell reads create identity receipts. Inventory previews are
+    # deliberately insufficient to authorize a later selector-free edit.
+    if ctx.session is not None:
+        for cell_ref in result.data.get("cell_refs", []):
+            ctx.session.remember_notebook_cell(rel, cell_ref)
     return ToolResult(True, result.output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])])
 
 
@@ -596,10 +609,19 @@ def edit_notebook_cell(a, ctx):
     cell_index = a.get("cell_index")
     cell_id = str(a["cell_id"]) if a.get("cell_id") else None
     expected_source = a.get("expected_source")
-    if (cell_index is None and not cell_id) or (cell_index is not None and cell_id):
-        return ToolResult(False, "provide exactly one selector: cell_id OR cell_index", mutated=False)
+    if cell_index is not None and cell_id:
+        return ToolResult(False, "provide only one selector: cell_id OR cell_index, not both", mutated=False)
     if not isinstance(expected_source, str):
-        return ToolResult(False, "expected_source must contain the exact current source of the selected cell", mutated=False)
+        return ToolResult(False, "expected_source must contain the exact current source; read the complete cell before editing", mutated=False)
+    # Prefer the harness-owned identity receipt from the most recent complete
+    # read. This avoids depending on the model carrying cell IDs through prose.
+    if cell_index is None and cell_id is None and ctx.session is not None:
+        ref, _reason = ctx.session.resolve_notebook_cell(rel, expected_source)
+        if ref is not None:
+            if ref.get("id"):
+                cell_id = ref["id"]
+            else:
+                cell_index = ref["index"]
     from ..adapters.registry import detect_adapter
     adapter = detect_adapter(path, ctx.ws.index.adapters)
     if adapter is None or not adapter.capabilities().get("edit", False):
@@ -610,7 +632,9 @@ def edit_notebook_cell(a, ctx):
     result = adapter.edit(path, operation)
     if not result.ok:
         return ToolResult(False, "notebook edit rejected: " + "; ".join(result.diagnostics), mutated=False)
-    selector = f"cell_id={cell_id!r}" if cell_id else f"cell_index={cell_index}"
+    selector = (f"cell_id={cell_id!r}" if cell_id else
+                f"cell_index={cell_index}" if cell_index is not None else
+                "unique expected_source match")
     title = str(a.get("title", f"edit notebook {selector} in {rel}"))[:80]
     change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
     return _edit_result(ctx.ws.try_edits([change], title=title), title)
@@ -785,7 +809,7 @@ BUILTIN = [
     T("read_symbol", "full source of ONE function/class/method. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
     T("list_symbols", "list Python AST symbol ids; use language_symbols for JavaScript, TypeScript, C, C++, MATLAB and notebook cells", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
     T("read_file", "numbered lines of a text source file; use read_notebook for .ipynb files", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
-    T("read_notebook", "first call lists a compact inventory of up to 10 explicitly delimited cells; select cell_id OR cell_index to read that cell's complete source; use start_cell/max_cells to page through larger notebooks", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "optional zero-based cell index for complete source"), "cell_id": (S, False, "optional stable cell ID for complete source; do not combine with cell_index"), "start_cell": (I, False, "inventory page start index, default 0"), "max_cells": (I, False, "inventory page size, 1-40, default 10")}, read_notebook),
+    T("read_notebook", "first call lists a compact inventory of explicitly delimited cells. Each cell includes CELL_INDEX and copyable CELL_SELECTOR_JSON; copy that selector into edit_notebook_cell. Select cell_id OR cell_index to read complete source; use start_cell/max_cells to page through larger notebooks", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "optional zero-based cell index for complete source"), "cell_id": (S, False, "optional stable cell ID for complete source; do not combine with cell_index"), "start_cell": (I, False, "inventory page start index, default 0"), "max_cells": (I, False, "inventory page size, 1-40, default 10")}, read_notebook),
     T("grep", "regex search across text source files; .ipynb files are excluded, use read_notebook to search within cell structure", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
     T("find_callers", "who references this symbol (static)", {"symbol": (S, True, "symbol")}, _rel("callers")),
     T("find_callees", "what this symbol references (static)", {"symbol": (S, True, "symbol")}, _rel("callees")),
@@ -799,7 +823,7 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
-    T("edit_notebook_cell", "replace exactly one Jupyter cell by stable cell_id OR zero-based cell_index; expected_source must exactly match the current cell content; preserves notebook metadata and verifies the full-file commit (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; use instead of cell_id"), "cell_id": (S, False, "stable cell ID; use instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
+    T("edit_notebook_cell", "replace exactly one Jupyter cell. Prefer cell_id; cell_index is an alternative. If the model omits both, NSOH resolves the target only when expected_source exactly matches one unique cell; ambiguous or stale matches are rejected. Never infer the last cell. Include exact expected_source from a full read. Preserves notebook metadata and verifies the full-file commit (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; use instead of cell_id"), "cell_id": (S, False, "stable cell ID; use instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook; used for safe unique-match fallback if selector omitted"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),

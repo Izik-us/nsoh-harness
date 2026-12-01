@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import shlex
 import shutil
@@ -51,6 +52,11 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
         return AdapterResult(False, diagnostics=parsed.diagnostics)
     doc = parsed.data["document"]
     cells = doc["cells"]
+    id_counts: dict[str, int] = {}
+    for cell in cells:
+        candidate_id = cell.get("id")
+        if isinstance(candidate_id, str) and candidate_id:
+            id_counts[candidate_id] = id_counts.get(candidate_id, 0) + 1
     if cell_index is not None and cell_id:
         return AdapterResult(False, diagnostics=["select a cell by index OR id, not both"])
     if cell_id:
@@ -100,7 +106,14 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
         output_types = [str(item.get("output_type", "unknown")) for item in outputs if isinstance(item, dict)]
         rows.extend([
             f"========== CELL {index} BEGIN ==========",
+            f"CELL_INDEX: {index}",
             f"CELL_ID: {cell.get('id') or '(no id)'}",
+            "CELL_SELECTOR_JSON: " + json.dumps(
+                {"cell_id": cell["id"]}
+                if isinstance(cell.get("id"), str) and cell.get("id") and id_counts.get(cell["id"]) == 1
+                else {"cell_index": index},
+                ensure_ascii=False, separators=(",", ":")
+            ),
             f"CELL_TYPE: {cell.get('cell_type')}",
             f"EXECUTION_COUNT: {cell.get('execution_count')}",
             f"SOURCE_LENGTH: {len(source)} characters",
@@ -117,7 +130,19 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
             f"========== CELL {index} END ==========",
             "",
         ])
-    return AdapterResult(True, output="\n".join(rows), data={"indices": selected, "total_cells": len(cells)})
+    cell_refs = []
+    if full_source:
+        for index in selected:
+            cell = cells[index]
+            cell_refs.append({
+                "index": index,
+                "id": cell.get("id") if isinstance(cell.get("id"), str)
+                      and id_counts.get(cell.get("id")) == 1 else None,
+                "source_sha256": hashlib.sha256(_cell_source(cell).encode("utf-8")).hexdigest(),
+            })
+    return AdapterResult(True, output="\n".join(rows), data={
+        "indices": selected, "total_cells": len(cells), "cell_refs": cell_refs,
+    })
 
 
 def replace_cell(path: Path, text: str, index: int | None, source: str,
@@ -134,11 +159,26 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
             ])
         target = matches[0]
     elif index is not None:
+        if isinstance(index, bool) or not isinstance(index, int):
+            return AdapterResult(False, diagnostics=["cell_index must be a zero-based integer"])
         if index < 0 or index >= len(doc["cells"]):
             return AdapterResult(False, diagnostics=[f"cell index out of range: {index}"])
         target = index
+    elif expected_source is not None:
+        # Resolve an omitted selector only from an exact, unique source match.
+        # Never guess "last cell" or choose among duplicate cells.
+        matches = [i for i, cell in enumerate(doc["cells"])
+                   if _cell_source(cell) == expected_source]
+        if len(matches) != 1:
+            return AdapterResult(False, diagnostics=[
+                f"cell selector omitted and expected_source matched {len(matches)} cells; "
+                "provide cell_id or cell_index explicitly"
+            ])
+        target = matches[0]
     else:
-        return AdapterResult(False, diagnostics=["a cell_index or cell_id is required"])
+        return AdapterResult(False, diagnostics=[
+            "a cell_id or cell_index is required; if omitted, exact expected_source must uniquely identify one cell"
+        ])
     current = _cell_source(doc["cells"][target])
     if expected_source is not None and current != expected_source:
         return AdapterResult(False, diagnostics=[
@@ -212,7 +252,9 @@ class NotebookAdapter(LanguageAdapter):
     def edit(self, path: Path, operation: dict) -> AdapterResult:
         try:
             raw_index = operation.get("cell_index")
-            index = int(raw_index) if raw_index is not None else None
+            if raw_index is not None and (isinstance(raw_index, bool) or not isinstance(raw_index, int)):
+                return AdapterResult(False, diagnostics=["cell_index must be a zero-based integer"])
+            index = raw_index
             cell_id = operation.get("cell_id")
             source = operation["source"]
             expected_source = operation.get("expected_source")
