@@ -318,6 +318,75 @@ def test_notebook_cell_edit_supports_stable_id_and_expected_source(tmp_path):
     assert "changed since it was read" in " ".join(stale.diagnostics)
 
 
+def test_notebook_selector_recovery_requires_one_exact_source_match():
+    from nsoh.tools.builtin import _resolve_notebook_cell_by_source
+
+    notebook = json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "first", "cell_type": "code", "metadata": {}, "source": "x = 1"},
+            {"id": "second", "cell_type": "code", "metadata": {}, "source": "y = 2"},
+        ],
+    })
+    index, error = _resolve_notebook_cell_by_source(notebook, "y = 2")
+    assert index == 1 and error is None
+
+    index, error = _resolve_notebook_cell_by_source(notebook, "z = 3")
+    assert index is None and "did not exactly match any cell" in error
+
+    duplicate = json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "first", "cell_type": "code", "metadata": {}, "source": "same"},
+            {"id": "second", "cell_type": "code", "metadata": {}, "source": "same"},
+        ],
+    })
+    index, error = _resolve_notebook_cell_by_source(duplicate, "same")
+    assert index is None and "matches 2 cells" in error
+    assert "first" in error and "second" in error
+
+
+def test_notebook_edit_recovers_missing_selector_safely(tmp_path, monkeypatch):
+    from nsoh.tools import builtin
+
+    notebook_path = tmp_path / "Class 1.ipynb"
+    notebook_path.write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "intro", "cell_type": "markdown", "metadata": {}, "source": "# Intro"},
+            {"id": "target", "cell_type": "code", "metadata": {}, "source": "x = 1",
+             "execution_count": None, "outputs": []},
+        ],
+    }), encoding="utf-8")
+    ws = SimpleNamespace(
+        sb=SimpleNamespace(path=tmp_path),
+        con=SimpleNamespace(sensitive_excludes=()),
+        index=SimpleNamespace(adapters=default_adapters()),
+        try_edits=lambda edits, title: {"edits": edits, "title": title},
+    )
+    ctx = ToolContext(ws, None, None, perms=SimpleNamespace(mode="ask"))
+    captured = {}
+
+    def fake_edit_result(result, title):
+        captured.update(result)
+        return builtin.ToolResult(True, "committed")
+
+    monkeypatch.setattr(builtin, "_edit_result", fake_edit_result)
+    result = builtin.edit_notebook_cell({
+        "path": "Class 1.ipynb",
+        "expected_source": "x = 1",
+        "source": "x = 2",
+        "title": "complete final cell",
+    }, ctx)
+
+    assert result.ok
+    assert "Selector recovered safely from exact expected_source: cell_index=1" in result.output
+    assert captured["edits"][0].replace_file is True
+    updated = json.loads(captured["edits"][0].replace)
+    assert updated["cells"][1]["source"] == "x = 2"
+    assert updated["cells"][0]["source"] == "# Intro"
+
+
 def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     path = tmp_path / "Class 1.ipynb"
     path.write_text(json.dumps({
