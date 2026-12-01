@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -578,11 +579,11 @@ def execute_language(a, ctx):
                 return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
             built = run_shell(compile_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
             if built.rc != 0:
-                return ToolResult(False, f"[{language}] compile failed\\n{built.output}", mutated=False)
+                return ToolResult(False, f"[{language}] compile failed\n{built.output}", mutated=False)
             result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
             iso = capability()
             return ToolResult(result.rc == 0,
-                f"[{language}] exit {result.rc} · {result.secs:.1f}s\\n{result.output}\\n[isolation] {iso.mode}: {iso.description}",
+                f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
                 mutated=False)
     elif language == "matlab":
         octave, matlab = shutil.which("octave"), shutil.which("matlab")
@@ -603,7 +604,7 @@ def execute_language(a, ctx):
     result = run_shell(command, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
     iso = capability()
     return ToolResult(result.rc == 0,
-        f"[{language}] exit {result.rc} · {result.secs:.1f}s\\n{result.output}\\n[isolation] {iso.mode}: {iso.description}",
+        f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
         mutated=False)
 
 
