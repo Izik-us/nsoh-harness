@@ -188,17 +188,19 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
         text, notes, total = assemble()
         if total <= budget_tokens:
             return text, notes
-        shrinkable = [s for s in secs if not s.essential and s.level < len(s.variants) - 1 and s.text]
-        if shrinkable:
-            section = min(shrinkable, key=lambda s: (s.priority, -est_tokens(s.text)))
-            section.level += 1
-            continue
-        droppable = [s for s in secs if not s.essential and s.text]
-        if droppable:
-            section = min(droppable, key=lambda s: (s.priority, -est_tokens(s.text)))
-            section.variants.append("")
-            section.labels.append("omitted to fit the window")
-            section.level += 1
+        # Compare every next reduction, including dropping a section already at its
+        # smallest variant. A global "shrink everything before dropping anything"
+        # pass can discard a high-priority short section while lower-priority
+        # sections still occupy the prompt at their final variants.
+        reducible = [s for s in secs if not s.essential and s.text]
+        if reducible:
+            section = min(reducible, key=lambda s: (s.priority, -est_tokens(s.text)))
+            if section.level < len(section.variants) - 1:
+                section.level += 1
+            else:
+                section.variants.append("")
+                section.labels.append("omitted to fit the window")
+                section.level += 1
             continue
         raise ContextBudgetError(
             f"mandatory context cannot fit the configured budget ({total} estimated tokens exceeds {budget_tokens})"
