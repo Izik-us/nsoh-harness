@@ -43,7 +43,8 @@ def _cell_source(cell: dict) -> str:
 
 
 def render_notebook(path: Path, text: str, cell_index: int | None = None,
-                    cell_id: str | None = None) -> AdapterResult:
+                    cell_id: str | None = None, start_cell: int = 0,
+                    max_cells: int = 10, preview_chars: int = 160) -> AdapterResult:
     """Render a notebook as explicit, lossless cell-delimited context for an agent."""
     parsed = parse_notebook(path, text)
     if not parsed.ok:
@@ -64,8 +65,13 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
             return AdapterResult(False, diagnostics=[f"cell index out of range: {cell_index}"])
         selected = [cell_index]
     else:
-        selected = list(range(len(cells)))
+        if start_cell < 0:
+            return AdapterResult(False, diagnostics=["start_cell must be zero or greater"])
+        if max_cells < 1 or max_cells > 40:
+            return AdapterResult(False, diagnostics=["max_cells must be between 1 and 40"])
+        selected = list(range(start_cell, min(len(cells), start_cell + max_cells)))
 
+    full_source = cell_index is not None or cell_id is not None
     metadata = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
     kernel = metadata.get("kernelspec", {}) if isinstance(metadata.get("kernelspec"), dict) else {}
     language_info = metadata.get("language_info", {}) if isinstance(metadata.get("language_info"), dict) else {}
@@ -76,8 +82,11 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
         f"KERNEL_LANGUAGE: {language}",
         f"TOTAL_CELLS: {len(cells)}",
         f"SELECTED_CELLS: {len(selected)}",
+        f"CELL_RANGE: {selected[0] if selected else start_cell}-{selected[-1] if selected else start_cell - 1} of {len(cells)}",
+        f"READ_MODE: {'FULL_SOURCE' if full_source else 'CELL_INVENTORY_WITH_PREVIEWS'}",
         "CELL_ORDER: zero-based order in the original notebook",
         "CELL_BOUNDARIES: explicit markers below; never merge adjacent cells",
+        "For complete cell text, call read_notebook again with that cell_id or cell_index.",
         "",
     ]
     for index in selected:
@@ -95,12 +104,14 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
             f"CELL_TYPE: {cell.get('cell_type')}",
             f"EXECUTION_COUNT: {cell.get('execution_count')}",
             f"SOURCE_LENGTH: {len(source)} characters",
+            f"SOURCE_TRUNCATED: {str(not full_source and len(source) > preview_chars).lower()}",
+            f"SOURCE_MODE: {'FULL' if full_source else 'PREVIEW'}",
             f"OUTPUT_COUNT: {len(outputs)}",
             f"OUTPUT_TYPES: {', '.join(output_types) if output_types else '(none)'}",
             f"CELL_METADATA_JSON: {json.dumps(cell_meta, ensure_ascii=False, sort_keys=True)}",
             "SOURCE_BEGIN:",
         ])
-        rows.append(source)
+        rows.append(source if full_source else source[:preview_chars])
         rows.extend([
             source_end,
             f"========== CELL {index} END ==========",
