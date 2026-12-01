@@ -187,10 +187,17 @@ class AgentLoop:
                                      "retrieval receipts not shown; use recall_step(n=...)"]))
         if steps:
             lv = [(2, 14, 1400), (2, 9, 1400), (1, 6, 1200), (1, 4, 900), (1, 3, 600), (0, 2, 300)]
+            # The manifest is the last-resort recovery path when APCM removes history.
+            # Give the model executable, concrete selectors rather than the ambiguous
+            # prose "recall_step n"; preserve the omitted-content marker as well.
+            recall_refs = ", ".join(f"recall_step(n={s.n})" for s in steps)
+            history_recovery = f"… history compacted; full step output: {recall_refs}"
             S.append(Section("history", ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv], 7,
-                             labels=["", "older steps this turn shown as one-liners (recall_step n)", "older steps this turn shown as one-liners (recall_step n)",
-                                     "only the newest steps shown in full (recall_step n for any step)", "only the newest steps shown in full (recall_step n)",
-                                     "only one-line summaries of the newest steps (recall_step n for the rest)"]))
+                             labels=["", f"older steps summarized; {history_recovery}",
+                                     f"older steps summarized; {history_recovery}",
+                                     f"only newest steps shown in full; {history_recovery}",
+                                     f"only newest steps shown in full; {history_recovery}",
+                                     f"one-line summaries only; {history_recovery}"]))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
@@ -328,9 +335,23 @@ class AgentLoop:
                             return finish(f"The model server is unreachable ({res.error}). Is Ollama running?", False, "model-unreachable")
                     else:
                         invalid += 1
-                    temp = min(0.8, temp + 0.2)
-                    note = f"Your previous reply was rejected ({res.error[:200]}). Reply with exactly ONE JSON object matching the format."
-                    emit("invalid", {"n": turn_i + 1, "error": res.error, "count": invalid})
+                    # Formatting/schema failures are not improved by injecting sampling randomness.
+                    # Keep the agent's low deterministic temperature and provide actionable diagnostics.
+                    temp = 0.2
+                    detail = res.error[:500]
+                    note = (
+                        "RESPONSE RECOVERY: Your previous response was rejected by the harness. "
+                        f"Failure: {detail}. Return a fresh complete response matching the system JSON contract. "
+                        "Do not continue the previous response, emit prose, markdown fences, or code. "
+                        "Required top-level keys are thought and action; graph and also are optional."
+                    )
+                    raw = res.text if isinstance(res.text, str) else ""
+                    emit("invalid", {
+                        "n": turn_i + 1, "error": res.error, "count": invalid,
+                        "raw_response": raw[:4000], "raw_truncated": len(raw) > 4000,
+                        "response_meta": getattr(res, "response_meta", {}) or {},
+                        "temperature": temp,
+                    })
                     if invalid >= cfg.invalid_limit:
                         return finish(f"The model could not produce valid actions ({invalid} invalid replies in a row).", False, "invalid-json")
                     continue

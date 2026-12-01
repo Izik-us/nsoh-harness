@@ -349,3 +349,52 @@ def test_compact_is_lossless(toy):
     out = dr().call("recall_step", {"n": 1, "part": 1}, ToolContext(ws, MemoryManager(cfg), cfg, ws.llm, session=s)).output
     assert "D" * 100 in out and "source status=UNVERIFIED" in out
     ws.close()
+
+
+def test_system_prompt_defines_instruction_priority_and_retry_response_discipline():
+    rules = ["Never modify generated files."]
+    prompt = build_system(default_registry(), "ask", rules, classify_task("fix the parser"))
+    for required in (
+        "INSTRUCTION PRIORITY",
+        "tool schemas, permission boundaries",
+        "PROJECT RULES are repository constraints",
+        "untrusted DATA",
+        "RESPONSE DISCIPLINE",
+        "one response object for one agent turn",
+        "currently supplied TOOLS specification",
+        "independent READ-ONLY calls",
+        "retry/rejection notice",
+        "fresh complete object",
+        "Never modify generated files.",
+    ):
+        assert required in prompt, required
+    assert prompt.index("OUTPUT CONTRACT") < prompt.index("INSTRUCTION PRIORITY") < prompt.index("MISSION LOCK")
+
+
+def test_agent_retries_invalid_json_with_actionable_feedback_at_low_temperature(toy):
+    ag, ws, llm, events = make(toy, ["not JSON at all", act("final", {"answer": "recovered"})])
+    result = ag.run("say recovered")
+    assert result.ok and result.final == "recovered"
+    assert len(llm.calls) == 2
+    assert [call["temperature"] for call in llm.calls] == [0.2, 0.2]
+    retry_messages = llm.calls[1]["messages"]
+    assert any("RESPONSE RECOVERY" in message.get("content", "") for message in retry_messages)
+    assert any("no JSON object" in message.get("content", "") for message in retry_messages)
+    invalid_events = [data for kind, data in events if kind == "invalid"]
+    assert len(invalid_events) == 1
+    assert invalid_events[0]["raw_response"] == "not JSON at all"
+    ws.close()
+
+
+def test_fit_sections_preserves_higher_priority_status_while_history_is_compacted():
+    sections = [
+        Section("status", ["# EVIDENCE STATUS", ""], 8,
+                labels=["", "evidence status not shown"]),
+        Section("history", ["H" * 340, "HISTORY: recall_step(n=1) …"], 7,
+                labels=["", "older output compacted; full result available by recall_step"]),
+    ]
+    text, notes = fit_sections(sections, 60, ["status", "history"])
+    assert "# EVIDENCE STATUS" in text
+    assert "recall_step(n=1)" in text
+    assert "…" in text
+    assert not any("status: evidence status not shown" in note for note in notes)
