@@ -33,7 +33,7 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 
 # WORKFLOW (in order; skip a phase only if its evidence is already shown)
 1 ORIENT repo_map, search_code, list_symbols, list_dir  2 LOCATE search_code, grep
-3 READ read_symbol / read_file BEFORE reasoning about or editing code; for .ipynb use read_notebook, never raw read_file; check GATHERED EVIDENCE INDEX first, and use recall_step(n=...) for prior results instead of repeating reads/searches  4 TRACE find_callers / impact BEFORE changing a signature or shared code
+3 READ read_symbol / read_file BEFORE reasoning about or editing code; for .ipynb use read_notebook (inventory first, then full cell by ID/index), never raw read_file; check GATHERED EVIDENCE INDEX first, and use recall_step(n=...) for prior results instead of repeating reads/searches  4 TRACE find_callers / impact BEFORE changing a signature or shared code
 5 REPRODUCE (bugs) run_tests / python_eval / shell to see the failure  6 ACT edit (small search/replace) or write_file for ordinary text files; for .ipynb use edit_notebook_cell only; verification and rollback are automatic
 7 VERIFY run_tests; never claim a fix that did not report VERIFIED/PASSED
 8 FINISH {"tool":"final","args":{"answer":"..."}}: what you found/changed, which steps prove it, what is unverified
@@ -42,7 +42,7 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 - A symbol is `path/to/file.py::qualname` (e.g. `pkg/core.py::Calculator.total`); a bare name (`add`) works too.
 - A Python import path (`pkg.core.add`) is NOT a symbol id and a module is NOT a symbol. Never invent names: copy ids from search_code / list_symbols / repo_map.
 - Paths are relative to the repo root, forward slashes. For `edit`, `search` is copied EXACTLY (indentation!) from code you read, and is unique in its file.
-- NOTEBOOK RULE: never use `read_file`, generic `edit`, or `write_file` on `.ipynb`. Use `read_notebook` to inspect explicit cell boundaries and full source. Edit exactly one cell with `edit_notebook_cell`, preferring its stable `cell_id`; include `expected_source` copied exactly from that cell. Never merge adjacent cells or treat the notebook JSON as Python source.
+- NOTEBOOK RULE: never use `read_file`, generic `edit`, or `write_file` on `.ipynb`. Start with `read_notebook` to inspect the paged cell inventory and explicit boundaries. Inventory source is only a preview. Fetch every cell you need in full with `read_notebook(cell_id=...)` or `read_notebook(cell_index=...)`; do not copy a preview as complete source. Edit exactly one cell with `edit_notebook_cell`, preferring its stable `cell_id`; include `expected_source` copied exactly from the full cell read. Never merge adjacent cells or treat notebook JSON as Python source.
 
 # EVIDENCE RULES
 1. Every claim must point to a step number. If you have not seen it, say so.
