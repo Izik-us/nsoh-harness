@@ -180,7 +180,7 @@ class AgentLoop:
             S.append(Section("editor", [f"# EDITOR CONTEXT\n{clip(editor, m)}" for m in (3000, 1500, 700, 400)], 6,
                              labels=["", "editor context shortened", "editor context shortened", "editor context cut to its first 400 chars"]))
         S.append(Section("status", [self.suff.block(),
-                                            "# EVIDENCE STATUS (compact)\\nUse GATHERED EVIDENCE INDEX before repeating reads; recover omitted details with recall_step(n=...)."],
+                                            "# EVIDENCE STATUS (compact)\nUse GATHERED EVIDENCE INDEX before repeating reads; recover omitted details with recall_step(n=...)."],
                              8, essential=True,
                              labels=["", "compact evidence status; detailed status omitted"]))
         gathered = self._retrieval_memory(steps)
