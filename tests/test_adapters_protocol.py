@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from nsoh.index.store import Index
 from nsoh.adapters.polyglot import CAdapter, CppAdapter, MatlabAdapter
 
-from nsoh.adapters.notebook import execute_notebook, parse_notebook, replace_cell
+from nsoh.adapters.notebook import execute_notebook, parse_notebook, render_notebook, replace_cell
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.reasoning.got import ThoughtGraph
 from nsoh.tools.registry import ToolContext
@@ -244,3 +244,111 @@ def test_octave_is_not_advertised_as_static_matlab_diagnostics(monkeypatch):
     result = adapter.diagnostics(Path("script.m"), "disp('this must not execute')")
     assert not result.ok
     assert "source() executes code" in " ".join(result.diagnostics)
+
+
+def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tmp_path):
+    long_source = "value = 1\n" + "value += 1\n" * 90
+    notebook = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {"kernelspec": {"language": "python", "name": "python3"}},
+        "cells": [
+            {"id": "intro", "cell_type": "markdown", "metadata": {},
+             "source": ["# Experiment\n", "Keep this separate."]},
+            {"id": "calculation", "cell_type": "code", "metadata": {"tags": ["important"]},
+             "source": long_source, "execution_count": 2, "outputs": []},
+        ],
+    }
+    path = tmp_path / "experiment.ipynb"
+    text = json.dumps(notebook)
+    path.write_text(text, encoding="utf-8")
+
+    parsed = parse_notebook(path, text)
+    assert parsed.ok
+    assert parsed.data["summary"][1]["source_length"] == len(long_source)
+    rendered = render_notebook(path, text)
+    assert rendered.ok
+    assert "========== CELL 0 BEGIN ==========" in rendered.output
+    assert "========== CELL 0 END ==========" in rendered.output
+    assert "========== CELL 1 BEGIN ==========" in rendered.output
+    assert "========== CELL 1 END ==========" in rendered.output
+    assert "CELL_ID: intro" in rendered.output
+    assert "CELL_ID: calculation" in rendered.output
+    assert "CELL_TYPE: markdown" in rendered.output
+    assert "CELL_TYPE: code" in rendered.output
+    assert "READ_MODE: CELL_INVENTORY_WITH_PREVIEWS" in rendered.output
+    assert "SOURCE_TRUNCATED: true" in rendered.output
+    assert long_source not in rendered.output
+
+    full_cell = render_notebook(path, text, cell_id="calculation")
+    assert full_cell.ok and "READ_MODE: FULL_SOURCE" in full_cell.output
+    assert long_source in full_cell.output
+
+    page = render_notebook(path, text, start_cell=1, max_cells=1)
+    assert page.ok and "CELL_RANGE: 1-1 of 2" in page.output
+
+
+def test_notebook_cell_edit_supports_stable_id_and_expected_source(tmp_path):
+    notebook = {
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"id": "target-cell", "cell_type": "code", "metadata": {},
+             "source": "x = 1", "execution_count": 1, "outputs": []},
+            {"id": "other-cell", "cell_type": "markdown", "metadata": {},
+             "source": "Leave me unchanged."},
+        ],
+    }
+    path = tmp_path / "stable.ipynb"
+    text = json.dumps(notebook)
+    path.write_text(text, encoding="utf-8")
+    adapter = detect_adapter(path)
+    result = adapter.edit(path, {
+        "cell_id": "target-cell", "source": "x = 2", "expected_source": "x = 1"
+    })
+    assert result.ok
+    updated = json.loads(result.data)
+    assert updated["cells"][0]["source"] == "x = 2"
+    assert updated["cells"][1]["source"] == "Leave me unchanged."
+
+    path.write_text(result.data, encoding="utf-8")
+    stale = adapter.edit(path, {
+        "cell_id": "target-cell", "source": "x = 3", "expected_source": "x = 1"
+    })
+    assert not stale.ok
+    assert "changed since it was read" in " ".join(stale.diagnostics)
+
+
+def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
+    path = tmp_path / "Class 1.ipynb"
+    path.write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{"id": "cell-a", "cell_type": "code", "metadata": {},
+                   "source": "print('hello')", "execution_count": None, "outputs": []}],
+    }), encoding="utf-8")
+    ws = SimpleNamespace(
+        sb=SimpleNamespace(path=tmp_path),
+        con=SimpleNamespace(sensitive_excludes=()),
+        index=SimpleNamespace(adapters=default_adapters()),
+    )
+    ctx = ToolContext(ws, None, None, perms=SimpleNamespace(mode="ask"))
+    registry = default_registry()
+
+    structured = registry.call("read_notebook", {"path": "Class 1.ipynb"}, ctx)
+    assert structured.ok
+    assert "========== CELL 0 BEGIN ==========" in structured.output
+    assert "CELL_ID: cell-a" in structured.output
+    assert "print('hello')" in structured.output
+    full_cell = registry.call("read_notebook", {"path": "Class 1.ipynb", "cell_id": "cell-a"}, ctx)
+    assert full_cell.ok and "SOURCE_MODE: FULL" in full_cell.output
+
+    raw = registry.call("read_file", {"path": "Class 1.ipynb"}, ctx)
+    assert not raw.ok and "read_notebook" in raw.output
+
+    generic = registry.call("edit", {"edits": [{
+        "file": "Class 1.ipynb", "search": "", "replace": "invalid raw notebook edit"
+    }]}, ctx)
+    assert not generic.ok and "edit_notebook_cell" in generic.output
+
+    notebook_tool = registry.tools["edit_notebook_cell"]
+    assert "expected_source" in notebook_tool.json_schema()["required"]
+    assert "cell_id" in notebook_tool.params and "cell_index" in notebook_tool.params

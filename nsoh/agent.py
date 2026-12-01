@@ -27,10 +27,10 @@ from .toolbook import ToolBook
 from .tools.registry import Registry, ToolContext, ToolResult
 from .util import clip, est_tokens
 
-LONG_OUT = ("shell", "run_tests", "python_eval")
+LONG_OUT = ("shell", "run_tests", "python_eval", "read_notebook")
 RETRIEVAL_TOOLS = {
     "find_callers", "find_callees", "grep", "impact", "list_dir", "list_symbols",
-    "overview", "reach", "read_file", "read_symbol", "repo_map", "retrieve",
+    "overview", "reach", "read_file", "read_symbol", "read_notebook", "repo_map", "retrieve",
     "search_code", "spec_check",
 }
 
