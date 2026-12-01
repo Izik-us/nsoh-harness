@@ -134,11 +134,26 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
             ])
         target = matches[0]
     elif index is not None:
+        if isinstance(index, bool) or not isinstance(index, int):
+            return AdapterResult(False, diagnostics=["cell_index must be a zero-based integer"])
         if index < 0 or index >= len(doc["cells"]):
             return AdapterResult(False, diagnostics=[f"cell index out of range: {index}"])
         target = index
+    elif expected_source is not None:
+        # Model fallback: resolve an omitted selector only from an exact, unique
+        # source match. Never guess "last cell" or choose among duplicates.
+        matches = [i for i, cell in enumerate(doc["cells"])
+                   if _cell_source(cell) == expected_source]
+        if len(matches) != 1:
+            return AdapterResult(False, diagnostics=[
+                f"cell selector omitted and expected_source matched {len(matches)} cells; "
+                "provide cell_id or cell_index explicitly"
+            ])
+        target = matches[0]
     else:
-        return AdapterResult(False, diagnostics=["a cell_index or cell_id is required"])
+        return AdapterResult(False, diagnostics=[
+            "a cell_id or cell_index is required; if omitted, exact expected_source must uniquely identify one cell"
+        ])
     current = _cell_source(doc["cells"][target])
     if expected_source is not None and current != expected_source:
         return AdapterResult(False, diagnostics=[
