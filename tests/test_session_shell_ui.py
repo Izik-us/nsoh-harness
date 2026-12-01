@@ -336,11 +336,16 @@ def test_ask_user_and_recall_step_tools(toy):
     sess.steps.append({"n": 3, "tool": "grep", "args": {}, "ok": True, "obs": "short", "display": "THE FULL OUTPUT " * 400, "thought": "", "secs": 0, "turn": 1})
     pages, part = "", 1
     while True:                                                    # v0.4: long outputs are served in pages, none is lost
-        out = reg.call("recall_step", {"n": 3, "part": part}, ctx).output
+        result = reg.call("recall_step", {"n": 3, "part": part}, ctx)
+        assert result.ok, result.output
+        out = result.output
         pages += out
-        if "end]" in out:
+        # Short outputs (including exactly PAGE_CHARS) are returned whole,
+        # without pagination metadata. Longer outputs carry a next-page or end marker.
+        if "end]" in out or "[page " not in out:
             break
         part += 1
+        assert part <= 100, "recall_step pagination did not terminate"
     assert pages.count("THE FULL OUTPUT") == 400
     ws.close()
 
