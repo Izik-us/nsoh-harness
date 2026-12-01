@@ -3,11 +3,29 @@ from __future__ import annotations
 
 import re
 import shutil
+from contextlib import contextmanager
 import subprocess
 import tempfile
 from pathlib import Path
 
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
+
+
+@contextmanager
+def _candidate_source(path: Path, text: str):
+    """Write proposed source beside the original so relative imports/includes resolve normally."""
+    candidate = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=Path(path).suffix,
+            prefix=".nsoh-check-", dir=str(Path(path).parent), delete=False,
+        ) as handle:
+            handle.write(text)
+            candidate = Path(handle.name)
+        yield candidate
+    finally:
+        if candidate is not None:
+            candidate.unlink(missing_ok=True)
 
 
 class RegexAdapter(LanguageAdapter):
@@ -42,13 +60,17 @@ class JavaScriptAdapter(RegexAdapter):
         if not node:
             return AdapterResult(False, unsupported=["diagnostics"],
                                  diagnostics=["NOT RUN - Node.js is unavailable"])
-        with tempfile.TemporaryDirectory(prefix="nsoh-js-") as td:
-            p = Path(td) / path.name
-            p.write_text(text, encoding="utf-8")
-            proc = subprocess.run([node, "--check", str(p)], capture_output=True, text=True, timeout=30)
-        return AdapterResult(proc.returncode == 0,
-                             proc.stdout.strip() or proc.stderr.strip(),
-                             diagnostics=[] if proc.returncode == 0 else [proc.stderr.strip()])
+        try:
+            with _candidate_source(path, text) as candidate:
+                proc = subprocess.run([node, "--check", str(candidate)],
+                                      capture_output=True, text=True, timeout=30, check=False)
+        except subprocess.TimeoutExpired:
+            return AdapterResult(False, "NOT RUN - Node.js diagnostics timed out", diagnostics=["timeout"])
+        except OSError as exc:
+            return AdapterResult(False, diagnostics=[f"cannot run Node.js diagnostics: {exc}"])
+        output = (proc.stdout or "") + (proc.stderr or "")
+        return AdapterResult(proc.returncode == 0, output.strip(),
+                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"Node exited {proc.returncode}"])
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         node = shutil.which("node")
@@ -87,13 +109,17 @@ class TypeScriptAdapter(JavaScriptAdapter):
         if not tsc:
             return AdapterResult(False, "NOT RUN - TypeScript compiler is unavailable",
                                  unsupported=["diagnostics"], diagnostics=["tsc executable not found"])
-        with tempfile.TemporaryDirectory(prefix="nsoh-ts-") as td:
-            p = Path(td) / path.name
-            p.write_text(text, encoding="utf-8")
-            proc = subprocess.run([tsc, "--pretty", "false", "--noEmit", str(p)],
-                                  capture_output=True, text=True, timeout=60)
-        return AdapterResult(proc.returncode == 0, proc.stdout or proc.stderr,
-                             diagnostics=[] if proc.returncode == 0 else [proc.stdout or proc.stderr])
+        try:
+            with _candidate_source(path, text) as candidate:
+                proc = subprocess.run([tsc, "--pretty", "false", "--noEmit", str(candidate)],
+                                      capture_output=True, text=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            return AdapterResult(False, "NOT RUN - TypeScript diagnostics timed out", diagnostics=["timeout"])
+        except OSError as exc:
+            return AdapterResult(False, diagnostics=[f"cannot run TypeScript diagnostics: {exc}"])
+        output = (proc.stdout or "") + (proc.stderr or "")
+        return AdapterResult(proc.returncode == 0, output.strip(),
+                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"tsc exited {proc.returncode}"])
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         runner = shutil.which("tsx") or shutil.which("ts-node")
@@ -145,14 +171,18 @@ class CAdapter(LanguageAdapter):
         compiler = shutil.which("clang") or shutil.which("gcc")
         if not compiler:
             return AdapterResult(False, "NOT RUN - C compiler unavailable",
-                                 diagnostics=["clang/gcc executable not found"])
-        with tempfile.TemporaryDirectory(prefix="nsoh-c-") as td:
-            p = Path(td) / path.name
-            p.write_text(text, encoding="utf-8")
-            proc = subprocess.run([compiler, "-fsyntax-only", str(p)],
-                                  capture_output=True, text=True, timeout=60)
-        return AdapterResult(proc.returncode == 0, proc.stdout or proc.stderr,
-                             diagnostics=[] if proc.returncode == 0 else [proc.stderr or proc.stdout])
+                                 unsupported=["diagnostics"], diagnostics=["clang/gcc executable not found"])
+        try:
+            with _candidate_source(path, text) as candidate:
+                proc = subprocess.run([compiler, "-I", str(path.parent), "-fsyntax-only", str(candidate)],
+                                      capture_output=True, text=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            return AdapterResult(False, "NOT RUN - C diagnostics timed out", diagnostics=["timeout"])
+        except OSError as exc:
+            return AdapterResult(False, diagnostics=[f"cannot run C diagnostics: {exc}"])
+        output = (proc.stdout or "") + (proc.stderr or "")
+        return AdapterResult(proc.returncode == 0, output.strip(),
+                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"compiler exited {proc.returncode}"])
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         compiler = shutil.which("clang") or shutil.which("gcc")
@@ -216,14 +246,18 @@ class CppAdapter(CAdapter):
         compiler = shutil.which("clang++") or shutil.which("g++")
         if not compiler:
             return AdapterResult(False, "NOT RUN - C++ compiler unavailable",
-                                 diagnostics=["clang++/g++ executable not found"])
-        with tempfile.TemporaryDirectory(prefix="nsoh-cpp-") as td:
-            p = Path(td) / path.name
-            p.write_text(text, encoding="utf-8")
-            proc = subprocess.run([compiler, "-fsyntax-only", str(p)],
-                                  capture_output=True, text=True, timeout=60)
-        return AdapterResult(proc.returncode == 0, proc.stdout or proc.stderr,
-                             diagnostics=[] if proc.returncode == 0 else [proc.stderr or proc.stdout])
+                                 unsupported=["diagnostics"], diagnostics=["clang++/g++ executable not found"])
+        try:
+            with _candidate_source(path, text) as candidate:
+                proc = subprocess.run([compiler, "-I", str(path.parent), "-fsyntax-only", str(candidate)],
+                                      capture_output=True, text=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            return AdapterResult(False, "NOT RUN - C++ diagnostics timed out", diagnostics=["timeout"])
+        except OSError as exc:
+            return AdapterResult(False, diagnostics=[f"cannot run C++ diagnostics: {exc}"])
+        output = (proc.stdout or "") + (proc.stderr or "")
+        return AdapterResult(proc.returncode == 0, output.strip(),
+                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"compiler exited {proc.returncode}"])
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         compiler = shutil.which("clang++") or shutil.which("g++")
@@ -270,9 +304,7 @@ class MatlabAdapter(RegexAdapter):
                                  unsupported=["diagnostics"],
                                  diagnostics=["Octave source() executes code and is not used as a syntax-only checker"])
         try:
-            with tempfile.TemporaryDirectory(prefix="nsoh-matlab-check-") as td:
-                candidate = Path(td) / (path.stem + ".m")
-                candidate.write_text(text, encoding="utf-8")
+            with _candidate_source(path, text) as candidate:
                 escaped = str(candidate).replace("\\", "/").replace("'", "''")
                 proc = subprocess.run(
                     [matlab, "-batch", f"checkcode('{escaped}')"],
