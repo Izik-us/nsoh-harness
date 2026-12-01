@@ -216,7 +216,7 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
         if droppable:
             section = min(droppable, key=lambda s: (s.priority, -est_tokens(s.text)))
             section.variants.append("")
-            section.labels.append("omitted to fit the window")
+            section.labels.append((section.label() + "; " if section.label() else "") + "content omitted to fit; recover full output with the listed recall_step reference")
             section.level += 1
             continue
         raise ContextBudgetError(
