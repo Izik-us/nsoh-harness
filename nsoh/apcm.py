@@ -487,6 +487,18 @@ class Sufficiency:
             row.append("all required evidence gathered: you may finish when the task is done")
         return "\n".join(row)
 
+    def compact_block(self) -> str:
+        """Minimal actionable status for prompts with very little context headroom."""
+        have, miss = self.assess()
+        rows = ["# EVIDENCE STATUS (compact)"]
+        if have:
+            rows.append("have: " + ", ".join(have))
+        if miss:
+            rows.append("next: " + ", ".join(miss))
+        else:
+            rows.append("requirements met")
+        return "\n".join(rows)
+
     def finish_gate(self) -> str:
         """Message when the model tries to finish after editing without running tests ('' = fine)."""
         if self.policy.readonly or self.last_edit_idx < 0 or self._have("verify"):
