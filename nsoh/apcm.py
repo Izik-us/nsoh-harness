@@ -160,16 +160,25 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
     """Fit content and its omission manifest without slicing structured or mandatory sections."""
     if budget_tokens <= 0:
         raise ContextBudgetError("mandatory context cannot fit: no prompt budget remains")
-    secs = [s for s in sections if s.variants]
-    for section in secs:
+    # Work on private copies: fitting is a pure presentation operation and must
+    # not mutate the caller's section definitions across retries or prompt turns.
+    secs = []
+    for source in sections:
+        if not source.variants:
+            continue
         pairs = []
-        for i, variant in enumerate(section.variants):
-            label = section.labels[i] if i < len(section.labels) else ""
+        for i, variant in enumerate(source.variants):
+            label = source.labels[i] if i < len(source.labels) else ""
             if not pairs or pairs[-1][0] != variant:
                 pairs.append((variant, label))
-        section.variants = [variant for variant, _ in pairs]
-        section.labels = [label for _, label in pairs]
-        section.level = 0
+        secs.append(Section(
+            source.name,
+            [variant for variant, _ in pairs],
+            source.priority,
+            source.essential,
+            [label for _, label in pairs],
+            0,
+        ))
 
     names = order or [s.name for s in secs]
     by = {s.name: s for s in secs}
@@ -194,16 +203,21 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
         # sections still occupy the prompt at their final variants.
         # Essential sections may still move to a smaller, non-empty variant;
         # they are protected from omission, not from compaction.
-        reducible = [s for s in secs if s.text and
-                     (s.level < len(s.variants) - 1 or not s.essential)]
-        if reducible:
-            section = min(reducible, key=lambda s: (s.priority, -est_tokens(s.text)))
-            if section.level < len(section.variants) - 1:
-                section.level += 1
-            else:
-                section.variants.append("")
-                section.labels.append("omitted to fit the window")
-                section.level += 1
+        # First compact every section that has a smaller declared variant.
+        # Only after all such reductions are exhausted may optional sections be
+        # omitted. Otherwise a low-priority history section can be deleted while
+        # a higher-priority status section is still unnecessarily verbose.
+        compactable = [s for s in secs if s.text and s.level < len(s.variants) - 1]
+        if compactable:
+            section = min(compactable, key=lambda s: (s.priority, -est_tokens(s.text)))
+            section.level += 1
+            continue
+        droppable = [s for s in secs if s.text and not s.essential]
+        if droppable:
+            section = min(droppable, key=lambda s: (s.priority, -est_tokens(s.text)))
+            section.variants.append("")
+            section.labels.append("omitted to fit the window")
+            section.level += 1
             continue
         raise ContextBudgetError(
             f"mandatory context cannot fit the configured budget ({total} estimated tokens exceeds {budget_tokens})"
