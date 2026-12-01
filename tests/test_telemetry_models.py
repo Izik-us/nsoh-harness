@@ -109,3 +109,29 @@ def test_model_manager(server):
     pulled = mm.ensure("other:7b", auto_pull=True)
     assert pulled["ready"]
     assert not ModelManager("http://127.0.0.1:9").ensure("x")["ready"]
+
+
+def test_stream_without_done_is_rejected_and_keeps_diagnostics():
+    llm = OllamaLLM("model")
+    llm._post = lambda *args, **kwargs: {
+        "message": {"content": '{"thought":"partial"'},
+        "_stream_complete": False,
+        "done": None,
+        "eval_count": 17,
+    }
+    r = llm.chat([{"role": "user", "content": "x"}], schema=SCHEMA, temperature=0.2, on_token=lambda _: None)
+    assert not r.ok
+    assert "incomplete generation" in r.error
+    assert r.text == '{"thought":"partial"'
+    assert r.response_meta["stream_complete"] is False
+    assert r.response_meta["eval_count"] == 17
+
+
+def test_schema_failure_is_distinguished_from_json_extraction_failure():
+    llm = OllamaLLM("model")
+    llm._post = lambda *args, **kwargs: {"message": {"content": '{"thought":"missing action"}'}, "done": True}
+    r = llm.chat([{"role": "user", "content": "x"}], schema=SCHEMA)
+    assert not r.ok
+    assert "schema validation failed" in r.error
+    assert "$.action: missing" in r.error
+    assert r.response_meta["done"] is True
