@@ -179,8 +179,10 @@ class AgentLoop:
         if editor:
             S.append(Section("editor", [f"# EDITOR CONTEXT\n{clip(editor, m)}" for m in (3000, 1500, 700, 400)], 6,
                              labels=["", "editor context shortened", "editor context shortened", "editor context cut to its first 400 chars"]))
-        S.append(Section("status", [self.suff.block(), ""], 8, essential=True,
-                         labels=["", "evidence status not shown"]))
+        S.append(Section("status", [self.suff.block(),
+                                            "# EVIDENCE STATUS (compact)\\nUse GATHERED EVIDENCE INDEX before repeating reads; recover omitted details with recall_step(n=...)."],
+                             8, essential=True,
+                             labels=["", "compact evidence status; detailed status omitted"]))
         gathered = self._retrieval_memory(steps)
         if gathered:
             S.append(Section("gathered", [gathered, clip(gathered, 1800), ""], 9,
@@ -406,7 +408,7 @@ class AgentLoop:
                         # hide the evidence behind another warning. The tool is never re-executed.
                         obs = (f"[DUPLICATE REQUEST #{repeats}] {tool} with these exact arguments "
                                f"already ran at step {k}; nothing has changed since. "
-                               f"Replaying its cached result (no tool rerun).\n"
+                               f"replaying its cached result (no tool rerun).\n"
                                f"{p_obs}")
                         disp, cached = p_disp, k
                         note = (f"DUPLICATE RECOVERY: {tool} with these exact arguments already ran at step {k}. "
