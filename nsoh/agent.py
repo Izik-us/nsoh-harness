@@ -328,9 +328,23 @@ class AgentLoop:
                             return finish(f"The model server is unreachable ({res.error}). Is Ollama running?", False, "model-unreachable")
                     else:
                         invalid += 1
-                    temp = min(0.8, temp + 0.2)
-                    note = f"Your previous reply was rejected ({res.error[:200]}). Reply with exactly ONE JSON object matching the format."
-                    emit("invalid", {"n": turn_i + 1, "error": res.error, "count": invalid})
+                    # Formatting/schema failures are not improved by injecting sampling randomness.
+                    # Keep the agent's low deterministic temperature and provide actionable diagnostics.
+                    temp = 0.2
+                    detail = res.error[:500]
+                    note = (
+                        "RESPONSE RECOVERY: Your previous response was rejected by the harness. "
+                        f"Failure: {detail}. Return a fresh complete response matching the system JSON contract. "
+                        "Do not continue the previous response, emit prose, markdown fences, or code. "
+                        "Required top-level keys are thought and action; graph and also are optional."
+                    )
+                    raw = res.text if isinstance(res.text, str) else ""
+                    emit("invalid", {
+                        "n": turn_i + 1, "error": res.error, "count": invalid,
+                        "raw_response": raw[:4000], "raw_truncated": len(raw) > 4000,
+                        "response_meta": getattr(res, "response_meta", {}) or {},
+                        "temperature": temp,
+                    })
                     if invalid >= cfg.invalid_limit:
                         return finish(f"The model could not produce valid actions ({invalid} invalid replies in a row).", False, "invalid-json")
                     continue
