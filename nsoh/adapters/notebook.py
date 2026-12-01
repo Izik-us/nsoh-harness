@@ -100,7 +100,7 @@ class NotebookAdapter(LanguageAdapter):
     def capabilities(self) -> dict[str, bool]:
         return {"parse": True, "symbols": True, "diagnostics": True,
                 "format": False, "execute": bool(shutil.which("jupyter")),
-                "edit": True, "notebook": True}
+                "edit": False, "notebook": True}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
         return parse_notebook(path, text)
