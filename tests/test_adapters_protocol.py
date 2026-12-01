@@ -2,6 +2,10 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+
+from nsoh.index.store import Index
+from nsoh.adapters.polyglot import CAdapter, CppAdapter, MatlabAdapter
 
 from nsoh.adapters.notebook import execute_notebook, parse_notebook, replace_cell
 from nsoh.adapters.registry import detect_adapter
@@ -133,3 +137,50 @@ def test_isolation_status_is_explicit(monkeypatch):
     assert cap.mode in {"job-object", "bwrap", "firejail", "sandbox-exec", "policy-only"}
     assert isinstance(cap.available, bool)
     assert cap.description
+
+
+def test_index_discovers_non_python_adapter_symbols(tmp_path):
+    (tmp_path / "app.js").write_text("export function total(xs) { return xs.length; }\\n")
+    (tmp_path / "main.c").write_text("int add(int a, int b) { return a + b; }\\n")
+    (tmp_path / "script.m").write_text("function y = twice(x)\\ny = x * 2;\\nend\\n")
+    index = Index(tmp_path, tmp_path / ".nsoh-index.db")
+    try:
+        stats = index.update()
+        assert stats["language_files"] == 3
+        assert stats["language_symbols"] >= 3
+        assert {index.language_files[p]["language"] for p in index.language_files} == {
+            "javascript", "c", "matlab"
+        }
+        assert any(s.name == "total" for s in index.language_symbols["app.js"])
+    finally:
+        index.close()
+
+
+def test_c_and_cpp_format_capability_matches_implemented_formatter(monkeypatch, tmp_path):
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
+                        lambda name: "/usr/bin/clang-format" if name == "clang-format" else None)
+    def fake_run(args, **kwargs):
+        return SimpleNamespace(returncode=0, stdout="int main() {}\\n", stderr="")
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    for adapter in (CAdapter(), CppAdapter()):
+        assert adapter.capabilities()["format"] is True
+        result = adapter.format(tmp_path / "main.c", "int main(){}")
+        assert result.ok and result.output == "int main() {}\\n"
+
+
+def test_matlab_diagnostics_validate_proposed_text_not_stale_file(monkeypatch, tmp_path):
+    original = tmp_path / "script.m"
+    original.write_text("this is stale invalid content")
+    observed = {}
+    monkeypatch.setattr("nsoh.adapters.polyglot.shutil.which",
+                        lambda name: "/usr/bin/octave" if name == "octave" else None)
+    def fake_run(args, **kwargs):
+        candidate = Path(args[-1].split("source('", 1)[1].rsplit("')", 1)[0])
+        observed["source"] = candidate.read_text(encoding="utf-8")
+        observed["path"] = candidate
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    result = MatlabAdapter().diagnostics(original, "function y = good(x)\\ny = x;\\nend")
+    assert result.ok
+    assert "function y = good" in observed["source"]
+    assert observed["path"] != original
