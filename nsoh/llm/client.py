@@ -82,7 +82,10 @@ def extract_json(text: str) -> Any:
     if fenced:
         t = fenced.group(1).strip()
     try:
-        return json.loads(t)
+        parsed = json.loads(t)
+        if not isinstance(parsed, dict):
+            raise ValueError("agent response must be a JSON object")
+        return parsed
     except json.JSONDecodeError as whole_error:
         start = t.find("{")
         if start < 0:
