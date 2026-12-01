@@ -70,7 +70,7 @@ def test_duplicate_read_points_to_gathered_result_and_recall(toy):
     repeated = llm.calls[2]["messages"][1]["content"]
     assert res.ok and res.stopped == "final"
     assert "GATHERED EVIDENCE INDEX" in repeated and "pkg/core.py" in repeated
-    assert "recall_step(n=1)" in repeated and "Do not reread it" in repeated
+    assert "recall_step(n=1)" in repeated and "DUPLICATE RECOVERY" in repeated
     assert "DUPLICATE REQUEST" in res.steps[1].obs
     assert "replaying its cached result" in res.steps[1].obs
     assert "return a - b" in res.steps[1].obs
