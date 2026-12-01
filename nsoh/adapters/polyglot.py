@@ -251,8 +251,9 @@ class MatlabAdapter(RegexAdapter):
     extensions = (".m",)
 
     def capabilities(self) -> dict[str, bool]:
-        runtime = shutil.which("matlab") or shutil.which("octave")
-        return {"parse": True, "symbols": True, "diagnostics": bool(runtime),
+        matlab = shutil.which("matlab")
+        runtime = matlab or shutil.which("octave")
+        return {"parse": True, "symbols": True, "diagnostics": bool(matlab),
                 "format": False, "execute": bool(runtime), "edit": True, "notebook": False}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
@@ -263,28 +264,27 @@ class MatlabAdapter(RegexAdapter):
         return AdapterResult(True, symbols=symbols)
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
-        octave = shutil.which("octave")
-        if not octave:
-            return AdapterResult(False, "NOT RUN - MATLAB/Octave runtime unavailable",
-                                 unsupported=["diagnostics"], diagnostics=["octave executable not found"])
-        # Validate the proposed buffer, never the potentially stale workspace file.
+        matlab = shutil.which("matlab")
+        if not matlab:
+            return AdapterResult(False, "NOT RUN - static MATLAB diagnostics require MATLAB checkcode",
+                                 unsupported=["diagnostics"],
+                                 diagnostics=["Octave source() executes code and is not used as a syntax-only checker"])
         try:
             with tempfile.TemporaryDirectory(prefix="nsoh-matlab-check-") as td:
                 candidate = Path(td) / (path.stem + ".m")
                 candidate.write_text(text, encoding="utf-8")
                 escaped = str(candidate).replace("\\", "/").replace("'", "''")
                 proc = subprocess.run(
-                    [octave, "--quiet", "--eval", f"source('{escaped}')"],
-                    capture_output=True, text=True, timeout=60, check=False,
+                    [matlab, "-batch", f"checkcode('{escaped}')"],
+                    capture_output=True, text=True, timeout=90, check=False,
                 )
         except subprocess.TimeoutExpired:
-            return AdapterResult(False, "NOT RUN - MATLAB/Octave diagnostics timed out",
-                                 diagnostics=["timeout"])
+            return AdapterResult(False, "NOT RUN - MATLAB diagnostics timed out", diagnostics=["timeout"])
         except OSError as exc:
-            return AdapterResult(False, diagnostics=[f"cannot run Octave diagnostics: {exc}"])
+            return AdapterResult(False, diagnostics=[f"cannot run MATLAB diagnostics: {exc}"])
         output = (proc.stdout or "") + (proc.stderr or "")
         return AdapterResult(proc.returncode == 0, output.strip(),
-                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"Octave exited {proc.returncode}"])
+                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"MATLAB exited {proc.returncode}"])
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         octave = shutil.which("octave")
