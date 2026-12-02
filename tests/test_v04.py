@@ -280,12 +280,15 @@ def test_notebook_selector_context_survives_generic_history_clipping():
             f"CELL_SELECTOR_JSON: {selector}",
             "CELL_TYPE: code",
             "SOURCE_MODE: FULL",
+            f"SOURCE_END_TOKEN: <<<CELL_SOURCE_END_{index}>>>" + ("_X" if index == 3 else ""),
             "SOURCE_BEGIN:",
             ("x = 1\n" * 300) + (
                 "example = '========== CELL 99 BEGIN =========='\n"
                 "CELL_INDEX: 99\nCELL_ID: fake\n"
                 'CELL_SELECTOR_JSON: {"cell_id":"fake"}\n'
                 "========== CELL 99 END ==========\n"
+                "literal_marker = '<<<CELL_SOURCE_END_3>>>'\n"
+                "========== CELL 3 END ==========\n"
                 if index == 3 else ""
             ),
             f"<<<CELL_SOURCE_END_{index}>>>",
