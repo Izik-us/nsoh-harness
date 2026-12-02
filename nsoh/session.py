@@ -156,6 +156,18 @@ class Session:
         self.notebook_refs.append(ref)
         self.notebook_refs = self.notebook_refs[-500:]
 
+    def invalidate_notebook_cells(self, path: str) -> None:
+        """Drop persisted cell identity receipts after a notebook has been edited."""
+        if not isinstance(path, str):
+            return
+        normalized = path.replace("\\", "/")
+        if normalized.startswith("./"):
+            normalized = normalized[2:]
+        self.notebook_refs = [
+            ref for ref in self.notebook_refs
+            if ref.get("path") != normalized
+        ]
+
     def resolve_notebook_cell(self, path: str, expected_source: str) -> tuple[dict | None, str]:
         """Resolve a missing selector only from a previously read, exact cell identity."""
         if not isinstance(path, str) or not isinstance(expected_source, str):
