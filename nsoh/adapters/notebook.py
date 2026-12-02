@@ -152,6 +152,7 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
             f"OUTPUT_COUNT: {len(outputs)}",
             f"OUTPUT_TYPES: {', '.join(output_types) if output_types else '(none)'}",
             f"CELL_METADATA_JSON: {json.dumps(cell_meta, ensure_ascii=False, sort_keys=True)}",
+            f"SOURCE_END_TOKEN: {source_end}",
             "SOURCE_BEGIN:",
         ])
         rows.append(source if full_source else source[:preview_chars])
