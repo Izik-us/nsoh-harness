@@ -180,7 +180,7 @@ def test_windows_heredoc_is_dispatched_to_bash_not_cmd(tmp_path, monkeypatch):
         shell_module.subprocess, "Popen",
         lambda *args, **kwargs: (calls.append((args, kwargs)) or Process()),
     )
-    command = "cat <<'EOF' > notebook.ipynb\\n{}\\nEOF"
+    command = "cat <<'EOF' > notebook.ipynb\n{}\nEOF"
     result = run_shell(command, tmp_path)
     assert result.rc == 0 and "created" in result.output
     assert calls[0][0][0].endswith("bash.exe")
@@ -196,7 +196,7 @@ def test_windows_heredoc_fails_clearly_when_bash_is_unavailable(tmp_path, monkey
     monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
     monkeypatch.setattr(shell_module.shutil, "which", lambda name: None)
     monkeypatch.setattr(shell_module.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
-    result = run_shell("cat <<EOF\\ncontent\\nEOF", tmp_path)
+    result = run_shell("cat <<EOF\ncontent\nEOF", tmp_path)
     assert result.rc == 127
     assert "Bash was not found" in result.output
     assert calls == []
@@ -205,7 +205,7 @@ def test_windows_heredoc_fails_clearly_when_bash_is_unavailable(tmp_path, monkey
 def test_heredoc_detection_ignores_quoted_text():
     from nsoh.shell import _requires_bash_heredoc
 
-    assert _requires_bash_heredoc("cat <<EOF\\ntext\\nEOF")
+    assert _requires_bash_heredoc("cat <<EOF\ntext\nEOF")
     assert not _requires_bash_heredoc("echo 'literal << token'")
     assert not _requires_bash_heredoc('echo "literal << token"')
 
