@@ -160,16 +160,25 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
     """Fit content and its omission manifest without slicing structured or mandatory sections."""
     if budget_tokens <= 0:
         raise ContextBudgetError("mandatory context cannot fit: no prompt budget remains")
-    secs = [s for s in sections if s.variants]
-    for section in secs:
+    # Work on private copies: fitting is a pure presentation operation and must
+    # not mutate the caller's section definitions across retries or prompt turns.
+    secs = []
+    for source in sections:
+        if not source.variants:
+            continue
         pairs = []
-        for i, variant in enumerate(section.variants):
-            label = section.labels[i] if i < len(section.labels) else ""
+        for i, variant in enumerate(source.variants):
+            label = source.labels[i] if i < len(source.labels) else ""
             if not pairs or pairs[-1][0] != variant:
                 pairs.append((variant, label))
-        section.variants = [variant for variant, _ in pairs]
-        section.labels = [label for _, label in pairs]
-        section.level = 0
+        secs.append(Section(
+            source.name,
+            [variant for variant, _ in pairs],
+            source.priority,
+            source.essential,
+            [label for _, label in pairs],
+            0,
+        ))
 
     names = order or [s.name for s in secs]
     by = {s.name: s for s in secs}
@@ -179,8 +188,11 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
         notes = [
             f"{s.name}: {s.label() or ('omitted to fit the window' if not s.text else f'reduced (level {s.level})')}"
             for s in secs if s.level > 0
+            # A compact history block that already carries exact recall_step selectors
+            # is self-describing; duplicating its long label in the manifest wastes budget.
+            and not (s.name == "history" and "recall_step(n=" in s.text)
         ]
-        manifest = manifest_block(notes)
+        manifest = manifest_block(notes, budget_tokens=max(0, budget_tokens - est_tokens(text)))
         full = "\n\n".join(part for part in (text, manifest) if part)
         return text, notes, est_tokens(full)
 
@@ -192,24 +204,78 @@ def fit_sections(sections: list[Section], budget_tokens: int, order: list[str] |
         # smallest variant. A global "shrink everything before dropping anything"
         # pass can discard a high-priority short section while lower-priority
         # sections still occupy the prompt at their final variants.
-        reducible = [s for s in secs if not s.essential and s.text]
-        if reducible:
-            section = min(reducible, key=lambda s: (s.priority, -est_tokens(s.text)))
-            if section.level < len(section.variants) - 1:
-                section.level += 1
-            else:
-                section.variants.append("")
-                section.labels.append("omitted to fit the window")
-                section.level += 1
+        # Essential sections may still move to a smaller, non-empty variant;
+        # they are protected from omission, not from compaction.
+        # First compact every section that has a smaller declared variant.
+        # Only after all such reductions are exhausted may optional sections be
+        # omitted. Otherwise a low-priority history section can be deleted while
+        # a higher-priority status section is still unnecessarily verbose.
+        compactable = [s for s in secs if s.text and s.level < len(s.variants) - 1]
+        if compactable:
+            section = min(compactable, key=lambda s: (s.priority, -est_tokens(s.text)))
+            section.level += 1
+            continue
+        droppable = [s for s in secs if s.text and not s.essential]
+        if droppable:
+            section = min(droppable, key=lambda s: (s.priority, -est_tokens(s.text)))
+            section.variants.append("")
+            section.labels.append((section.label() + "; " if section.label() else "") + "content omitted to fit; recover full output with the listed recall_step reference")
+            section.level += 1
             continue
         raise ContextBudgetError(
             f"mandatory context cannot fit the configured budget ({total} estimated tokens exceeds {budget_tokens})"
         )
 
 
-def manifest_block(notes: list[str], extra: list[str] | None = None) -> str:
-    rows = list(extra or []) + notes
-    return ("# CONTEXT MANIFEST (what you can NOT see right now, and how to get it)\n" + "\n".join(f"- {r}" for r in rows)) if rows else ""
+def manifest_block(notes: list[str], extra: list[str] | None = None,
+                  budget_tokens: int | None = None) -> str:
+    """Render recovery metadata within its own token allowance.
+
+    The manifest is secondary to the task, evidence and instructions. It must never
+    make otherwise-fitting mandatory prompt content fail to fit.
+    """
+    rows = list(extra or []) + list(notes)
+    if not rows:
+        return ""
+
+    priority = ("history:", "gathered:", "status:", "editor:", "cards:", "conversation:")
+    rows.sort(key=lambda row: next((i for i, prefix in enumerate(priority) if row.startswith(prefix)),
+                                  len(priority)))
+
+    compact = []
+    for raw in rows:
+        row = " ".join(str(raw).split())
+        section, sep, detail = row.partition(":")
+        if section in {"history", "gathered"}:
+            refs = list(dict.fromkeys(re.findall(r"recall_step\(n=\d+\)", row)))
+            if refs:
+                row = f"{section}: " + ", ".join(refs)
+            else:
+                row = f"{section}: recover the full result with recall_step(n=<step>)"
+        elif section == "status":
+            # The status section itself remains in the prompt in compact form.
+            row = "status: detailed status shortened"
+        elif sep:
+            detail = detail.split("; content omitted", 1)[0]
+            row = f"{section}: {detail[:72]}".rstrip()
+        if len(row) > 220:
+            row = row[:217].rstrip() + "..."
+        if row not in compact:
+            compact.append(row)
+    compact = compact[:6]
+
+    header = "# CONTEXT MANIFEST (recovery paths)"
+    if budget_tokens is None:
+        return header + "\n" + "\n".join(f"- {row}" for row in compact)
+
+    if budget_tokens <= est_tokens(header):
+        return ""
+    selected = []
+    for row in compact:
+        candidate = header + "\n" + "\n".join(f"- {item}" for item in selected + [row])
+        if est_tokens(candidate) <= budget_tokens:
+            selected.append(row)
+    return header + ("\n" + "\n".join(f"- {row}" for row in selected) if selected else "")
 
 
 # =============================================================================================== source windows
@@ -420,6 +486,18 @@ class Sufficiency:
         else:
             row.append("all required evidence gathered: you may finish when the task is done")
         return "\n".join(row)
+
+    def compact_block(self) -> str:
+        """Minimal actionable status for prompts with very little context headroom."""
+        have, miss = self.assess()
+        rows = ["# EVIDENCE STATUS (compact)"]
+        if have:
+            rows.append("have: " + ", ".join(have))
+        if miss:
+            rows.append("next: " + ", ".join(miss))
+        else:
+            rows.append("requirements met")
+        return "\n".join(rows)
 
     def finish_gate(self) -> str:
         """Message when the model tries to finish after editing without running tests ('' = fine)."""

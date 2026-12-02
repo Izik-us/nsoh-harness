@@ -126,6 +126,9 @@ class AgentLoop:
             steps = steps[-keep:]
         for i, s in enumerate(steps):
             tag = f" [cached from step {s.cached}]" if s.cached else ""
+            if view <= 0:
+                out.append(f"… step {s.n}: {s.tool} {'ok' if s.ok else 'FAILED'}{tag}; full: recall_step(n={s.n})")
+                continue
             head = f"step {s.n}: {s.tool}({clip(json.dumps(s.args, ensure_ascii=False), 140)}) {'ok' if s.ok else 'FAILED'}{tag}"
             out.append(head + ("\n" + self._view(s, view) if i >= len(steps) - full_last else
                               f" -> {s.summary}" + (f"  [full: recall_step({s.n})]" if len(s.obs) > len(s.summary) + 40 else "")))
@@ -179,7 +182,8 @@ class AgentLoop:
         if editor:
             S.append(Section("editor", [f"# EDITOR CONTEXT\n{clip(editor, m)}" for m in (3000, 1500, 700, 400)], 6,
                              labels=["", "editor context shortened", "editor context shortened", "editor context cut to its first 400 chars"]))
-        S.append(Section("status", [self.suff.block(), ""], 8, labels=["", "evidence status not shown"]))
+        S.append(Section("status", [self.suff.block(), self.suff.compact_block()], 8, essential=True,
+                         labels=["", "compact evidence status; detailed status omitted"]))
         gathered = self._retrieval_memory(steps)
         if gathered:
             S.append(Section("gathered", [gathered, clip(gathered, 1800), ""], 9,
@@ -192,12 +196,15 @@ class AgentLoop:
             # prose "recall_step n"; preserve the omitted-content marker as well.
             recall_refs = ", ".join(f"recall_step(n={s.n})" for s in steps)
             history_recovery = f"… history compacted; full step output: {recall_refs}"
-            S.append(Section("history", ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv], 7,
-                             labels=["", f"older steps summarized; {history_recovery}",
-                                     f"older steps summarized; {history_recovery}",
-                                     f"only newest steps shown in full; {history_recovery}",
-                                     f"only newest steps shown in full; {history_recovery}",
-                                     f"one-line summaries only; {history_recovery}"]))
+            history_variants = ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv]
+            history_variants.append("# HISTORY (compact)\n" + self._history(steps, 0, 2, 0))
+            history_labels = ["", f"older steps summarized; {history_recovery}",
+                              f"older steps summarized; {history_recovery}",
+                              f"only newest steps shown in full; {history_recovery}",
+                              f"only newest steps shown in full; {history_recovery}",
+                              f"one-line summaries only; {history_recovery}",
+                              f"compact step selectors; {history_recovery}"]
+            S.append(Section("history", history_variants, 7, essential=False, labels=history_labels))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
@@ -216,7 +223,7 @@ class AgentLoop:
         budget = available - est_tokens(system + "\n\n" + footer) - 2
         for _ in range(32):
             text, notes = fit_sections(sections, budget, self.ORDER)
-            man = manifest_block(notes)
+            man = manifest_block(notes, budget_tokens=max(0, budget - est_tokens(text)))
             user = "\n\n".join(x for x in (text, man, footer) if x)
             if est_tokens(system + "\n\n" + user) <= available:
                 self._last_manifest = notes
@@ -396,20 +403,25 @@ class AgentLoop:
                     ev = ""
                     if sig in seen:
                         repeats += 1
-                        k, p_ok, _, p_disp = seen[sig]
+                        k, p_ok, p_obs, p_disp = seen[sig]
                         if repeats >= cfg.loop_limit:
                             return finish(f"Stopped: {repeats} consecutive repeats of calls that changed nothing. The agent was going in circles; rephrase the task or give it a hint.", False, "loop")
                         r_ok = p_ok
-                        obs = (f"[DUPLICATE REQUEST #{repeats}] {tool} with these exact arguments already ran at step {k}; "
-                               "nothing has changed since. Check GATHERED EVIDENCE INDEX or call "
-                               f"recall_step(n={k}) if you need the full result. Do not repeat this request; "
-                               "continue with a different missing item or synthesize the answer.")
+                        # A duplicate is a cache hit, not an empty result. Replay the original
+                        # observation to the model so repeating read_file/recall_step cannot
+                        # hide the evidence behind another warning. The tool is never re-executed.
+                        obs = (f"[DUPLICATE REQUEST #{repeats}] {tool} with these exact arguments "
+                               f"already ran at step {k}; nothing has changed since. "
+                               f"replaying its cached result (no tool rerun).\n"
+                               f"{p_obs}")
                         disp, cached = p_disp, k
-                        note = (f"You repeated {tool} with the same arguments as step {k}. The result is already "
-                                f"available in GATHERED EVIDENCE INDEX; use recall_step(n={k}) only if necessary. "
-                                "Do not reread it. Continue to the next missing item or synthesize your findings.")
+                        note = (f"DUPLICATE RECOVERY: {tool} with these exact arguments already ran at step {k}. "
+                                "Its cached result is included in the latest tool observation above. Read and use "
+                                "that result; do not call this same request again or retrieve the same step again. "
+                                "Choose the next missing item, perform the required verification, or synthesize "
+                                "the answer from the evidence already returned.")
                         streamed = False
-                        emit("nudge", {"n": n, "repeats": repeats, "of": k})
+                        emit("nudge", {"n": n, "repeats": repeats, "of": k, "replayed": True})
                     else:
                         repeats = 0
                         blocked = self._gate(tool, args)
