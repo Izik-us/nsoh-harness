@@ -514,7 +514,7 @@ class AgentLoop:
                 args = d["action"].get("args") or {}
                 if tool == "final":
                     ans = str(args.get("answer") or thought) if isinstance(args, dict) else thought
-                    gate = self.suff.finish_gate()
+                    gate = (self.suff.finish_gate() if not (self.perms is not None and self.perms.mode == "plan") else "")
                     if gate:                                       # deterministic plan gate: never bypass missing work
                         note = gate
                         emit("gate", {"message": gate})
