@@ -216,6 +216,14 @@ def test_task_plan_requires_a_committed_change_and_post_change_verification():
     assert suff._have("verify") and suff.finish_gate() == ""
 
 
+def test_new_file_creation_does_not_require_reading_a_nonexistent_target():
+    policy = classify_task("create a new notebook with two cells")
+    assert policy.name == "create"
+    suff = Sufficiency(policy)
+    assert [item["id"] for item in suff.plan() if item["required"]] == ["change", "verify"]
+    assert "no requested file change" in suff.finish_gate()
+
+
 def test_task_plan_recognizes_notebook_creation_and_cell_insertion_receipts():
     for tool in ("create_notebook", "add_notebook_cell"):
         suff = Sufficiency(classify_task("create a notebook and add a cell"))
