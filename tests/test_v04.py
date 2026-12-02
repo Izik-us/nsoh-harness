@@ -1,8 +1,11 @@
 """v0.4: toolbook, APCM (evidence/manifest/gates), prompting, strict schema, skills, learn."""
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
-from nsoh.agent import AgentLoop, step_schema
+from nsoh.agent import AgentLoop, _notebook_selector_context, step_schema
 from nsoh.apcm import (
     EvidenceStore,
     Section,
@@ -209,7 +212,7 @@ def test_args_are_fixed_before_the_call_and_the_model_is_told(toy):
 # ---------------------------------------------------------------- prompting + schema
 def test_system_prompt_is_strict_and_lists_tools_by_phase():
     s = build_system(default_registry(), "plan", ["never touch pkg/old.py"], classify_task("why does x fail"), None, 8192)
-    for needle in ("OUTPUT CONTRACT", "MISSION LOCK", "WORKFLOW", "NAMING THINGS", "PLAN MODE", "never touch pkg/old.py", "[READ]", "[CHANGE]", "TASK TYPE: debug", "read_symbol(", "list_symbols("):
+    for needle in ("OUTPUT CONTRACT", "MISSION LOCK", "WORKFLOW", "NAMING THINGS", "PLAN MODE", "never touch pkg/old.py", "[READ]", "[CHANGE]", "TASK TYPE: debug", "read_symbol(", "list_symbols(", "Provide exactly ONE of", "CELL_SELECTOR_JSON"):
         assert needle in s, needle
 
 
@@ -224,6 +227,72 @@ def test_strict_schema_admits_only_real_tools_and_args():
     assert validate({"thought": "t", "action": {"tool": "read_symbol", "args": {"symbol": "x"}}}, sch) == []
     loose = tool_schema(reg, 3, False)
     assert "anyOf" not in loose["properties"]["action"]
+
+
+
+
+def test_notebook_model_schema_requires_selector_but_runtime_keeps_legacy_recovery():
+    reg = default_registry()
+    tool = reg.tools["edit_notebook_cell"]
+    runtime_schema = tool.json_schema()
+    model_schema = tool.json_schema(for_model=True)
+
+    assert "cell_id" not in runtime_schema["required"]
+    assert "cell_index" not in runtime_schema["required"]
+    assert model_schema["anyOf"] == [
+        {"type": "object", "required": ["cell_id"]},
+        {"type": "object", "required": ["cell_index"]},
+    ]
+
+    base = {
+        "path": "Class 1.ipynb",
+        "expected_source": "print('before')",
+        "source": "print('after')",
+    }
+    assert validate(base, runtime_schema) == []
+    assert validate(base, model_schema)
+    assert validate({**base, "cell_id": "cell-a"}, model_schema) == []
+    assert validate({**base, "cell_index": 3}, model_schema) == []
+
+    strict = tool_schema(reg, 0, True)
+    variant = next(
+        item for item in strict["properties"]["action"]["anyOf"]
+        if item["properties"]["tool"]["enum"] == ["edit_notebook_cell"]
+    )
+    assert validate({
+        "thought": "edit the full-read target cell",
+        "action": {"tool": "edit_notebook_cell", "args": base},
+    }, strict)
+
+
+def test_notebook_selector_context_survives_generic_history_clipping():
+    blocks = ["NOTEBOOK: Lab.ipynb"]
+    for index in range(18):
+        selector = json.dumps({"cell_id": f"cell-{index}"}, separators=(",", ":"))
+        blocks.extend([
+            f"========== CELL {index} BEGIN ==========",
+            f"CELL_INDEX: {index}",
+            f"CELL_ID: cell-{index}",
+            f"CELL_SELECTOR_JSON: {selector}",
+            "CELL_TYPE: code",
+            "SOURCE_MODE: FULL",
+            "SOURCE_BEGIN:",
+            "x = 1\n" * 300,
+            f"<<<CELL_SOURCE_END_{index}>>>",
+            f"========== CELL {index} END ==========",
+        ])
+    step = SimpleNamespace(
+        n=7, tool="read_notebook", ok=True,
+        args={"path": "Lab.ipynb"}, obs="\n".join(blocks),
+    )
+    context = _notebook_selector_context([step])
+    assert context is not None
+    full, compact = context
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-0"}' in full
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-17"}' in full
+    assert "SOURCE_MODE=FULL read_step=7" in full
+    assert len(full) < 12000
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-17"}' in compact
 
 
 def test_graph_schema_rejects_malformed_ops_and_accepts_valid_ops():
