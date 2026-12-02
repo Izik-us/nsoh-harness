@@ -40,17 +40,33 @@ class Tool:
     fn: Callable[[dict, ToolContext], ToolResult]
     readonly: bool = True
     local_only: bool = False      # needs a live session/user: never exposed through MCP
+    model_required_one_of: tuple[str, ...] = ()  # exactly one named field is required in model-generated calls
+    param_schemas: dict[str, dict] = field(default_factory=dict)  # optional full JSON Schema overrides per parameter
 
     def spec(self) -> str:
-        a = ", ".join(f"{k}{'' if req else '?'}: {t}" for k, (t, req, _) in self.params.items())
-        return f"{self.name}({a}) — {self.description}"
+        a, emitted_group = [], False
+        selector_fields = set(self.model_required_one_of)
+        for k, (typ, required, _) in self.params.items():
+            if k in selector_fields:
+                if not emitted_group:
+                    alternatives = " OR ".join(
+                        f"{field}: {self.params[field][0]}" for field in self.model_required_one_of
+                    )
+                    a.append(f"one of ({alternatives})")
+                    emitted_group = True
+                continue
+            a.append(f"{k}{'' if required else '?'}: {typ}")
+        return f"{self.name}({', '.join(a)}) — {self.description}"
 
-    def json_schema(self) -> dict:
+    def json_schema(self, for_model: bool = False) -> dict:
+        """Return the runtime schema, optionally strengthened for model-generated calls."""
         properties = {}
         for k, (typ, _, description) in self.params.items():
             spec = {"type": typ if typ in ("integer", "number", "array", "object", "boolean") else "string",
                     "description": description}
-            if typ == "array":
+            if k in self.param_schemas:
+                spec = {**self.param_schemas[k], "description": description}
+            elif typ == "array":
                 spec["items"] = {
                     "edits": {"type": "object", "required": ["file", "search", "replace"],
                               "properties": {"file": {"type": "string"}, "search": {"type": "string"},
@@ -60,9 +76,18 @@ class Tool:
                                "additionalProperties": False},
                 }.get(k, {"type": "string"})
             properties[k] = spec
-        return {"type": "object", "properties": properties,
-                "required": [k for k, (_, req, _) in self.params.items() if req],
-                "additionalProperties": False}
+        schema = {"type": "object", "properties": properties,
+                  "required": [k for k, (_, req, _) in self.params.items() if req],
+                  "additionalProperties": False}
+        if for_model and self.model_required_one_of:
+            # Keep the runtime schema backward-compatible so the handler can
+            # resolve trusted session receipts for legacy selector-less calls.
+            # The model-facing schema must not permit selector omission.
+            schema["oneOf"] = [
+                {"type": "object", "required": [field]}
+                for field in self.model_required_one_of
+            ]
+        return schema
 
 
 def _coerce(v, t: str):

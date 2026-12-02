@@ -9,13 +9,20 @@ from nsoh.adapters.polyglot import (
     CAdapter, CppAdapter, JavaScriptAdapter, MatlabAdapter, TypeScriptAdapter,
 )
 
-from nsoh.adapters.notebook import execute_notebook, parse_notebook, render_notebook, replace_cell
+from nsoh.adapters.notebook import (
+    build_notebook, execute_notebook, insert_notebook_cell, parse_notebook,
+    render_notebook, replace_cell,
+)
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.reasoning.got import ThoughtGraph
 from nsoh.tools.registry import ToolContext, ToolResult
 import nsoh.tools.builtin as builtin_tools
 from nsoh.tools.builtin import default_registry
 from nsoh.session import Session
+from nsoh.config import HarnessConfig
+from nsoh.llm.client import ScriptedLLM
+from nsoh.permissions import Permissions
+from nsoh.workspace import Workspace
 
 
 def test_python_adapter_detects_and_extracts_symbols(tmp_path):
@@ -283,6 +290,8 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
     assert 'CELL_SELECTOR_JSON: {"cell_id":"calculation"}' in rendered.output
     assert "CELL_ID: intro" in rendered.output
     assert "CELL_ID: calculation" in rendered.output
+    assert "SOURCE_END_TOKEN: <<<CELL_SOURCE_END_0>>>" in rendered.output
+    assert "SOURCE_END_TOKEN: <<<CELL_SOURCE_END_1>>>" in rendered.output
     assert "CELL_TYPE: markdown" in rendered.output
     assert "CELL_TYPE: code" in rendered.output
     assert "READ_MODE: CELL_INVENTORY_WITH_PREVIEWS" in rendered.output
@@ -449,6 +458,7 @@ def test_edit_notebook_cell_uses_session_reference_when_model_omits_selector(tmp
     assert edited.ok
     assert "cell_id='target'" in captured["title"]
     assert captured["edits"][0].replace_file is True
+    assert session.notebook_refs == []
 
 
 def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
@@ -749,3 +759,148 @@ def test_matlab_execute_doubles_apostrophes_in_script_path(tmp_path, monkeypatch
     assert command.startswith("run('") and command.endswith("')")
     assert observed["cwd"] == str(tmp_path)
 
+
+
+def test_notebook_builder_creates_valid_ids_metadata_and_clean_code_cells(tmp_path):
+    built = build_notebook(tmp_path / "created.ipynb", [
+        {"cell_type": "markdown", "source": "# Created notebook"},
+        {"cell_type": "code", "source": "answer = 42", "metadata": {"tags": ["starter"]}},
+        {"cell_type": "raw", "source": "raw payload"},
+    ])
+    assert built.ok, built.diagnostics
+    document = json.loads(built.data)
+    assert document["nbformat"] == 4 and document["nbformat_minor"] == 5
+    assert document["metadata"]["kernelspec"]["name"] == "python3"
+    assert document["metadata"]["language_info"]["name"] == "python"
+    ids = [cell["id"] for cell in document["cells"]]
+    assert len(ids) == len(set(ids)) == 3
+    code = document["cells"][1]
+    assert code["execution_count"] is None and code["outputs"] == []
+    assert code["metadata"] == {"tags": ["starter"]}
+    assert parse_notebook(tmp_path / "created.ipynb", built.data).ok
+
+
+def test_notebook_builder_rejects_invalid_cell_specs_and_nonserializable_metadata(tmp_path):
+    invalid_type = build_notebook(tmp_path / "bad.ipynb", [
+        {"cell_type": "chart", "source": "not a notebook cell"}
+    ])
+    assert not invalid_type.ok and "cell_type" in " ".join(invalid_type.diagnostics)
+
+    invalid_source = build_notebook(tmp_path / "bad.ipynb", [
+        {"cell_type": "code", "source": 42}
+    ])
+    assert not invalid_source.ok and "source must be a string" in " ".join(invalid_source.diagnostics)
+
+    invalid_metadata = build_notebook(tmp_path / "bad.ipynb", [
+        {"cell_type": "markdown", "source": "hello", "metadata": {"bad": object()}}
+    ])
+    assert not invalid_metadata.ok and "serialize" in " ".join(invalid_metadata.diagnostics)
+
+
+def test_notebook_cell_insertion_appends_or_inserts_without_losing_existing_state(tmp_path):
+    original = {
+        "nbformat": 4, "nbformat_minor": 5,
+        "metadata": {"kernelspec": {"name": "python3"}, "custom": {"keep": True}},
+        "cells": [
+            {"id": "first", "cell_type": "markdown", "metadata": {"tags": ["intro"]},
+             "source": "# Intro"},
+            {"id": "second", "cell_type": "code", "metadata": {},
+             "source": "old = True", "execution_count": 4, "outputs": []},
+        ],
+    }
+    path = tmp_path / "insert.ipynb"
+    inserted = insert_notebook_cell(path, json.dumps(original), "code", "new = 1", position=1)
+    assert inserted.ok, inserted.diagnostics
+    after_insert = json.loads(inserted.data)
+    assert [cell.get("id") for cell in after_insert["cells"][:1]] == ["first"]
+    assert after_insert["cells"][1]["source"] == "new = 1"
+    assert after_insert["cells"][1]["execution_count"] is None
+    assert after_insert["cells"][1]["outputs"] == []
+    assert after_insert["cells"][2]["source"] == "old = True"
+    assert after_insert["metadata"] == original["metadata"]
+
+    appended = insert_notebook_cell(path, inserted.data, "markdown", "## End")
+    assert appended.ok
+    final = json.loads(appended.data)
+    assert final["cells"][-1]["source"] == "## End"
+    assert final["cells"][0]["metadata"] == {"tags": ["intro"]}
+
+    bad_position = insert_notebook_cell(path, inserted.data, "raw", "x", position=99)
+    assert not bad_position.ok and "position out of range" in " ".join(bad_position.diagnostics)
+
+
+def test_notebook_creation_and_cell_insertion_use_workspace_verification(toy):
+    cfg = HarnessConfig.load(toy)
+    ws = Workspace(cfg, ScriptedLLM([]))
+    try:
+        ctx = ToolContext(ws, None, cfg, perms=Permissions(None, mode="auto"), session=Session())
+        registry = default_registry()
+        schema = registry.tools["create_notebook"].json_schema()["properties"]["cells"]
+        assert schema["items"]["required"] == ["cell_type", "source"]
+        invalid = registry.call("create_notebook", {
+            "path": "notebooks/invalid.ipynb",
+            "cells": [{"cell_type": "widget", "source": "not allowed"}],
+        }, ctx)
+        assert not invalid.ok and "cell_type" in invalid.output
+
+        created = registry.call("create_notebook", {
+            "path": "notebooks/demo.ipynb",
+            "cells": [
+                {"cell_type": "markdown", "source": "# Demo"},
+                {"cell_type": "code", "source": "print('hello')"},
+            ],
+        }, ctx)
+        assert created.ok, created.output
+        assert created.mutated is True
+        notebook_path = ws.sb.path / "notebooks" / "demo.ipynb"
+        assert notebook_path.is_file()
+        parsed = parse_notebook(notebook_path, notebook_path.read_text(encoding="utf-8"))
+        assert parsed.ok and len(parsed.data["summary"]) == 2
+        assert "VERIFIED" in created.output
+
+        duplicate = registry.call("create_notebook", {"path": "notebooks/demo.ipynb"}, ctx)
+        assert not duplicate.ok and "already exists" in duplicate.output
+
+        added = registry.call("add_notebook_cell", {
+            "path": "notebooks/demo.ipynb", "cell_type": "code",
+            "source": "print('second')", "position": 1,
+        }, ctx)
+        assert added.ok, added.output
+        final = json.loads(notebook_path.read_text(encoding="utf-8"))
+        assert [cell["source"] for cell in final["cells"]] == [
+            "# Demo", "print('second')", "print('hello')"
+        ]
+        assert final["cells"][1]["outputs"] == []
+        assert ctx.session.notebook_refs == []
+    finally:
+        ws.close()
+
+
+def test_python_eval_adopts_successful_file_changes_and_rolls_back_failed_execution(toy, monkeypatch):
+    cfg = HarnessConfig.load(toy)
+    ws = Workspace(cfg, ScriptedLLM([]))
+    try:
+        ctx = ToolContext(ws, None, cfg, perms=Permissions(None, mode="auto"))
+        registry = default_registry()
+
+        def successful_run(_args, cwd, _timeout, env=None):
+            (Path(cwd) / "from_python.txt").write_text("created", encoding="utf-8")
+            return 0, "script finished"
+
+        monkeypatch.setattr(builtin_tools, "run", successful_run)
+        created = registry.call("python_eval", {"code": "create file"}, ctx)
+        assert created.ok and created.mutated is True
+        assert (ws.sb.path / "from_python.txt").read_text(encoding="utf-8") == "created"
+        assert any("from_python.txt" in item for item in created.output.splitlines())
+
+        def failing_run(_args, cwd, _timeout, env=None):
+            (Path(cwd) / "partial.txt").write_text("must roll back", encoding="utf-8")
+            return 1, "script failed"
+
+        monkeypatch.setattr(builtin_tools, "run", failing_run)
+        failed = registry.call("python_eval", {"code": "write then fail"}, ctx)
+        assert not failed.ok and failed.mutated is False
+        assert not (ws.sb.path / "partial.txt").exists()
+        assert "rolled back" in failed.output
+    finally:
+        ws.close()

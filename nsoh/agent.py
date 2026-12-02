@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -33,6 +34,131 @@ RETRIEVAL_TOOLS = {
     "overview", "reach", "read_file", "read_symbol", "read_notebook", "repo_map", "retrieve",
     "search_code", "spec_check",
 }
+
+
+def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tuple[str, str] | None:
+    """Build a compact selector map from current and persisted notebook reads.
+
+    Kept separate from generic retrieval clipping so cell identity and read
+    provenance remain visible when ordinary step history is compacted.
+    Persisted selectors are historical hints; the model must re-read before editing.
+    """
+    cells: dict[tuple[str, int], dict] = {}
+    # Parse one cell at a time. The adapter emits SOURCE_END_TOKEN in the
+    # header and guarantees that exact token is absent from source, so source
+    # text containing fake cell markers cannot spoof this parser.
+    cell_start_rx = re.compile(r"^========== CELL (\d+) BEGIN ==========$", re.MULTILINE)
+    # Full-cell identity receipts persist across turns/restarts. They are
+    # selectors only; the full source remains in the recorded read step.
+    for ref in getattr(session, "notebook_refs", []) or []:
+        if not isinstance(ref, dict):
+            continue
+        path = str(ref.get("path", "")).replace("\\", "/")
+        if path.startswith("./"):
+            path = path[2:]
+        index = ref.get("index")
+        if not path or isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            continue
+        cell_id = ref.get("id")
+        selector = ({"cell_id": cell_id}
+                    if isinstance(cell_id, str) and cell_id
+                    else {"cell_index": index})
+        cells[(path, index)] = {
+            "path": path,
+            "index": index,
+            "id": cell_id if isinstance(cell_id, str) and cell_id else "(none)",
+            "selector": json.dumps(selector, ensure_ascii=False, separators=(",", ":")),
+            "cell_type": "unknown",
+            "source_mode": "FULL_RECEIPT",
+            "step": ref.get("step", 0),
+        }
+
+    for step in steps:
+        tool = getattr(step, "tool", None)
+        if not getattr(step, "ok", False):
+            continue
+        args = getattr(step, "args", {}) or {}
+        path = str(args.get("path", "")).replace("\\", "/")
+        if path.startswith("./"):
+            path = path[2:]
+        if tool == "edit_notebook_cell":
+            # A committed cell edit makes earlier full-source receipts stale.
+            cells = {key: value for key, value in cells.items() if key[0] != path}
+            continue
+        if tool != "read_notebook":
+            continue
+        output = getattr(step, "obs", "") or ""
+        cursor = 0
+        while (match := cell_start_rx.search(output, cursor)):
+            index = int(match.group(1))
+            header_start = match.end()
+            source_begin = re.search(r"^SOURCE_BEGIN:\s*$", output[header_start:], re.MULTILINE)
+            if source_begin is None:
+                break
+            header = output[header_start:header_start + source_begin.start()]
+            token_match = re.search(r"^SOURCE_END_TOKEN: (.+)$", header, re.MULTILINE)
+            if token_match is None:
+                break
+            end_token = token_match.group(1).strip()
+            source_start = header_start + source_begin.end()
+            token_pos = output.find(end_token, source_start)
+            if token_pos < 0:
+                break
+            cell_end_marker = f"========== CELL {index} END =========="
+            cell_end = output.find(cell_end_marker, token_pos + len(end_token))
+            if cell_end < 0:
+                break
+            cursor = cell_end + len(cell_end_marker)
+
+            body = header
+            selector_match = re.search(r"^CELL_SELECTOR_JSON: (\{.*\})$", body, re.MULTILINE)
+            if not selector_match:
+                continue
+            selector_text = selector_match.group(1).strip()
+            try:
+                selector = json.loads(selector_text)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(selector, dict) or set(selector) not in ({"cell_id"}, {"cell_index"}):
+                continue
+            if "cell_index" in selector and selector["cell_index"] != index:
+                continue
+            cell_id_match = re.search(r"^CELL_ID: (.+)$", body, re.MULTILINE)
+            type_match = re.search(r"^CELL_TYPE: (.+)$", body, re.MULTILINE)
+            mode_match = re.search(r"^SOURCE_MODE: (FULL|PREVIEW)$", body, re.MULTILINE)
+            cells[(path, index)] = {
+                "path": path,
+                "index": index,
+                "id": cell_id_match.group(1).strip() if cell_id_match else "(none)",
+                "selector": selector_text,
+                "cell_type": type_match.group(1).strip() if type_match else "unknown",
+                "source_mode": mode_match.group(1) if mode_match else "unknown",
+                "step": getattr(step, "n", 0),
+            }
+    if not cells:
+        return None
+
+    entries = list(cells.values())[-max_cells:]
+    header = (
+        "# NOTEBOOK SELECTOR MAP\n"
+        "Selectors below were extracted from structured reads and survive ordinary history clipping. "
+        "For edits, use the exact selector for the matching path and cell index. FULL/FULL_RECEIPT means a complete read "
+        "exists; use recall_step(n=...) if its source is no longer visible. PREVIEW means call read_notebook again with "
+        "the selector to fetch complete source.\n"
+    )
+    full_rows, compact_rows = [], []
+    for item in entries:
+        path_json = json.dumps(item["path"], ensure_ascii=False)
+        full_rows.append(
+            f"- path={path_json} CELL_INDEX={item['index']} CELL_ID={item['id']!r} "
+            f"CELL_SELECTOR_JSON: {item['selector']} CELL_TYPE={item['cell_type']} "
+            f"SOURCE_MODE={item['source_mode']} read_step={item['step']}"
+        )
+        compact_rows.append(
+            f"- path={path_json} CELL_INDEX={item['index']} CELL_SELECTOR_JSON: {item['selector']} "
+            f"SOURCE_MODE={item['source_mode']} read_step={item['step']}"
+        )
+    return header + "\n".join(full_rows), header + "\n".join(compact_rows)
 
 
 def step_schema(names: list[str], max_also: int = 3) -> dict:
@@ -184,6 +310,15 @@ class AgentLoop:
                              labels=["", "editor context shortened", "editor context shortened", "editor context cut to its first 400 chars"]))
         S.append(Section("status", [self.suff.block(), self.suff.compact_block()], 8, essential=True,
                          labels=["", "compact evidence status; detailed status omitted"]))
+        notebook_selectors = _notebook_selector_context(steps, sess)
+        if notebook_selectors:
+            S.append(Section(
+                "notebook_selectors",
+                [notebook_selectors[0], notebook_selectors[1]],
+                10,
+                essential=True,
+                labels=["", "compact selector map; use recall_step(n=...) for complete cell source"],
+            ))
         gathered = self._retrieval_memory(steps)
         if gathered:
             S.append(Section("gathered", [gathered, clip(gathered, 1800), ""], 9,
@@ -196,15 +331,21 @@ class AgentLoop:
             # prose "recall_step n"; preserve the omitted-content marker as well.
             recall_refs = ", ".join(f"recall_step(n={s.n})" for s in steps)
             history_recovery = f"… history compacted; full step output: {recall_refs}"
-            history_variants = ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv]
-            history_variants.append("# HISTORY (compact)\n" + self._history(steps, 0, 2, 0))
+            latest_recovery = f"… latest full tool output: recall_step(n={steps[-1].n})"
+            history_variants = [
+                "# HISTORY (this turn)\n" + self._history(steps, f, k, v) + "\n" + latest_recovery
+                for f, k, v in lv
+            ]
+            history_variants.append("# HISTORY (compact)\n" + self._history(steps, 0, 2, 0) + "\n" + latest_recovery)
             history_labels = ["", f"older steps summarized; {history_recovery}",
                               f"older steps summarized; {history_recovery}",
                               f"only newest steps shown in full; {history_recovery}",
                               f"only newest steps shown in full; {history_recovery}",
                               f"one-line summaries only; {history_recovery}",
                               f"compact step selectors; {history_recovery}"]
-            S.append(Section("history", history_variants, 7, essential=False, labels=history_labels))
+            # Preserve at least the compact recent-step receipt. A tool result without
+            # its corresponding observation is an incomplete context handoff.
+            S.append(Section("history", history_variants, 10, essential=True, labels=history_labels))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
@@ -213,7 +354,7 @@ class AgentLoop:
                          labels=["", "reasoning graph shortened (/graph shows all)", "reasoning graph reduced to its focus"]))
         return S
 
-    ORDER = ["conversation", "cards", "symbols", "playbook", "recipes", "task", "editor", "status", "gathered", "history", "memory", "graph"]
+    ORDER = ["conversation", "cards", "symbols", "playbook", "recipes", "task", "editor", "notebook_selectors", "status", "gathered", "history", "memory", "graph"]
 
     def _fit(self, system, task, editor, cards, steps, n, max_steps, note) -> str:
         """Fit both prompt messages under the estimated context limit or fail before calling the model."""

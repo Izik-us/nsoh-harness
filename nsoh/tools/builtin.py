@@ -305,8 +305,84 @@ def python_eval(a, ctx):
     authorized, reason = ctx.perms.authorize("python_eval", f"python -c {a['code']}", "sandbox")
     if not authorized:
         return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
-    rc, out = run([sys.executable, "-c", a["code"]], ctx.ws.sb.path, 60, env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"})
-    return ToolResult(rc == 0, out.strip() or "(no output)", mutated=False)
+    rc, out = run([sys.executable, "-c", a["code"]], ctx.ws.sb.path, 60,
+                  env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"})
+    output = out.strip() or "(no output)"
+    if rc != 0:
+        changed = ctx.ws.sb.changed_files()
+        ctx.ws.sb.reset()
+        rollback = (f"\n[sandbox] Python exited {rc}; {len(changed)} file change(s) were rolled back: "
+                    + ", ".join(changed[:8])) if changed else ""
+        return ToolResult(False, f"exit {rc}\n{output}{rollback}", mutated=False)
+
+    adopted = ctx.ws.adopt_changes("python execution")
+    if adopted["noop"]:
+        return ToolResult(True, output, mutated=False)
+    if not adopted["ok"]:
+        bad = "; ".join(f"[{v.name}] {v.summary}" for v in adopted["verdicts"] if v.failed)
+        detail = f"\n[sandbox] Python changes FAILED verification and were rolled back: {bad}"
+        return ToolResult(False, output + detail, display=output + detail, mutated=False)
+
+    files = adopted["files"]
+    checks = " ".join(f"{v.name}={v.status}" for v in adopted["verdicts"])
+    note = (f"\n[sandbox] {len(files)} file(s) changed by Python — "
+            f"{_verification_label(adopted['verdicts'])} and committed: {', '.join(files)}"
+            f"\nchecks: {checks}\n{adopted['diff']}")
+    return ToolResult(True, output + note,
+                      [(f"Python created or modified {', '.join(files)}", files)],
+                      display=output + note, mutated=True)
+
+
+def create_notebook_tool(a, ctx):
+    """Create a new validated .ipynb file through the normal sandbox verification pipeline."""
+    if ctx.perms is None or ctx.perms.mode == "plan":
+        return ToolResult(False, "NOT RUN - notebook creation requires write permission", mutated=False)
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid notebook path: {exc}", mutated=False)
+    if rel == "." or path.suffix.lower() != ".ipynb":
+        return ToolResult(False, "create_notebook requires a new relative .ipynb path inside the workspace", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes):
+        return ToolResult(False, f"blocked sensitive path: {rel}", mutated=False)
+    if path.exists() or path.is_symlink():
+        return ToolResult(False, f"notebook already exists; refusing to overwrite {rel}", mutated=False)
+
+    from ..adapters.notebook import build_notebook
+    built = build_notebook(path, a.get("cells") or [])
+    if not built.ok:
+        return ToolResult(False, "notebook creation rejected: " + "; ".join(built.diagnostics), mutated=False)
+    title = str(a.get("title", f"create notebook {rel}"))[:80]
+    change = Edit(rel, "", str(built.data), require_absent=True)
+    return _edit_result(ctx.ws.try_edits([change], title=title), title)
+
+
+def add_notebook_cell_tool(a, ctx):
+    """Insert a new clean cell while preserving the notebook's existing cells and metadata."""
+    if ctx.perms is None or ctx.perms.mode == "plan":
+        return ToolResult(False, "NOT RUN - notebook cell insertion requires write permission", mutated=False)
+    try:
+        rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
+    except ValueError as exc:
+        return ToolResult(False, f"invalid notebook path: {exc}", mutated=False)
+    if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes) or not path.is_file() or path.suffix.lower() != ".ipynb":
+        return ToolResult(False, "add_notebook_cell requires an existing, non-sensitive .ipynb file", mutated=False)
+
+    from ..adapters.notebook import insert_notebook_cell
+    original = read_text(path)
+    result = insert_notebook_cell(
+        path, original, a["cell_type"], a["source"], position=a.get("position"),
+    )
+    if not result.ok:
+        return ToolResult(False, "notebook cell insertion rejected: " + "; ".join(result.diagnostics), mutated=False)
+    position = a.get("position")
+    where = f"at cell index {position}" if position is not None else "at the end"
+    title = str(a.get("title", f"add {a['cell_type']} cell {where} in {rel}"))[:80]
+    change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
+    edited = _edit_result(ctx.ws.try_edits([change], title=title), title)
+    if edited.ok and ctx.session is not None:
+        ctx.session.invalidate_notebook_cells(rel)
+    return edited
 
 
 def git_log(a, ctx):
@@ -316,7 +392,7 @@ def git_log(a, ctx):
 
 
 def _verification_label(verdicts) -> str:
-    if any(v.name in {"tests", "contracts"} and v.status == "PASSED" for v in verdicts):
+    if any(v.name in {"tests", "contracts", "adapter-diagnostics"} and v.status == "PASSED" for v in verdicts):
         return "VERIFIED"
     return "ACCEPTED (WEAK: no tests or contracts passed)"
 
@@ -637,7 +713,10 @@ def edit_notebook_cell(a, ctx):
                 "unique expected_source match")
     title = str(a.get("title", f"edit notebook {selector} in {rel}"))[:80]
     change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
-    return _edit_result(ctx.ws.try_edits([change], title=title), title)
+    edited = _edit_result(ctx.ws.try_edits([change], title=title), title)
+    if edited.ok and ctx.session is not None:
+        ctx.session.invalidate_notebook_cells(rel)
+    return edited
 
 
 def execute_language(a, ctx):
@@ -823,7 +902,15 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
-    T("edit_notebook_cell", "replace exactly one Jupyter cell. Prefer cell_id; cell_index is an alternative. If the model omits both, NSOH resolves the target only when expected_source exactly matches one unique cell; ambiguous or stale matches are rejected. Never infer the last cell. Include exact expected_source from a full read. Preserves notebook metadata and verifies the full-file commit (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; use instead of cell_id"), "cell_id": (S, False, "stable cell ID; use instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook; used for safe unique-match fallback if selector omitted"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
+    T("create_notebook", "create a validated Python Jupyter notebook from optional initial cells; code cells start unexecuted; refuses overwrites",
+      {"path": (S, True, "new relative .ipynb path"), "cells": (A, False, "array of {cell_type, source, optional metadata}")},
+      create_notebook_tool, readonly=False,
+      param_schemas={"cells": {"type":"array","maxItems":100,"items":{"type":"object","required":["cell_type","source"],"properties":{"cell_type":{"type":"string","enum":["code","markdown","raw"]},"source":{"type":"string"},"metadata":{"type":"object"}},"additionalProperties":False}}}),
+    T("add_notebook_cell", "append or insert a code, markdown or raw cell; validates and verifies the notebook",
+      {"path": (S, True, ".ipynb path"), "cell_type": (S, True, "code|markdown|raw"), "source": (S, True, "new cell source"), "position": (I, False, "zero-based insertion position; default append")},
+      add_notebook_cell_tool, readonly=False,
+      param_schemas={"cell_type": {"type": "string", "enum": ["code", "markdown", "raw"]}}),
+    T("edit_notebook_cell", "replace exactly one Jupyter cell. Copy exactly one CELL_SELECTOR_JSON selector (cell_id OR cell_index) from read_notebook; include exact expected_source from a full read. Ambiguous or stale matches are rejected. Never infer the last cell. Preserves metadata and clears stale code outputs (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; provide instead of cell_id"), "cell_id": (S, False, "stable cell ID; provide instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook FULL_SOURCE output"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False, model_required_one_of=("cell_id", "cell_index")),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),

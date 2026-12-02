@@ -33,6 +33,11 @@ def validate(obj: Any, schema: dict, path: str = "$") -> list[str]:
         choices = [validate(obj, candidate, path) for candidate in schema["anyOf"]]
         if not any(not errors for errors in choices):
             return [f"{path}: does not match any allowed shape"]
+    if "oneOf" in schema:
+        choices = [validate(obj, candidate, path) for candidate in schema["oneOf"]]
+        matches = sum(not errors for errors in choices)
+        if matches != 1:
+            return [f"{path}: must match exactly one allowed shape (matched {matches})"]
     if "enum" in schema and obj not in schema["enum"]:
         return [f"{path}: {str(obj)[:60]!r} not in allowed values"]
     t = schema.get("type")
