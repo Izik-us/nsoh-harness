@@ -18,8 +18,37 @@ from .isolation import wrap_command
 
 
 
+def _requires_shell(command: str) -> bool:
+    """Return whether shell parsing is required, ignoring metacharacters in quoted literals."""
+    quote = None
+    for index, char in enumerate(command):
+        if quote == "'":
+            if char == "'":
+                quote = None
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = None
+            elif char == "`" or (char == "$" and index + 1 < len(command)
+                                  and (command[index + 1] == "("
+                                       or re.match(r"[A-Za-z_{]", command[index + 1]))):
+                return True
+            continue
+        if char in ("'", '"'):
+            quote = char
+        elif char in "|&;<>\`\n*?":
+            return True
+        elif char == "[" and "]" in command[index + 1:]:
+            return True
+        elif char == "$" and index + 1 < len(command) and (
+            command[index + 1] == "(" or re.match(r"[A-Za-z_{]", command[index + 1])
+        ):
+            return True
+    return False
+
+
 def _requires_windows_shell_expansion(command: str) -> bool:
-    """Detect variable and unquoted glob expansion without treating quoted code as shell syntax."""
+    """Detect variable and unquoted glob expansion without parsing quoted code as shell syntax."""
     variable_chars, glob_chars = [], []
     quote = None
     for char in command:
