@@ -129,21 +129,17 @@ def render_tools(reg, toolbook=None, with_examples: bool = True) -> str:
 
 
 def _execution_environment_note() -> str:
-    """Expose the active OS and only the shell facts that affect command generation."""
+    """Expose only the platform facts that change command generation."""
     system = platform.system() or os.name
     if os.name == "nt":
-        interpreters = ["cmd.exe (default for shell=True)"]
-        if shutil.which("pwsh") or shutil.which("powershell"):
-            interpreters.append("PowerShell")
-        if shutil.which("bash"):
-            interpreters.append("Bash (selected for here-documents)")
+        powershell = "yes" if shutil.which("pwsh") or shutil.which("powershell") else "no"
+        bash = "yes" if shutil.which("bash") else "no"
         return (
-            f"# EXECUTION ENVIRONMENT\nOperating system: {system}.\n"
-            f"Available: {', '.join(interpreters)}. "
-            "Bash heredocs require Bash. Prefer typed file tools for file creation."
+            f"OS={system}; shell=True:cmd.exe; PowerShell={powershell}; "
+            f"Bash={bash}; heredoc=Bash-only; typed-tools-first."
         )
     shell = os.environ.get("SHELL") or "/bin/sh"
-    return f"# EXECUTION ENVIRONMENT\nOperating system: {system}; shell: {shell}."
+    return f"OS={system}; shell={shell}; use system-shell syntax."
 
 
 def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, num_ctx: int = 8192) -> str:
