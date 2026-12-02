@@ -638,7 +638,8 @@ def test_typescript_tsx_diagnostics_enable_jsx_and_supply_fallback_intrinsic_typ
     assert observed["source"] == source
     assert "--jsx" in observed["args"]
     assert observed["args"][observed["args"].index("--jsx") + 1] == "preserve"
-    assert "JSX.IntrinsicElements" in observed["jsx_types"]
+    assert "declare namespace JSX" in observed["jsx_types"]
+    assert "interface IntrinsicElements" in observed["jsx_types"]
 
 
 def test_c_adapter_excludes_control_blocks_and_reports_complete_function_ranges(tmp_path):
