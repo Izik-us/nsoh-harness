@@ -48,10 +48,19 @@ def _notebook_selector_context(steps, max_cells: int = 40) -> tuple[str, str] | 
         re.DOTALL,
     )
     for step in steps:
-        if getattr(step, "tool", None) != "read_notebook" or not getattr(step, "ok", False):
+        tool = getattr(step, "tool", None)
+        if not getattr(step, "ok", False):
             continue
         args = getattr(step, "args", {}) or {}
         path = str(args.get("path", "")).replace("\\", "/")
+        if path.startswith("./"):
+            path = path[2:]
+        if tool == "edit_notebook_cell":
+            # A committed cell edit makes earlier full-source receipts stale.
+            cells = {key: value for key, value in cells.items() if key[0] != path}
+            continue
+        if tool != "read_notebook":
+            continue
         output = getattr(step, "obs", "") or ""
         for match in block_rx.finditer(output):
             index = int(match.group(1))
