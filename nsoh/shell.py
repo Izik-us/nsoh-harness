@@ -36,7 +36,7 @@ def _requires_shell(command: str) -> bool:
             continue
         if char in ("'", '"'):
             quote = char
-        elif char in "|&;<>\`\n*?":
+        elif char in "|&;<>`\n*?":
             return True
         elif char == "[" and "]" in command[index + 1:]:
             return True
