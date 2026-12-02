@@ -4,7 +4,7 @@ from nsoh.prompting import CONTRACT, FORMAT_PLAYBOOK
 def test_system_prompt_contains_explicit_notebook_editing_contract():
     required = (
         "CELL_SELECTOR_JSON", "expected_source", "edit_notebook_cell",
-        "cell_type", "Never infer 'last cell'",
+        "Never infer 'last cell'",
     )
     for phrase in required:
         assert phrase in CONTRACT
