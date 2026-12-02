@@ -17,6 +17,9 @@ Anthropic's context-engineering guidance, ACE's evolving playbooks):
 from __future__ import annotations
 
 import json
+import os
+import platform
+import shutil
 
 from .reasoning.got import GRAPH_SCHEMA
 from .toolbook import EXAMPLES
@@ -125,8 +128,39 @@ def render_tools(reg, toolbook=None, with_examples: bool = True) -> str:
     return "\n".join(rows)
 
 
+def _execution_environment_note() -> str:
+    """Tell the model which command interpreters the shell adapter can actually select."""
+    system = platform.system() or os.name
+    if os.name == "nt":
+        powershell = shutil.which("pwsh") or shutil.which("powershell")
+        bash = shutil.which("bash")
+        interpreters = ["cmd.exe (default for shell=True)"]
+        if powershell:
+            interpreters.append("PowerShell (selected for POSIX-style variable/glob expansion)")
+        if bash:
+            interpreters.append("Bash (selected for here-documents)")
+        details = (
+            "Do not assume Bash syntax is accepted by cmd.exe. Bash here-documents (<<) are routed "
+            "to Bash only when Bash is installed; otherwise they are rejected with an actionable error. "
+            "Prefer typed file tools (write_file/create_notebook) over shell redirection for file creation."
+        )
+    else:
+        shell = os.environ.get("SHELL") or "/bin/sh"
+        interpreters = [f"{shell} (system shell)"]
+        details = (
+            "Use syntax supported by the system shell. Prefer typed file tools over shell redirection "
+            "for file creation, and do not assume optional utilities are installed."
+        )
+    return (
+        "# EXECUTION ENVIRONMENT\\n"
+        f"Operating system: {system}.\\n"
+        f"Available command interpreters: {', '.join(interpreters)}.\\n"
+        f"{details}"
+    )
+
+
 def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, num_ctx: int = 8192) -> str:
-    parts = [CONTRACT]
+    parts = [CONTRACT, _execution_environment_note()]
     # Detailed format guidance is optional context, never allowed to crowd out
     # mandatory instructions in small context windows.
     if num_ctx >= 6000:
