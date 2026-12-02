@@ -79,6 +79,10 @@ The error names the fix (valid ids, valid args). Change the arguments; never rep
 {"thought":"The task names Calculator.total; read it first.","graph":[],"action":{"tool":"read_symbol","args":{"symbol":"pkg/core.py::Calculator.total"}},"also":[{"tool":"find_callers","args":{"symbol":"pkg/core.py::Calculator.total"}}]}
 {"thought":"Step 3 shows `return a - b`: the bug. One-line fix.","graph":[],"action":{"tool":"edit","args":{"title":"fix add","edits":[{"file":"pkg/core.py","search":"    return a - b","replace":"    return a + b"}]}}}"""
 
+FORMAT_PLAYBOOK = """# FORMAT-AWARE EDITING
+Identify format from path and contents; use its adapter, not a guessed generic edit. Notebook: require nbformat=4, nbformat_minor, metadata object and cells; inventory, read the full target cell, use its exact selector and expected_source, then edit_notebook_cell only; preserve cell type/order/metadata and clear stale code outputs (execution_count=null, outputs=[]). Re-read and validate. For Python, JavaScript/TypeScript, C/C++, MATLAB, JSON, YAML, TOML, HTML, CSS/SCSS, SQL, Markdown and CSV, use format-appropriate edits and validate the proposed result when tooling exists. Never guess a cell. Never claim a format is supported based on its extension alone."""
+
+
 PLAN_NOTE = ("PLAN MODE: you are strictly read-only. You cannot edit files or run commands that change anything. "
              "Investigate with READ/TRACE tools, then finish with a concrete numbered plan naming files and symbols.")
 MODE_NOTES = {
@@ -123,6 +127,10 @@ def render_tools(reg, toolbook=None, with_examples: bool = True) -> str:
 
 def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, num_ctx: int = 8192) -> str:
     parts = [CONTRACT]
+    # Detailed format guidance is optional context, never allowed to crowd out
+    # mandatory instructions in small context windows.
+    if num_ctx >= 6000:
+        parts.append(FORMAT_PLAYBOOK)
     if mode == "plan":
         parts.append(PLAN_NOTE)
     elif mode in MODE_NOTES:
