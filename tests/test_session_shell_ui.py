@@ -187,8 +187,8 @@ def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypa
     assert calls
     if os.name == "nt":
         assert calls[0][1]["shell"] is False
-        assert "-Command" in calls[0][0]
-        assert "$NSOH_TEST_GLOB = $env:NSOH_TEST_GLOB" in calls[0][0][-1]
+        assert "-Command" in calls[0][0][0]
+        assert "$NSOH_TEST_GLOB = $env:NSOH_TEST_GLOB" in calls[0][0][0][-1]
     else:
         assert calls[0][1]["shell"] is True
 
