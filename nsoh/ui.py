@@ -32,6 +32,8 @@ DIFF_HEAD = ("diff --git", "index ", "+++ ", "--- ", "new file mode", "deleted f
 
 UI_EVENT_SCHEMA = {
     "planning": {"optional": []},
+    "task_plan": {"required": {"task": str, "items": list}},
+    "task_progress": {"required": {"items": list}},
     "plan": {"required": {"plan": dict, "cards": str}},
     "thinking": {"required": {"turn": int, "limit": int}},
     "token": {"required": {"text": str}},
@@ -228,6 +230,26 @@ class Ui:
 
     def ev_planning(self, d):
         self.spin("Mapping the codebase")
+
+    def ev_task_plan(self, d):
+        self.stop_spin()
+        self.p(self.c("36;1", "  ▸ EXECUTION PLAN / TODO"))
+        for item in d["items"]:
+            if not isinstance(item, dict):
+                continue
+            done = item.get("status") == "completed"
+            required = item.get("required", False)
+            mark = "✓" if done else ("○" if required else "·")
+            label = str(item.get("description", item.get("id", "task")))
+            self.p(f"    {self.c('32' if done else '36' if required else '90', mark)} {label}")
+
+    def ev_task_progress(self, d):
+        items = [item for item in d["items"] if isinstance(item, dict)]
+        required = [item for item in items if item.get("required")]
+        done = sum(item.get("status") == "completed" for item in required)
+        pending = [str(item.get("id", "task")) for item in required if item.get("status") != "completed"]
+        suffix = "all required steps complete" if not pending else "pending: " + ", ".join(pending)
+        self.p(self.c("90", f"    TODO progress {done}/{len(required)} · {suffix}"))
 
     def ev_plan(self, d):
         self.stop_spin()
