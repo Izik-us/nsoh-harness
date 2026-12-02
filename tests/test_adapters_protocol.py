@@ -5,7 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nsoh.index.store import Index
-from nsoh.adapters.polyglot import CAdapter, CppAdapter, MatlabAdapter
+from nsoh.adapters.polyglot import (
+    CAdapter, CppAdapter, JavaScriptAdapter, MatlabAdapter, TypeScriptAdapter,
+)
 
 from nsoh.adapters.notebook import execute_notebook, parse_notebook, render_notebook, replace_cell
 from nsoh.adapters.registry import default_adapters, detect_adapter
@@ -539,3 +541,185 @@ def test_notebook_parser_rejects_invalid_structure_and_duplicate_cell_ids(tmp_pa
         result = parse_notebook(tmp_path / "invalid.ipynb", json.dumps(document))
         assert not result.ok
         assert expected in " ".join(result.diagnostics)
+
+def test_jsx_diagnostics_use_jsx_aware_parser_instead_of_node_extension_check(tmp_path, monkeypatch):
+    source = "const view = <section><h1>Hello</h1></section>;"
+    observed = {}
+
+    monkeypatch.setattr(
+        "nsoh.adapters.polyglot.shutil.which",
+        lambda name: "/usr/bin/node" if name == "node" else
+        "/usr/bin/tsc" if name == "tsc" else None,
+    )
+
+    def fake_run(args, **kwargs):
+        candidate = next(Path(arg) for arg in args if str(arg).endswith(".jsx"))
+        declaration = next(Path(arg) for arg in args if str(arg).endswith(".d.ts"))
+        observed["args"] = args
+        observed["suffix"] = candidate.suffix
+        observed["source"] = candidate.read_text(encoding="utf-8")
+        observed["jsx_types"] = declaration.read_text(encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    result = JavaScriptAdapter().diagnostics(tmp_path / "component.jsx", source)
+
+    assert result.ok
+    assert observed["suffix"] == ".jsx"
+    assert observed["source"] == source
+    assert "--allowJs" in observed["args"]
+    assert "--jsx" in observed["args"]
+    assert observed["args"][observed["args"].index("--jsx") + 1] == "preserve"
+    assert "declare namespace JSX" in observed["jsx_types"]
+    assert "interface IntrinsicElements" in observed["jsx_types"]
+
+
+def test_jsx_without_jsx_compiler_is_reported_as_not_run_not_a_syntax_error(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        "nsoh.adapters.polyglot.shutil.which",
+        lambda name: "/usr/bin/node" if name == "node" else None,
+    )
+    monkeypatch.setattr(
+        "nsoh.adapters.polyglot.subprocess.run",
+        lambda *args, **kwargs: called.append(args),
+    )
+
+    result = JavaScriptAdapter().diagnostics(
+        tmp_path / "component.jsx", "const view = <div />;"
+    )
+
+    assert not result.ok
+    assert result.unsupported == ["diagnostics"]
+    assert "NOT RUN" in result.output
+    assert "does not parse JSX" in " ".join(result.diagnostics)
+    assert called == []
+
+
+def test_plain_js_in_jsx_file_uses_node_compatible_temporary_suffix(tmp_path, monkeypatch):
+    observed = {}
+    monkeypatch.setattr(
+        "nsoh.adapters.polyglot.shutil.which",
+        lambda name: "/usr/bin/node" if name == "node" else
+        "/usr/bin/tsc" if name == "tsc" else None,
+    )
+
+    def fake_run(args, **kwargs):
+        candidate = Path(args[-1])
+        observed["args"] = args
+        observed["suffix"] = candidate.suffix
+        observed["source"] = candidate.read_text(encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    result = JavaScriptAdapter().diagnostics(tmp_path / "component.jsx", "const answer = 42;")
+
+    assert result.ok
+    assert observed["suffix"] == ".js"
+    assert observed["args"][:2] == ["/usr/bin/node", "--check"]
+    assert observed["source"] == "const answer = 42;"
+
+
+def test_typescript_tsx_diagnostics_enable_jsx_and_supply_fallback_intrinsic_types(tmp_path, monkeypatch):
+    observed = {}
+    monkeypatch.setattr(
+        "nsoh.adapters.polyglot.shutil.which",
+        lambda name: "/usr/bin/tsc" if name == "tsc" else None,
+    )
+
+    def fake_run(args, **kwargs):
+        tsx_file = next(Path(arg) for arg in args if str(arg).endswith(".tsx"))
+        declaration = next(Path(arg) for arg in args if str(arg).endswith(".d.ts"))
+        observed["args"] = args
+        observed["source"] = tsx_file.read_text(encoding="utf-8")
+        observed["jsx_types"] = declaration.read_text(encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    source = "export const View = () => <main>Hello</main>;"
+    result = TypeScriptAdapter().diagnostics(tmp_path / "view.tsx", source)
+
+    assert result.ok
+    assert observed["source"] == source
+    assert "--jsx" in observed["args"]
+    assert observed["args"][observed["args"].index("--jsx") + 1] == "preserve"
+    assert "declare namespace JSX" in observed["jsx_types"]
+    assert "interface IntrinsicElements" in observed["jsx_types"]
+
+
+def test_c_adapter_excludes_control_blocks_and_reports_complete_function_ranges(tmp_path):
+    source = (
+        "int helper(int x) {\n"
+        "    return x + 1;\n"
+        "}\n"
+        "\n"
+        "int main(void) {\n"
+        "    if (helper(1) > 0) {\n"
+        "        for (int i = 0; i < 1; ++i) {\n"
+        "            while (i < 1) { helper(i); break; }\n"
+        "        }\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    result = CAdapter().parse(tmp_path / "main.c", source)
+
+    assert result.ok
+    assert [(symbol.name, symbol.kind, symbol.lineno, symbol.end_lineno)
+            for symbol in result.symbols] == [
+        ("helper", "function", 1, 3),
+        ("main", "function", 5, 12),
+    ]
+
+
+def test_cpp_adapter_excludes_control_blocks_and_reports_method_range(tmp_path):
+    source = (
+        "class Engine {\n"
+        "public:\n"
+        "    int run() {\n"
+        "        if (true) { return 1; }\n"
+        "        return 0;\n"
+        "    }\n"
+        "};\n"
+    )
+    result = CppAdapter().parse(tmp_path / "engine.cpp", source)
+
+    assert result.ok
+    symbols = {(symbol.name, symbol.kind, symbol.lineno, symbol.end_lineno)
+               for symbol in result.symbols}
+    assert ("Engine", "class", 1, 1) in symbols
+    assert ("run", "method", 3, 6) in symbols
+    assert not any(symbol.name in {"if", "for", "while", "switch"}
+                   for symbol in result.symbols)
+
+
+def test_matlab_diagnostics_escape_apostrophes_in_candidate_path(tmp_path, monkeypatch):
+    original = tmp_path / "Isaac's scripts" / "script.m"
+    original.parent.mkdir()
+    original.write_text("stale invalid source", encoding="utf-8")
+    observed = {}
+
+    monkeypatch.setattr(
+        "nsoh.adapters.polyglot.shutil.which",
+        lambda name: "/usr/bin/matlab" if name == "matlab" else None,
+    )
+
+    def fake_run(args, **kwargs):
+        command = args[-1]
+        observed["command"] = command
+        assert "Isaac''s scripts" in command
+        assert "source(" not in command
+        literal = command.removeprefix("checkcode('").removesuffix("')")
+        candidate = Path(literal.replace("''", "'"))
+        observed["source"] = candidate.read_text(encoding="utf-8")
+        observed["candidate"] = candidate
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    proposed = "function y = clean(x)\ny = x + 1;\nend"
+    result = MatlabAdapter().diagnostics(original, proposed)
+
+    assert result.ok
+    assert observed["candidate"] != original
+    assert observed["source"] == proposed
+
