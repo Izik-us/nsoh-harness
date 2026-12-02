@@ -40,16 +40,16 @@ class Tool:
     fn: Callable[[dict, ToolContext], ToolResult]
     readonly: bool = True
     local_only: bool = False      # needs a live session/user: never exposed through MCP
-    model_required_any_of: tuple[str, ...] = ()  # at least one named field is required in model-generated calls
+    model_required_one_of: tuple[str, ...] = ()  # at least one named field is required in model-generated calls
 
     def spec(self) -> str:
         a, emitted_group = [], False
-        selector_fields = set(self.model_required_any_of)
+        selector_fields = set(self.model_required_one_of)
         for k, (typ, required, _) in self.params.items():
             if k in selector_fields:
                 if not emitted_group:
                     alternatives = " OR ".join(
-                        f"{field}: {self.params[field][0]}" for field in self.model_required_any_of
+                        f"{field}: {self.params[field][0]}" for field in self.model_required_one_of
                     )
                     a.append(f"one of ({alternatives})")
                     emitted_group = True
@@ -76,13 +76,13 @@ class Tool:
         schema = {"type": "object", "properties": properties,
                   "required": [k for k, (_, req, _) in self.params.items() if req],
                   "additionalProperties": False}
-        if for_model and self.model_required_any_of:
+        if for_model and self.model_required_one_of:
             # Keep the runtime schema backward-compatible so the handler can
             # resolve trusted session receipts for legacy selector-less calls.
             # The model-facing schema must not permit selector omission.
-            schema["anyOf"] = [
+            schema["oneOf"] = [
                 {"type": "object", "required": [field]}
-                for field in self.model_required_any_of
+                for field in self.model_required_one_of
             ]
         return schema
 
