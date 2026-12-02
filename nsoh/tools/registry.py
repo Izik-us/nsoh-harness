@@ -43,8 +43,19 @@ class Tool:
     model_required_any_of: tuple[str, ...] = ()  # at least one named field is required in model-generated calls
 
     def spec(self) -> str:
-        a = ", ".join(f"{k}{'' if req else '?'}: {t}" for k, (t, req, _) in self.params.items())
-        return f"{self.name}({a}) — {self.description}"
+        a, emitted_group = [], False
+        selector_fields = set(self.model_required_any_of)
+        for k, (typ, required, _) in self.params.items():
+            if k in selector_fields:
+                if not emitted_group:
+                    alternatives = " OR ".join(
+                        f"{field}: {self.params[field][0]}" for field in self.model_required_any_of
+                    )
+                    a.append(f"one of ({alternatives})")
+                    emitted_group = True
+                continue
+            a.append(f"{k}{'' if required else '?'}: {typ}")
+        return f"{self.name}({', '.join(a)}) — {self.description}"
 
     def json_schema(self, for_model: bool = False) -> dict:
         """Return the runtime schema, optionally strengthened for model-generated calls."""
