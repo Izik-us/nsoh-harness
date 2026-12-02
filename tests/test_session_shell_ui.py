@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import types
 
 import pytest
 from conftest import GOOD_EDIT
@@ -173,7 +174,7 @@ def test_windows_heredoc_is_dispatched_to_bash_not_cmd(tmp_path, monkeypatch):
         def wait(self):
             return 0
 
-    monkeypatch.setattr(shell_module.os, "name", "nt")
+    monkeypatch.setattr(shell_module, "os", types.SimpleNamespace(name="nt", path=os.path))
     monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
     monkeypatch.setattr(shell_module.shutil, "which", lambda name: r"C:\\Program Files\\Git\\bin\\bash.exe" if name == "bash" else None)
     monkeypatch.setattr(
@@ -214,7 +215,7 @@ def test_system_prompt_identifies_runtime_shell_environment(monkeypatch):
     import nsoh.prompting as prompting
     from nsoh.tools.builtin import default_registry
 
-    monkeypatch.setattr(prompting.os, "name", "nt")
+    monkeypatch.setattr(prompting, "os", types.SimpleNamespace(name="nt", environ=os.environ))
     monkeypatch.setattr(prompting.platform, "system", lambda: "Windows")
     monkeypatch.setattr(prompting.shutil, "which", lambda name: {
         "pwsh": r"C:\\PowerShell\\pwsh.exe",
