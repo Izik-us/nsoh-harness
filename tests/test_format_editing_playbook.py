@@ -1,4 +1,4 @@
-from nsoh.prompting import CONTRACT
+from nsoh.prompting import FORMAT_PLAYBOOK
 
 
 def test_system_prompt_contains_explicit_notebook_editing_contract():
@@ -8,7 +8,7 @@ def test_system_prompt_contains_explicit_notebook_editing_contract():
         "cell_type", "metadata object", "Never guess a cell",
     )
     for phrase in required:
-        assert phrase in CONTRACT
+        assert phrase in FORMAT_PLAYBOOK
 
 
 def test_system_prompt_contains_format_specific_write_and_validation_rules():
@@ -18,4 +18,4 @@ def test_system_prompt_contains_format_specific_write_and_validation_rules():
         "validate the proposed result", "Never claim a format is supported",
     )
     for phrase in required:
-        assert phrase in CONTRACT
+        assert phrase in FORMAT_PLAYBOOK
