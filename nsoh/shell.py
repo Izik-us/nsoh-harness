@@ -40,7 +40,16 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
             powershell = shutil.which("pwsh") or shutil.which("powershell")
             if not powershell:
                 raise OSError("PowerShell is required for variable/glob expansion on Windows")
-            p = subprocess.Popen([powershell, "-NoProfile", "-Command", cmd], shell=False,
+            names = {a or b for a, b in re.findall(
+                r"\\$([A-Za-z_][A-Za-z0-9_]*)|\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}", cmd
+            )}
+            bindings = []
+            for name in sorted(names):
+                key = next((item for item in e if item.lower() == name.lower()), None)
+                if key is not None:
+                    bindings.append(f"${name} = $env:{key}")
+            powershell_command = "; ".join([*bindings, cmd])
+            p = subprocess.Popen([powershell, "-NoProfile", "-Command", powershell_command], shell=False,
                                  cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=False)
