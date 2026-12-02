@@ -61,7 +61,8 @@ def test_notebook_parsing_and_cell_edit_preserve_metadata(tmp_path):
     assert saved["metadata"]["kernelspec"]["name"] == "python3"
     assert saved["cells"][1]["metadata"]["tags"] == ["kept"]
     assert saved["cells"][1]["source"] == "x = 2"
-    assert saved["cells"][1]["outputs"][0]["text"] == ["1"]
+    assert saved["cells"][1]["execution_count"] is None
+    assert saved["cells"][1]["outputs"] == []
 
 
 def test_malformed_notebook_is_rejected(tmp_path):
@@ -294,7 +295,7 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
     assert page.ok and "CELL_RANGE: 1-1 of 2" in page.output
 
     # Notebooks without stable cell IDs still expose a directly usable index selector.
-    legacy = {"nbformat": 4, "metadata": {}, "cells": [
+    legacy = {"nbformat": 4, "nbformat_minor": 0, "metadata": {}, "cells": [
         {"cell_type": "code", "metadata": {}, "source": "legacy = True"}
     ]}
     legacy_text = json.dumps(legacy)
