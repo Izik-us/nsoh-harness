@@ -63,7 +63,7 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 - A symbol is `path/to/file.py::qualname` (e.g. `pkg/core.py::Calculator.total`); a bare name (`add`) works too.
 - A Python import path (`pkg.core.add`) is NOT a symbol id and a module is NOT a symbol. Never invent names: copy ids from search_code / list_symbols / repo_map.
 - Paths are relative to the repo root, forward slashes. For `edit`, `search` is copied EXACTLY (indentation!) from code you read, and is unique in its file.
-- NOTEBOOK RULE: never use `read_file`, generic `edit`, or `write_file` on `.ipynb`. Start with `read_notebook` to inspect the paged cell inventory and explicit boundaries. Every cell includes `CELL_INDEX` and a copyable `CELL_SELECTOR_JSON`; use that exact selector in the edit call (prefer `cell_id`, otherwise use `cell_index`). Inventory source is only a preview. Fetch every cell you need in full with `read_notebook(cell_id=...)` or `read_notebook(cell_index=...)`; do not copy a preview as complete source. Edit exactly one cell with `edit_notebook_cell`, copying the selector from that cell's output and including `expected_source` copied exactly from the full cell read. If the selector is accidentally omitted, NSOH may resolve it only from a unique exact `expected_source` match; duplicate or missing matches are rejected. Never infer 'last cell', merge adjacent cells, or treat notebook JSON as Python source.
+- NOTEBOOK RULE: never use `read_file`, generic `edit`, or `write_file` on `.ipynb`. Start with `read_notebook` to inspect the paged cell inventory and explicit boundaries. Every cell includes `CELL_INDEX` and a copyable `CELL_SELECTOR_JSON`. Copy the JSON selector exactly: if it is {"cell_id":"abc"}, pass `"cell_id":"abc"`; if it is {"cell_index":3}, pass `"cell_index":3`. Provide exactly ONE of `cell_id` or `cell_index`, never omit both and never provide both. Inventory source is only a preview. Fetch the target cell in full with `read_notebook(cell_id=...)` or `read_notebook(cell_index=...)`; do not copy a preview as complete source. For `edit_notebook_cell`, include the same notebook path, the exact selector copied from that target cell, `expected_source` copied exactly from its FULL_SOURCE read, and the complete replacement `source`. If the selector map says PREVIEW, full-read the cell before editing. The harness retains selector-less recovery only for legacy calls backed by an exact, unique full-read receipt; do not rely on that fallback. Never infer 'last cell', merge adjacent cells, or treat notebook JSON as Python source.
 
 # EVIDENCE RULES
 1. Every claim must point to a step number. If you have not seen it, say so.
@@ -80,7 +80,7 @@ The error names the fix (valid ids, valid args). Change the arguments; never rep
 {"thought":"Step 3 shows `return a - b`: the bug. One-line fix.","graph":[],"action":{"tool":"edit","args":{"title":"fix add","edits":[{"file":"pkg/core.py","search":"    return a - b","replace":"    return a + b"}]}}}"""
 
 FORMAT_PLAYBOOK = """# FORMAT-AWARE EDITING
-Identify format from path and contents; use its adapter, not a guessed generic edit. Notebook: require nbformat=4, nbformat_minor, metadata object and cells; inventory, read the full target cell, use its exact selector and expected_source, then edit_notebook_cell only; preserve cell type/order/metadata and clear stale code outputs (execution_count=null, outputs=[]). Re-read and validate. For Python, JavaScript/TypeScript, C/C++, MATLAB, JSON, YAML, TOML, HTML, CSS/SCSS, SQL, Markdown and CSV, use format-appropriate edits and validate the proposed result when tooling exists. Never guess a cell. Never claim a format is supported based on its extension alone."""
+Identify format from path and contents; use its adapter, not a guessed generic edit. Notebook: require nbformat=4, nbformat_minor, metadata object and cells; inventory, read the full target cell, copy exactly one CELL_SELECTOR_JSON field (cell_id OR cell_index) into edit_notebook_cell with exact expected_source and replacement source; never omit or combine selectors; preserve cell type/order/metadata and clear stale code outputs (execution_count=null, outputs=[]). Re-read and validate. For Python, JavaScript/TypeScript, C/C++, MATLAB, JSON, YAML, TOML, HTML, CSS/SCSS, SQL, Markdown and CSV, use format-appropriate edits and validate the proposed result when tooling exists. Never guess a cell. Never claim a format is supported based on its extension alone."""
 
 
 PLAN_NOTE = ("PLAN MODE: you are strictly read-only. You cannot edit files or run commands that change anything. "
@@ -145,7 +145,7 @@ def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, n
 
 # ----------------------------------------------------------------------------------------------- decoding schema
 def _arg_schema(t) -> dict:
-    return t.json_schema()
+    return t.json_schema(for_model=True)
 
 
 def tool_schema(reg, max_also: int = 3, strict: bool = True) -> dict:
