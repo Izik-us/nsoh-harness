@@ -35,6 +35,15 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
             p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
+        elif shell_required and os.name == "nt" and re.search(r"\\$[A-Za-z_{]|[*?\\[]", cmd):
+            # cmd.exe does not expand POSIX-style $VARS or globs; PowerShell does.
+            powershell = shutil.which("pwsh") or shutil.which("powershell")
+            if not powershell:
+                raise OSError("PowerShell is required for variable/glob expansion on Windows")
+            p = subprocess.Popen([powershell, "-NoProfile", "-Command", cmd], shell=False,
+                                 cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 start_new_session=False)
         elif not shell_required and tokens:
             executable = shutil.which(tokens[0], path=e.get("PATH"))
             known = os.path.basename(tokens[0]).lower() in {"python", "python.exe", "python3", "git", "git.exe",
