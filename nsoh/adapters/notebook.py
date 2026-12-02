@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from copy import deepcopy
 from pathlib import Path
 
@@ -66,6 +67,114 @@ def parse_notebook(path: Path, text: str) -> AdapterResult:
                         "cell_type": cell["cell_type"], "source_length": len(source),
                         "execution_count": cell.get("execution_count")})
     return AdapterResult(True, data={"document": doc, "summary": summary})
+
+
+
+def _new_cell(cell_type: str, source: str, metadata: dict | None = None,
+              used_ids: set[str] | None = None) -> dict:
+    """Construct one clean nbformat cell; code cells start without stale outputs."""
+    if cell_type not in {"code", "markdown", "raw"}:
+        raise ValueError("cell_type must be code, markdown, or raw")
+    if not isinstance(source, str):
+        raise ValueError("cell source must be a string")
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, dict):
+        raise ValueError("cell metadata must be an object")
+    used_ids = used_ids if used_ids is not None else set()
+    cell_id = uuid.uuid4().hex[:12]
+    while cell_id in used_ids:
+        cell_id = uuid.uuid4().hex[:12]
+    cell = {
+        "cell_type": cell_type,
+        "id": cell_id,
+        "metadata": deepcopy(metadata),
+        "source": source,
+    }
+    if cell_type == "code":
+        cell["execution_count"] = None
+        cell["outputs"] = []
+    return cell
+
+
+def _validated_document(path: Path, document: dict) -> AdapterResult:
+    try:
+        rendered = json.dumps(document, ensure_ascii=False, indent=1) + "\n"
+    except (TypeError, ValueError) as exc:
+        return AdapterResult(False, diagnostics=[f"cannot serialize notebook: {exc}"])
+    checked = parse_notebook(path, rendered)
+    if not checked.ok:
+        return checked
+    return AdapterResult(True, data=rendered)
+
+
+def build_notebook(path: Path, cells: list[dict] | None = None,
+                   kernel_name: str = "python3", kernel_display_name: str = "Python 3",
+                   language: str = "python") -> AdapterResult:
+    """Build and validate a new nbformat 4 notebook without touching the filesystem."""
+    if cells is None:
+        cells = []
+    if not isinstance(cells, list):
+        return AdapterResult(False, diagnostics=["cells must be an array"])
+    if len(cells) > 100:
+        return AdapterResult(False, diagnostics=["a notebook can be created with at most 100 initial cells"])
+    for name, value in (("kernel_name", kernel_name), ("kernel_display_name", kernel_display_name),
+                        ("language", language)):
+        if not isinstance(value, str) or not value.strip():
+            return AdapterResult(False, diagnostics=[f"{name} must be a non-empty string"])
+
+    built_cells = []
+    used_ids: set[str] = set()
+    for index, spec in enumerate(cells):
+        if not isinstance(spec, dict):
+            return AdapterResult(False, diagnostics=[f"cell {index} must be an object"])
+        unknown = set(spec) - {"cell_type", "source", "metadata"}
+        if unknown:
+            return AdapterResult(False, diagnostics=[f"cell {index} has unsupported field(s): {', '.join(sorted(unknown))}"])
+        try:
+            cell = _new_cell(spec.get("cell_type"), spec.get("source"), spec.get("metadata"), used_ids)
+        except ValueError as exc:
+            return AdapterResult(False, diagnostics=[f"invalid cell {index}: {exc}"])
+        used_ids.add(cell["id"])
+        built_cells.append(cell)
+
+    document = {
+        "cells": built_cells,
+        "metadata": {
+            "kernelspec": {
+                "display_name": kernel_display_name,
+                "language": language,
+                "name": kernel_name,
+            },
+            "language_info": {"name": language},
+        },
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
+    return _validated_document(Path(path), document)
+
+
+def insert_notebook_cell(path: Path, text: str, cell_type: str, source: str,
+                         position: int | None = None, metadata: dict | None = None) -> AdapterResult:
+    """Insert a new cell at a zero-based position; None appends without replacing existing cells."""
+    parsed = parse_notebook(path, text)
+    if not parsed.ok:
+        return parsed
+    document = deepcopy(parsed.data["document"])
+    cells = document["cells"]
+    if position is None:
+        position = len(cells)
+    if isinstance(position, bool) or not isinstance(position, int):
+        return AdapterResult(False, diagnostics=["position must be a zero-based integer"])
+    if position < 0 or position > len(cells):
+        return AdapterResult(False, diagnostics=[f"position out of range: expected 0-{len(cells)}, got {position}"])
+    used_ids = {cell["id"] for cell in cells if isinstance(cell.get("id"), str)}
+    try:
+        new_cell = _new_cell(cell_type, source, metadata, used_ids)
+    except ValueError as exc:
+        return AdapterResult(False, diagnostics=[str(exc)])
+    cells.insert(position, new_cell)
+    return _validated_document(Path(path), document)
 
 
 def _cell_source(cell: dict) -> str:

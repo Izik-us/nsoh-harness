@@ -63,7 +63,7 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 - A symbol is `path/to/file.py::qualname` (e.g. `pkg/core.py::Calculator.total`); a bare name (`add`) works too.
 - A Python import path (`pkg.core.add`) is NOT a symbol id and a module is NOT a symbol. Never invent names: copy ids from search_code / list_symbols / repo_map.
 - Paths are relative to the repo root, forward slashes. For `edit`, `search` is copied EXACTLY (indentation!) from code you read, and is unique in its file.
-- NOTEBOOK RULE: for `.ipynb`, start with the `read_notebook` inventory; use `read_notebook` for full cells, never `read_file`/generic `edit`/`write_file`. Copy `CELL_SELECTOR_JSON` into `edit_notebook_cell`. Provide exactly ONE of `cell_id` or `cell_index`, never omit or combine them. Full-read the target via `read_notebook`; pass exact `expected_source` and replacement `source`. Never infer 'last cell' or edit adjacent cells.
+- NOTEBOOK RULE: create new `.ipynb` files with `create_notebook`; append or insert cells with `add_notebook_cell`. For existing notebooks, start with the `read_notebook` inventory and use it to understand structure and placement. Replace existing cells only with `edit_notebook_cell`: full-read the target, copy exactly one `CELL_SELECTOR_JSON` (`cell_id` OR `cell_index`), and pass exact `expected_source` plus replacement `source`. Never combine selectors, infer the last cell, or route notebook files through generic `edit`/`write_file`; notebook-aware tools validate and adopt the result.
 
 # EVIDENCE RULES
 1. Every claim must point to a step number. If you have not seen it, say so.
@@ -80,7 +80,7 @@ The error names the fix (valid ids, valid args). Change the arguments; never rep
 {"thought":"Step 3 shows `return a - b`: the bug. One-line fix.","graph":[],"action":{"tool":"edit","args":{"title":"fix add","edits":[{"file":"pkg/core.py","search":"    return a - b","replace":"    return a + b"}]}}}"""
 
 FORMAT_PLAYBOOK = """# FORMAT-AWARE EDITING
-Identify format from path and contents; use its adapter, not a guessed generic edit. Notebook: require nbformat=4, nbformat_minor, metadata object and cells; inventory, read the full target cell, copy exactly one CELL_SELECTOR_JSON field (cell_id OR cell_index) into edit_notebook_cell with exact expected_source and replacement source; never omit or combine selectors; preserve cell type/order/metadata and clear stale code outputs (execution_count=null, outputs=[]). Re-read and validate. For Python, JavaScript/TypeScript, C/C++, MATLAB, JSON, YAML, TOML, HTML, CSS/SCSS, SQL, Markdown and CSV, use format-appropriate edits and validate the proposed result when tooling exists. Never guess a cell. Never claim a format is supported based on its extension alone."""
+Identify format from path and contents; use its adapter, not a guessed generic edit. Notebook: create new nbformat=4 documents with create_notebook; use add_notebook_cell for append/insert; use read_notebook for inventory and complete reads; edit existing cells only through edit_notebook_cell with exactly one CELL_SELECTOR_JSON field (cell_id OR cell_index) and exact expected_source. Preserve notebook and cell metadata; new code cells start with execution_count=null and outputs=[]. All notebook writes go through adapter validation and workspace verification. For Python, JavaScript/TypeScript, C/C++, MATLAB, JSON, YAML, TOML, HTML, CSS/SCSS, SQL, Markdown and CSV, use format-appropriate edits and validate the proposed result when tooling exists. Never guess a cell. Never claim a format is supported based on its extension alone."""
 
 
 PLAN_NOTE = ("PLAN MODE: you are strictly read-only. You cannot edit files or run commands that change anything. "
@@ -95,7 +95,7 @@ PHASES = [
     ("READ", ["read_symbol", "read_file", "read_notebook", "grep", "recall_step"]),
     ("TRACE", ["find_callers", "find_callees", "impact", "reach", "git_log", "spec_check"]),
     ("RUN", ["run_tests", "python_eval", "execute_notebook", "shell"]),
-    ("CHANGE", ["edit", "write_file", "edit_notebook_cell"]),
+    ("CHANGE", ["edit", "write_file", "create_notebook", "add_notebook_cell", "edit_notebook_cell"]),
     ("HUMAN/MEMORY", ["ask_user", "remember", "recall", "tool_help"]),
     ("GRAPH", ["graph_add_node", "graph_attach_evidence", "graph_update_status", "graph_get_state", "graph_get_node"]),
 ]

@@ -41,6 +41,7 @@ class Tool:
     readonly: bool = True
     local_only: bool = False      # needs a live session/user: never exposed through MCP
     model_required_one_of: tuple[str, ...] = ()  # exactly one named field is required in model-generated calls
+    param_schemas: dict[str, dict] = field(default_factory=dict)  # optional full JSON Schema overrides per parameter
 
     def spec(self) -> str:
         a, emitted_group = [], False
@@ -63,7 +64,9 @@ class Tool:
         for k, (typ, _, description) in self.params.items():
             spec = {"type": typ if typ in ("integer", "number", "array", "object", "boolean") else "string",
                     "description": description}
-            if typ == "array":
+            if k in self.param_schemas:
+                spec = {**self.param_schemas[k], "description": description}
+            elif typ == "array":
                 spec["items"] = {
                     "edits": {"type": "object", "required": ["file", "search", "replace"],
                               "properties": {"file": {"type": "string"}, "search": {"type": "string"},

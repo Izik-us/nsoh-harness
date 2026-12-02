@@ -59,7 +59,7 @@ class AdapterDiagnosticsVerifier(Verifier):
     def run(self, ctx):
         passed, failed, not_run = [], [], []
         for filename, (_, proposed) in ctx.changes.items():
-            if proposed is None or filename.endswith((".py", ".ipynb")):
+            if proposed is None or filename.endswith(".py"):
                 continue
             adapter = detect_adapter(filename)
             if adapter is None:
