@@ -385,6 +385,8 @@ POLICIES = {
                    "Read the target, check who calls it, make the smallest verified edit, then run the impacted tests."),
     "refactor": Policy("refactor", False, ("read", "callers", "change", "verify"),
                        "Read every symbol you will touch, list ALL callers (find_callers / impact) before changing a signature, run tests after."),
+    "create": Policy("create", False, ("change", "verify"),
+                     "Create the requested file with the typed creation tool, confirm the workspace commit, then verify it."),
     "explain": Policy("explain", True, ("map", "read"),
                       "Orient with repo_map/search_code, read the relevant symbols, then answer from what you read. Do not edit."),
 }
