@@ -12,12 +12,12 @@ from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 
 @contextmanager
-def _candidate_source(path: Path, text: str):
+def _candidate_source(path: Path, text: str, suffix: str | None = None):
     """Write proposed source beside the original so relative imports/includes resolve normally."""
     candidate = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", suffix=Path(path).suffix,
+            mode="w", encoding="utf-8", suffix=suffix or Path(path).suffix,
             prefix=".nsoh-check-", dir=str(Path(path).parent), delete=False,
         ) as handle:
             handle.write(text)
@@ -39,12 +39,189 @@ class RegexAdapter(LanguageAdapter):
         return out
 
 
+
+
+_C_FUNCTION_NAME = re.compile(
+    r"(?P<name>(?:[A-Za-z_]\w*::)*(?:~?[A-Za-z_]\w*))\s*\("
+)
+_C_CONTROL_WORDS = {
+    "if", "for", "while", "switch", "catch", "else", "do", "try",
+    "sizeof", "alignof", "decltype", "noexcept", "static_assert",
+    "return", "throw", "new", "delete", "co_return", "co_await",
+    "case", "default", "typeid", "requires",
+}
+
+
+def _mask_c_family_comments_and_strings(text: str) -> str:
+    """Blank comments and quoted literals while preserving offsets and line numbers."""
+    chars = list(text)
+    i = 0
+    while i < len(text):
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            for pos in range(i, end):
+                chars[pos] = " "
+            i = end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = len(text) if end < 0 else end + 2
+            for pos in range(i, end):
+                if text[pos] != "\n":
+                    chars[pos] = " "
+            i = end
+            continue
+        if text[i] in {"'", '"'}:
+            quote = text[i]
+            start = i
+            i += 1
+            while i < len(text):
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            for pos in range(start, min(i, len(text))):
+                if text[pos] != "\n":
+                    chars[pos] = " "
+            continue
+        i += 1
+    return "".join(chars)
+
+
+def _brace_pairs(masked: str) -> dict[int, int]:
+    stack = []
+    pairs = {}
+    for index, char in enumerate(masked):
+        if char == "{":
+            stack.append(index)
+        elif char == "}" and stack:
+            pairs[stack.pop()] = index
+    return pairs
+
+
+def _matching_paren(text: str, opening: int) -> int | None:
+    depth = 0
+    for index in range(opening, len(text)):
+        if text[index] == "(":
+            depth += 1
+        elif text[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _declared_c_family_function(header: str, cpp: bool) -> str | None:
+    """Recognize a function declarator before a block, excluding control statements."""
+    lines = [line for line in header.splitlines() if not line.lstrip().startswith("#")]
+    candidate = "\n".join(lines).strip()
+    if not candidate:
+        return None
+
+    for match in reversed(list(_C_FUNCTION_NAME.finditer(candidate))):
+        qualified_name = match.group("name")
+        simple_name = qualified_name.rsplit("::", 1)[-1]
+        if simple_name in _C_CONTROL_WORDS:
+            continue
+
+        opening = candidate.find("(", match.end("name"))
+        closing = _matching_paren(candidate, opening)
+        if closing is None:
+            continue
+        suffix = candidate[closing + 1:].strip()
+        if suffix and not re.match(
+            r"^(?:(?:const|volatile|noexcept|override|final|try|throw|requires)\b|&&?|->|__attribute__|__declspec)",
+            suffix,
+        ):
+            continue
+
+        prefix = candidate[:match.start("name")].strip()
+        template_prefix = re.sub(r"\btemplate\s*<[^>]*>", "", prefix, flags=re.S)
+        if re.search(r"\b(?:return|throw|co_return|new|delete)\b", template_prefix):
+            continue
+        if "=" in template_prefix:
+            continue
+        if not prefix:
+            parts = qualified_name.split("::")
+            if not cpp or len(parts) < 2 or parts[-1] != parts[-2]:
+                continue
+        elif not re.search(r"[A-Za-z_]\w*", template_prefix):
+            continue
+        return simple_name
+    return None
+
+
+def _c_family_function_symbols(path: Path, text: str, cpp: bool = False) -> list[SymbolMetadata]:
+    """Extract function definitions with complete brace-delimited source ranges.
+
+    This is a lightweight structural parser, not a replacement for Clang/tree-sitter.
+    """
+    masked = _mask_c_family_comments_and_strings(text)
+    pairs = _brace_pairs(masked)
+    symbols = []
+    boundary = 0
+    paren_depth = 0
+    bracket_depth = 0
+
+    for index, char in enumerate(masked):
+        if char == "(":
+            paren_depth += 1
+        elif char == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif char == "[":
+            bracket_depth += 1
+        elif char == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif char == "{" and paren_depth == 0 and bracket_depth == 0:
+            header = masked[boundary:index]
+            name = _declared_c_family_function(header, cpp)
+            closing = pairs.get(index)
+            if name and closing is not None:
+                declaration_offset = 0
+                for line in header.splitlines(keepends=True):
+                    if line.lstrip().startswith("#"):
+                        declaration_offset += len(line)
+                        continue
+                    if line.strip():
+                        declaration_offset += len(line) - len(line.lstrip())
+                        break
+                    declaration_offset += len(line)
+                start_offset = boundary + declaration_offset
+                start_line = text.count("\n", 0, start_offset) + 1
+                end_line = text.count("\n", 0, closing) + 1
+                symbols.append(SymbolMetadata(
+                    name, "method" if cpp else "function", str(path),
+                    start_line, end_line,
+                ))
+            boundary = index + 1
+        elif char == "}" and paren_depth == 0 and bracket_depth == 0:
+            boundary = index + 1
+        elif char == ";" and paren_depth == 0 and bracket_depth == 0:
+            boundary = index + 1
+
+    return symbols
+
+
+def _matlab_string_literal(value: str) -> str:
+    """Return a MATLAB character-vector literal with embedded quotes doubled."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _contains_jsx(text: str) -> bool:
+    """Conservatively detect JSX element or fragment syntax."""
+    return bool(re.search(r"</?[A-Za-z][\w:.-]*(?:\s|/?>)|<>|</>", text))
+
+
 class JavaScriptAdapter(RegexAdapter):
     language = "javascript"
     extensions = (".js", ".jsx", ".mjs", ".cjs")
 
     def capabilities(self) -> dict[str, bool]:
-        return {"parse": True, "symbols": True, "diagnostics": bool(shutil.which("node")),
+        return {"parse": True, "symbols": True, "diagnostics": bool(shutil.which("node") or shutil.which("tsc")),
                 "format": False, "execute": bool(shutil.which("node")), "edit": False, "notebook": False}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
@@ -57,20 +234,45 @@ class JavaScriptAdapter(RegexAdapter):
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
         node = shutil.which("node")
-        if not node:
+        tsc = shutil.which("tsc")
+        if not node and not (path.suffix.lower() == ".jsx" and tsc):
+            return AdapterResult(False, unsupported=["diagnostics"],
+                                 diagnostics=["NOT RUN - Node.js/TypeScript diagnostics are unavailable"])
+
+        # Node does not recognize .jsx as a module extension or parse JSX grammar.
+        use_tsc = path.suffix.lower() == ".jsx" and bool(tsc)
+        if path.suffix.lower() == ".jsx" and _contains_jsx(text) and not tsc:
+            return AdapterResult(
+                False, "NOT RUN - JSX syntax diagnostics require the TypeScript compiler",
+                unsupported=["diagnostics"],
+                diagnostics=["Node.js does not parse JSX; install tsc to validate JSX source"],
+            )
+        if not node and not use_tsc:
             return AdapterResult(False, unsupported=["diagnostics"],
                                  diagnostics=["NOT RUN - Node.js is unavailable"])
+
         try:
-            with _candidate_source(path, text) as candidate:
-                proc = subprocess.run([node, "--check", str(candidate)],
-                                      capture_output=True, text=True, timeout=30, check=False)
+            if use_tsc:
+                with _candidate_source(path, text, suffix=".jsx") as candidate:
+                    proc = subprocess.run(
+                        [tsc, "--pretty", "false", "--noEmit", "--allowJs",
+                         "--jsx", "preserve", "--skipLibCheck", str(candidate)],
+                        capture_output=True, text=True, timeout=60, check=False,
+                    )
+            else:
+                suffix = Path(path).suffix
+                if suffix.lower() == ".jsx":
+                    suffix = ".mjs" if re.search(r"(?m)^\s*(?:import|export)\b", text) else ".js"
+                with _candidate_source(path, text, suffix=suffix) as candidate:
+                    proc = subprocess.run([node, "--check", str(candidate)],
+                                          capture_output=True, text=True, timeout=30, check=False)
         except subprocess.TimeoutExpired:
-            return AdapterResult(False, "NOT RUN - Node.js diagnostics timed out", diagnostics=["timeout"])
+            return AdapterResult(False, "NOT RUN - JavaScript diagnostics timed out", diagnostics=["timeout"])
         except OSError as exc:
-            return AdapterResult(False, diagnostics=[f"cannot run Node.js diagnostics: {exc}"])
+            return AdapterResult(False, diagnostics=[f"cannot run JavaScript diagnostics: {exc}"])
         output = (proc.stdout or "") + (proc.stderr or "")
         return AdapterResult(proc.returncode == 0, output.strip(),
-                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"Node exited {proc.returncode}"])
+                             diagnostics=[] if proc.returncode == 0 else [output.strip() or f"compiler exited {proc.returncode}"])
 
     def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
         node = shutil.which("node")
@@ -111,7 +313,11 @@ class TypeScriptAdapter(JavaScriptAdapter):
                                  unsupported=["diagnostics"], diagnostics=["tsc executable not found"])
         try:
             with _candidate_source(path, text) as candidate:
-                proc = subprocess.run([tsc, "--pretty", "false", "--noEmit", str(candidate)],
+                args = [tsc, "--pretty", "false", "--noEmit"]
+                if path.suffix.lower() == ".tsx":
+                    args.extend(["--jsx", "preserve"])
+                args.append(str(candidate))
+                proc = subprocess.run(args,
                                       capture_output=True, text=True, timeout=60, check=False)
         except subprocess.TimeoutExpired:
             return AdapterResult(False, "NOT RUN - TypeScript diagnostics timed out", diagnostics=["timeout"])
@@ -160,12 +366,7 @@ class CAdapter(LanguageAdapter):
         return AdapterResult(True, proc.stdout)
 
     def parse(self, path: Path, text: str) -> AdapterResult:
-        symbols = []
-        for match in re.finditer(r"(?m)^(?:[\w\s\*]+?\s+)?([A-Za-z_]\w*)\s*\([^;]*\)\s*\{", text):
-            symbols.append(SymbolMetadata(match.group(1), "function", str(path),
-                                          text.count("\n", 0, match.start()) + 1,
-                                          text.count("\n", 0, match.start()) + 1))
-        return AdapterResult(True, symbols=symbols)
+        return AdapterResult(True, symbols=_c_family_function_symbols(path, text, cpp=False))
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
         compiler = shutil.which("clang") or shutil.which("gcc")
@@ -230,16 +431,12 @@ class CppAdapter(CAdapter):
         return AdapterResult(True, proc.stdout)
 
     def parse(self, path: Path, text: str) -> AdapterResult:
-        symbols = []
-        patterns = (
-            (r"(?m)^[\w:<>, &*~]+\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:const\s*)?\{", "method"),
-            (r"(?m)^\s*(?:class|struct)\s+([A-Za-z_]\w*)", "class"),
-        )
-        for pattern, kind in patterns:
-            for match in re.finditer(pattern, text):
-                symbols.append(SymbolMetadata(match.group(1), kind, str(path),
-                                              text.count("\n", 0, match.start()) + 1,
-                                              text.count("\n", 0, match.start()) + 1))
+        masked = _mask_c_family_comments_and_strings(text)
+        symbols = _c_family_function_symbols(path, text, cpp=True)
+        for match in re.finditer(r"(?m)^\s*(?:class|struct)\s+([A-Za-z_]\w*)", masked):
+            line = text.count("\n", 0, match.start()) + 1
+            symbols.append(SymbolMetadata(match.group(1), "class", str(path), line, line))
+        symbols.sort(key=lambda symbol: (symbol.lineno, symbol.end_lineno, symbol.kind, symbol.name))
         return AdapterResult(True, symbols=symbols)
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
@@ -305,9 +502,10 @@ class MatlabAdapter(RegexAdapter):
                                  diagnostics=["Octave source() executes code and is not used as a syntax-only checker"])
         try:
             with _candidate_source(path, text) as candidate:
-                escaped = str(candidate).replace("\\", "/").replace("'", "''")
+                matlab_path = str(candidate).replace("\\", "/")
+                command = f"checkcode({_matlab_string_literal(matlab_path)})"
                 proc = subprocess.run(
-                    [matlab, "-batch", f"checkcode('{escaped}')"],
+                    [matlab, "-batch", command],
                     capture_output=True, text=True, timeout=90, check=False,
                 )
         except subprocess.TimeoutExpired:
