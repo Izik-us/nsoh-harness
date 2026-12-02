@@ -328,6 +328,7 @@ def test_notebook_selector_context_invalidates_receipts_after_cell_edit():
             'CELL_SELECTOR_JSON: {"cell_id":"target-cell"}',
             "CELL_TYPE: code",
             "SOURCE_MODE: FULL",
+            "SOURCE_END_TOKEN: <<<CELL_SOURCE_END_2>>>",
             "SOURCE_BEGIN:",
             "value = 1",
             "<<<CELL_SOURCE_END_2>>>",
