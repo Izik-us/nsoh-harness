@@ -193,7 +193,7 @@ def test_windows_heredoc_fails_clearly_when_bash_is_unavailable(tmp_path, monkey
     import nsoh.shell as shell_module
 
     calls = []
-    monkeypatch.setattr(shell_module.os, "name", "nt")
+    monkeypatch.setattr(shell_module, "os", types.SimpleNamespace(name="nt", path=os.path))
     monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
     monkeypatch.setattr(shell_module.shutil, "which", lambda name: None)
     monkeypatch.setattr(shell_module.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
