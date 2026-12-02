@@ -226,6 +226,15 @@ def test_task_plan_recognizes_notebook_creation_and_cell_insertion_receipts():
         assert suff._have("verify"), tool
 
 
+def test_plan_mode_can_finish_with_a_read_only_plan(toy):
+    ag, ws, llm, events = make(toy, [act("final", {"answer": "Plan: read, edit, verify."})])
+    ag.perms.mode = "plan"
+    res = ag.run("edit the add function")
+    assert res.ok and res.final.startswith("Plan:")
+    assert "task type: edit+plan" in llm.calls[0]["messages"][1]["content"]
+    ws.close()
+
+
 
 def test_prompt_has_manifest_status_playbook_and_never_blind_clips(toy):
     ag, ws, llm, ev = make(toy, [act("python_eval", {"code": "print('Z' * 30000)"}), act("final", {"answer": "ok"})], num_ctx=4600, gen_reserve=600)
