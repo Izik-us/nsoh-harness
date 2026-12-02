@@ -184,7 +184,12 @@ def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypa
         env={"NSOH_TEST_GLOB": "value"},
     )
     assert result.rc == 0
-    assert calls and calls[0][1]["shell"] is True
+    assert calls
+    if os.name == "nt":
+        assert calls[0][1]["shell"] is False
+        assert "-Command" in calls[0][0][0]
+    else:
+        assert calls[0][1]["shell"] is True
 
 
 def test_shell_output_limit_applies_to_live_streaming(tmp_path):
