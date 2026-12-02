@@ -43,8 +43,11 @@ def _notebook_selector_context(steps, max_cells: int = 40) -> tuple[str, str] | 
     provenance remain visible when ordinary step history is compacted.
     """
     cells: dict[tuple[str, int], dict] = {}
+    # Cell source is arbitrary text and may itself contain apparent CELL
+    # BEGIN/END markers. The adapter guarantees this source-end sentinel does
+    # not occur in the source, so use it as the structural boundary.
     block_rx = re.compile(
-        r"========== CELL (\d+) BEGIN ==========(.*?)========== CELL \1 END ==========",
+        r"========== CELL (\d+) BEGIN ==========(.*?)<<<CELL_SOURCE_END_\1(?:_X)*>>>\s*========== CELL \1 END ==========",
         re.DOTALL,
     )
     for step in steps:
