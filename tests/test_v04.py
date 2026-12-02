@@ -243,7 +243,7 @@ def test_notebook_model_schema_requires_selector_but_runtime_keeps_legacy_recove
 
     assert "cell_id" not in runtime_schema["required"]
     assert "cell_index" not in runtime_schema["required"]
-    assert model_schema["anyOf"] == [
+    assert model_schema["oneOf"] == [
         {"type": "object", "required": ["cell_id"]},
         {"type": "object", "required": ["cell_index"]},
     ]
@@ -257,6 +257,7 @@ def test_notebook_model_schema_requires_selector_but_runtime_keeps_legacy_recove
     assert validate(base, model_schema)
     assert validate({**base, "cell_id": "cell-a"}, model_schema) == []
     assert validate({**base, "cell_index": 3}, model_schema) == []
+    assert validate({**base, "cell_id": "cell-a", "cell_index": 3}, model_schema)
 
     strict = tool_schema(reg, 0, True)
     variant = next(
@@ -266,6 +267,11 @@ def test_notebook_model_schema_requires_selector_but_runtime_keeps_legacy_recove
     assert validate({
         "thought": "edit the full-read target cell",
         "action": {"tool": "edit_notebook_cell", "args": base},
+    }, strict)
+    assert validate({
+        "thought": "both selectors are invalid",
+        "action": {"tool": "edit_notebook_cell",
+                   "args": {**base, "cell_id": "cell-a", "cell_index": 3}},
     }, strict)
 
 
