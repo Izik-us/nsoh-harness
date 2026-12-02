@@ -379,7 +379,7 @@ _RX = [
 ]
 _MATH = re.compile(r"\b(gradient|equation|numerical|stability|loss|schedule|diffusion|derivation|tensor|shape|dtype|norm|bridge|drift|sde|ode)\b", re.I)
 POLICIES = {
-    "debug": Policy("debug", False, ("reproduce", "read", "callers"),
+    "debug": Policy("debug", False, ("reproduce", "read", "callers", "change", "verify"),
                     "Reproduce the failure first (run_tests / python_eval / shell), read the failing code, check callers, only then edit."),
     "edit": Policy("edit", False, ("read", "callers", "change", "verify"),
                    "Read the target, check who calls it, make the smallest verified edit, then run the impacted tests."),
@@ -444,7 +444,7 @@ class Sufficiency:
         if not ok:
             return
         if tool == "read_symbol":
-            m = re.match(r"# (\\S+?):\\d+-\\d+", obs)
+            m = re.match(r"# (\S+?):\d+-\d+", obs)
             if m:
                 self.read_files.add(m.group(1))
         elif tool in {"read_file", "read_notebook"}:
