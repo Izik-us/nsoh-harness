@@ -28,6 +28,27 @@ def _candidate_source(path: Path, text: str, suffix: str | None = None):
             candidate.unlink(missing_ok=True)
 
 
+
+@contextmanager
+def _candidate_jsx_types(path: Path):
+    """Provide fallback intrinsic JSX tags for syntax diagnostics without React typings."""
+    candidate = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".d.ts",
+            prefix=".nsoh-jsx-types-", dir=str(Path(path).parent), delete=False,
+        ) as handle:
+            handle.write(
+                "declare namespace JSX { interface IntrinsicElements "
+                "{ [elementName: string]: any; } }\n"
+            )
+            candidate = Path(handle.name)
+        yield candidate
+    finally:
+        if candidate is not None:
+            candidate.unlink(missing_ok=True)
+
+
 class RegexAdapter(LanguageAdapter):
     def _symbols(self, path: Path, text: str, patterns: tuple[tuple[str, str, str], ...]) -> list[SymbolMetadata]:
         out = []
@@ -200,6 +221,10 @@ def _c_family_function_symbols(path: Path, text: str, cpp: bool = False) -> list
             boundary = index + 1
         elif char == "}" and paren_depth == 0 and bracket_depth == 0:
             boundary = index + 1
+        elif char == ":" and paren_depth == 0 and bracket_depth == 0:
+            label = masked[boundary:index].strip()
+            if label in {"public", "private", "protected"}:
+                boundary = index + 1
         elif char == ";" and paren_depth == 0 and bracket_depth == 0:
             boundary = index + 1
 
@@ -316,9 +341,16 @@ class TypeScriptAdapter(JavaScriptAdapter):
                 args = [tsc, "--pretty", "false", "--noEmit"]
                 if path.suffix.lower() == ".tsx":
                     args.extend(["--jsx", "preserve"])
-                args.append(str(candidate))
-                proc = subprocess.run(args,
-                                      capture_output=True, text=True, timeout=60, check=False)
+                    with _candidate_jsx_types(path) as jsx_types:
+                        args.extend([str(candidate), str(jsx_types)])
+                        proc = subprocess.run(
+                            args, capture_output=True, text=True, timeout=60, check=False
+                        )
+                else:
+                    args.append(str(candidate))
+                    proc = subprocess.run(
+                        args, capture_output=True, text=True, timeout=60, check=False
+                    )
         except subprocess.TimeoutExpired:
             return AdapterResult(False, "NOT RUN - TypeScript diagnostics timed out", diagnostics=["timeout"])
         except OSError as exc:
