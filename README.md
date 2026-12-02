@@ -48,7 +48,7 @@ nsoh run "…" --apply            # apply the verified patch to the working tree
 5. Repeated identical failure means missing context ⇒ WIDEN, not "try harder".
 6. A patch accepted without a passing test or contract is labeled WEAK; a skipped required check cannot satisfy the verification gate.
 
-## Honest limits (v0.1 core)
+## Honest limits (Mk1 core)
 * Python remains the full reference index. JavaScript/TypeScript/C/C++/MATLAB adapters provide lightweight syntax, symbol, diagnostics, and runtime capabilities; call resolution and cross-language semantics are heuristic or unavailable.
 * Contracts that need `torch` (CHIMERA profile) skip with exit code 77 when torch is missing.
 * Sandbox is a private copy with its own git history; files > 3 MB are not copied (reported in the run notes).
@@ -56,7 +56,7 @@ nsoh run "…" --apply            # apply the verified patch to the working tree
 
 
 ---
-# v0.2 — agent harness layer
+# Mk2 — agent harness layer
 
 ## Interfaces
 ```bash
@@ -85,7 +85,7 @@ state, GPU residency, context bar, throughput). `/help` lists slash commands: `/
 ## VS Code
 See `vscode-extension/README.md`: (A) MCP server config, (B) extension with status-bar metrics and commands.
 
-## Honest limits (v0.2)
+## Honest limits (Mk2)
 * Tested with a scripted model and a fake Ollama server; never against a live gemma4. Prompt wording, step schema and
   sampling will need tuning on real outputs.
 * The VS Code extension was exercised only against a mocked `vscode` API (spawn, JSON-line protocol, status bar, commands);
@@ -97,11 +97,11 @@ See `vscode-extension/README.md`: (A) MCP server config, (B) extension with stat
 
 ---
 
-# v0.3 — continuing sessions, terminal access, live UI, shared patch layer
+# Mk3 — continuing sessions, terminal access, live UI, shared patch layer
 
 ## What changed and why
 
-| Area | Before (v0.2) | Now (v0.3) |
+| Area | Before (Mk2) | Now (Mk3) |
 |---|---|---|
 | **Memory across messages** | every message started with a blank graph/history; only a task-keyed fact list survived in RAM | one **session** carries the conversation digest, the reasoning graph (hypotheses, refutations, evidence) and every step in full; the **fact + relationship ledger is persisted** to `.nsoh/ledger.json` and re-verified against the call graph after edits (a relation `A uses B` survives an edit if the edge still exists). `nsoh -c` / `/resume` bring it back after a restart |
 | **Loop logic** | an identical call was refused forever (even `run_tests` after an edit!), 3 strikes ended the run, 14 turns hard stop in the REPL | repeats are judged against *state*: the same call after something changed is fine; a true repeat is answered from cache with a nudge; the run stops only after `loop_limit` (5) consecutive no-progress repeats. Step limit is soft: you are asked "keep going?" (+20). Invalid replies don't eat the step budget and get a corrective note; a dead Ollama stops after 2 tries instead of burning the whole budget |
@@ -129,7 +129,7 @@ nsoh apply-run <id> [--diff|--check]    # outside the REPL
 `/diff` `/apply` `/undo` `/patches` · `/run` `/run-history` `/run-diff` `/run-apply` · `/sync` `/cwd` · `/facts` `/forget` · `/help`.
 CLI: `nsoh -c` · `nsoh --resume [id]` · `--allow-all-tools` · `--allow-tool 'shell(git:*)'` · `--deny-tool 'shell(rm)'` · `--plan` · `--max-steps N` · `--no-color`.
 
-## Honest limits (v0.3)
+## Honest limits (Mk3)
 * Verified only against the scripted model and the 75-test suite; the live Ollama path (token streaming of the `thought` field, spinner timing at CPU speeds) was exercised through a pseudo-terminal with the scripted model, **not** against a real gemma4 on your machine. Expect to tune.
 * The thought is streamed only if the model emits `"thought"` first (the schema order); otherwise it is printed after the reply.
 * `shell` on `where=sandbox` is a disposable copy, not a security boundary: an approved command can still touch absolute paths. Approval prompts are the boundary; the hard-deny list is a backstop, not a sandbox.
@@ -139,10 +139,10 @@ CLI: `nsoh -c` · `nsoh --resume [id]` · `--allow-all-tools` · `--allow-tool '
 
 ---
 
-# v0.4 - evidence-preserving context (APCM), universal encodings, grounded tool use, self-improvement
+# Mk4 - evidence-preserving context (APCM), universal encodings, grounded tool use, self-improvement
 
 ## What changed and why
-| Problem seen in v0.3 | v0.4 answer | Where |
+| Problem seen in Mk3 | Mk4 answer | Where |
 |---|---|---|
 | `UnicodeEncodeError: 'charmap' codec can't encode character '\u2248'` on any tool/step (Windows cp1252: bare `write_text()`, `open()`, `print()`, `subprocess(text=True)`) | One text-I/O layer. Files are read with per-file detection (BOM, PEP 263 cookie, UTF-8, BOM-less UTF-16, optional charset-normalizer/chardet, ANSI/OEM pages, cp1252, latin-1) and written back in **their own** encoding, BOM and CRLF/LF. Output streams never raise (errors=replace, redirected streams become UTF-8, legacy consoles get an ASCII glyph fallback). Subprocess bytes are decoded with the same chain; patches travel byte-exact. State files are always UTF-8. | `nsoh/textio.py` |
 | `read_symbol("nsoh.tools.builtin.list_dir")` -> "not a symbol" -> same mistake again | One resolver (ids, qualnames, bare names, `file:name`, dotted import paths, partial module paths, near-miss typos, homonyms ranked by call count). The tool says what it corrected; failures list the nearest REAL symbols; modules are explained. The valid-symbol list and every successful correction persist in `.nsoh/symbolbook.json`. New tool `list_symbols`; `repo_map(budget=...)` up to 3000 tokens. | `nsoh/symbolbook.py`, `index/store.py` |
@@ -160,8 +160,8 @@ New config keys: `gen_reserve`, `require_read_before_edit`, `strict_schema`, `us
 * Sandbox git: `core.quotepath=false`, `autocrlf=false` (unicode file names and CRLF files stay intact).
 * Edits now match CRLF files (the model's `\n` search text) and preserve CRLF/encoding on write.
 
-## Honest limits (v0.4)
-* Verified against the scripted model, a fake Ollama server and 113 tests (including a simulated Windows cp1252/ASCII-locale run that reproduces the original crash on v0.3). **Not run against a live gemma4 on your machine.**
+## Honest limits (Mk4)
+* Verified against the scripted model, a fake Ollama server and 113 tests (including a simulated Windows cp1252/ASCII-locale run that reproduces the original crash on Mk3). **Not run against a live gemma4 on your machine.**
 * The per-tool decoding schema relies on the server's JSON-schema-to-grammar support; if Ollama rejects it (HTTP 4xx/5xx) the agent degrades to the loose schema and says so. `/set strict_schema false` disables it.
 * Prompt budgets use a character-based estimate (`len(text) / 3.4`), not an exact model tokenizer; Ollama's prompt token count is available only after a request.
 * Static call resolution is still heuristic; windows/relevance scoring are lexical, not semantic.

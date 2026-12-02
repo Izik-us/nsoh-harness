@@ -1,4 +1,4 @@
-# Upgrading to v0.4.0 (from v0.3.x)
+# Upgrading to Mk4 (from Mk3)
 
 **Fastest: run the update script** (it contains the patch, backs up what it changes, applies it, reinstalls, runs the tests):
 ```bash
@@ -8,12 +8,12 @@ nsoh --version                    # nsoh 0.4.0   (pip list also shows nsoh 0.4.0
 ```
 Manual alternative: `git apply --whitespace=nowarn nsoh-0.3-to-0.4.patch`, then `pip install -e .[dev]`.
 Your `.nsoh/` data (constitution, index, episodes, notes, ledger, sessions, permissions) stays valid. New files appear there:
-`symbolbook.json`, `toolbook.json`, `skills.json`, `evidence.db`. The first v0.4 launch bootstraps the tool playbook from your old sessions;
+`symbolbook.json`, `toolbook.json`, `skills.json`, `evidence.db`. The first Mk4 launch bootstraps the tool playbook from your old sessions;
 `nsoh learn` does it explicitly.
 
 ---
 
-# Upgrading from v0.1/v0.2 to v0.3
+# Upgrading from Mk1/Mk2 to Mk3
 
 Pure Python, zero runtime dependencies, so an upgrade is "replace the folder".
 
