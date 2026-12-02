@@ -17,6 +17,9 @@ Anthropic's context-engineering guidance, ACE's evolving playbooks):
 from __future__ import annotations
 
 import json
+import os
+import platform
+import shutil
 
 from .reasoning.got import GRAPH_SCHEMA
 from .toolbook import EXAMPLES
@@ -125,8 +128,22 @@ def render_tools(reg, toolbook=None, with_examples: bool = True) -> str:
     return "\n".join(rows)
 
 
+def _execution_environment_note() -> str:
+    """Expose only the platform facts that change command generation."""
+    system = platform.system() or os.name
+    if os.name == "nt":
+        powershell = "yes" if shutil.which("pwsh") or shutil.which("powershell") else "no"
+        bash = "yes" if shutil.which("bash") else "no"
+        return (
+            f"OS={system}; shell=True:cmd.exe; PowerShell={powershell}; "
+            f"Bash={bash}; heredoc=Bash-only; typed-tools-first."
+        )
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    return f"OS={system}; shell={shell}; use system-shell syntax."
+
+
 def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, num_ctx: int = 8192) -> str:
-    parts = [CONTRACT]
+    parts = [CONTRACT, _execution_environment_note()]
     # Detailed format guidance is optional context, never allowed to crowd out
     # mandatory instructions in small context windows.
     if num_ctx >= 6000:

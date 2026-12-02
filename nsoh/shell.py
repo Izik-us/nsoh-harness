@@ -47,6 +47,28 @@ def _requires_shell(command: str) -> bool:
     return False
 
 
+def _requires_bash_heredoc(command: str) -> bool:
+    """Detect an unquoted Bash here-document operator without matching quoted text."""
+    quote = None
+    escaped = False
+    index = 0
+    while index < len(command) - 1:
+        char = command[index]
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif command[index:index + 2] == "<<":
+            return True
+        index += 1
+    return False
+
+
 def _requires_windows_shell_expansion(command: str) -> bool:
     """Detect variable and unquoted glob expansion without parsing quoted code as shell syntax."""
     variable_chars, glob_chars = [], []
@@ -86,6 +108,20 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
             p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
+        elif os.name == "nt" and _requires_bash_heredoc(cmd):
+            # Here-documents are Bash syntax; cmd.exe and PowerShell do not implement
+            # the same input/redirection contract. Never pass them to shell=True.
+            bash = shutil.which("bash")
+            if not bash:
+                raise OSError(
+                    "This command uses Bash here-document syntax (<<), but Bash was not found. "
+                    "Use write_file/create_notebook for file creation, or install Git for Windows "
+                    "and ensure bash.exe is on PATH."
+                )
+            p = subprocess.Popen([bash, "--noprofile", "--norc", "-c", cmd], shell=False,
+                                 cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 start_new_session=False)
         elif shell_required and os.name == "nt" and _requires_windows_shell_expansion(cmd):
             # cmd.exe does not expand POSIX-style $VARS or globs; PowerShell does.
             powershell = shutil.which("pwsh") or shutil.which("powershell")

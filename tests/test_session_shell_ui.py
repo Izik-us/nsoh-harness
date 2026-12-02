@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import types
 
 import pytest
 from conftest import GOOD_EDIT
@@ -149,6 +150,84 @@ def test_readonly_classifier(cmd, ro):
 @pytest.mark.parametrize("command", ["env python -c 'print(1)'", "sort -o output.txt input.txt"])
 def test_mutating_env_and_sort_commands_are_not_readonly(command):
     assert not is_readonly(command, "sandbox")
+
+
+def test_windows_heredoc_is_dispatched_to_bash_not_cmd(tmp_path, monkeypatch):
+    import nsoh.shell as shell_module
+
+    calls = []
+
+    class Stream:
+        def __init__(self):
+            self.lines = iter([b"created\\n", b""])
+
+        def readline(self):
+            return next(self.lines)
+
+    class Process:
+        pid = 1
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = Stream()
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(shell_module, "os", types.SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
+    monkeypatch.setattr(shell_module.shutil, "which", lambda name: r"C:\\Program Files\\Git\\bin\\bash.exe" if name == "bash" else None)
+    monkeypatch.setattr(
+        shell_module.subprocess, "Popen",
+        lambda *args, **kwargs: (calls.append((args, kwargs)) or Process()),
+    )
+    command = "cat <<'EOF' > notebook.ipynb\n{}\nEOF"
+    result = run_shell(command, tmp_path)
+    assert result.rc == 0 and "created" in result.output
+    assert calls[0][0][0][0].endswith("bash.exe")
+    assert calls[0][0][0][1:4] == ["--noprofile", "--norc", "-c"]
+    assert calls[0][0][0][4] == command
+    assert calls[0][1]["shell"] is False
+
+
+def test_windows_heredoc_fails_clearly_when_bash_is_unavailable(tmp_path, monkeypatch):
+    import nsoh.shell as shell_module
+
+    calls = []
+    monkeypatch.setattr(shell_module, "os", types.SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
+    monkeypatch.setattr(shell_module.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shell_module.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
+    result = run_shell("cat <<EOF\ncontent\nEOF", tmp_path)
+    assert result.rc == 127
+    assert "Bash was not found" in result.output
+    assert calls == []
+
+
+def test_heredoc_detection_ignores_quoted_text():
+    from nsoh.shell import _requires_bash_heredoc
+
+    assert _requires_bash_heredoc("cat <<EOF\ntext\nEOF")
+    assert not _requires_bash_heredoc("echo 'literal << token'")
+    assert not _requires_bash_heredoc('echo "literal << token"')
+
+
+def test_system_prompt_identifies_runtime_shell_environment(monkeypatch):
+    import nsoh.prompting as prompting
+    from nsoh.tools.builtin import default_registry
+
+    monkeypatch.setattr(prompting, "os", types.SimpleNamespace(name="nt", environ=os.environ))
+    monkeypatch.setattr(prompting.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(prompting.shutil, "which", lambda name: {
+        "pwsh": r"C:\\PowerShell\\pwsh.exe",
+        "powershell": None,
+        "bash": r"C:\\Git\\bin\\bash.exe",
+    }.get(name))
+    prompt = prompting.build_system(default_registry(), mode="ask")
+    assert "OS=Windows" in prompt
+    assert "shell=True:cmd.exe" in prompt
+    assert "PowerShell=yes" in prompt and "Bash=yes" in prompt
+    assert "heredoc=Bash-only" in prompt and "typed-tools-first" in prompt
 
 
 def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypatch):
