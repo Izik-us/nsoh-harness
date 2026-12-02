@@ -296,7 +296,8 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
 
     # Notebooks without stable cell IDs still expose a directly usable index selector.
     legacy = {"nbformat": 4, "nbformat_minor": 0, "metadata": {}, "cells": [
-        {"cell_type": "code", "metadata": {}, "source": "legacy = True"}
+        {"cell_type": "code", "metadata": {}, "source": "legacy = True",
+         "execution_count": None, "outputs": []}
     ]}
     legacy_text = json.dumps(legacy)
     legacy_view = render_notebook(path, legacy_text)
