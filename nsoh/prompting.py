@@ -140,7 +140,7 @@ def _execution_environment_note() -> str:
         return (
             f"# EXECUTION ENVIRONMENT\nOperating system: {system}.\n"
             f"Available: {', '.join(interpreters)}. "
-            "Bash heredocs require Bash; prefer typed file tools for file creation."
+            "Bash heredocs require Bash. Prefer typed file tools for file creation."
         )
     shell = os.environ.get("SHELL") or "/bin/sh"
     return f"# EXECUTION ENVIRONMENT\nOperating system: {system}; shell: {shell}."
