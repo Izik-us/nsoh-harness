@@ -637,7 +637,10 @@ def edit_notebook_cell(a, ctx):
                 "unique expected_source match")
     title = str(a.get("title", f"edit notebook {selector} in {rel}"))[:80]
     change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
-    return _edit_result(ctx.ws.try_edits([change], title=title), title)
+    edited = _edit_result(ctx.ws.try_edits([change], title=title), title)
+    if edited.ok and ctx.session is not None:
+        ctx.session.invalidate_notebook_cells(rel)
+    return edited
 
 
 def execute_language(a, ctx):
