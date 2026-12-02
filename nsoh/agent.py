@@ -47,7 +47,7 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
     # Parse one cell at a time. The adapter emits SOURCE_END_TOKEN in the
     # header and guarantees that exact token is absent from source, so source
     # text containing fake cell markers cannot spoof this parser.
-    cell_start_rx = re.compile(r"^========== CELL (\\d+) BEGIN ==========$", re.MULTILINE)
+    cell_start_rx = re.compile(r"^========== CELL (\d+) BEGIN ==========$", re.MULTILINE)
     # Full-cell identity receipts persist across turns/restarts. They are
     # selectors only; the full source remains in the recorded read step.
     for ref in getattr(session, "notebook_refs", []) or []:
