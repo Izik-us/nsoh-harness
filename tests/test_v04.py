@@ -236,6 +236,10 @@ def test_notebook_model_schema_requires_selector_but_runtime_keeps_legacy_recove
     tool = reg.tools["edit_notebook_cell"]
     runtime_schema = tool.json_schema()
     model_schema = tool.json_schema(for_model=True)
+    signature = tool.spec()
+    assert "one of (cell_id: string OR cell_index: integer)" in signature
+    assert "cell_id?: string" not in signature
+    assert "cell_index?: integer" not in signature
 
     assert "cell_id" not in runtime_schema["required"]
     assert "cell_index" not in runtime_schema["required"]
