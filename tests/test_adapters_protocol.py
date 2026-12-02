@@ -283,6 +283,8 @@ def test_notebook_renderer_preserves_explicit_boundaries_and_full_cell_source(tm
     assert 'CELL_SELECTOR_JSON: {"cell_id":"calculation"}' in rendered.output
     assert "CELL_ID: intro" in rendered.output
     assert "CELL_ID: calculation" in rendered.output
+    assert "SOURCE_END_TOKEN: <<<CELL_SOURCE_END_0>>>" in rendered.output
+    assert "SOURCE_END_TOKEN: <<<CELL_SOURCE_END_1>>>" in rendered.output
     assert "CELL_TYPE: markdown" in rendered.output
     assert "CELL_TYPE: code" in rendered.output
     assert "READ_MODE: CELL_INVENTORY_WITH_PREVIEWS" in rendered.output
