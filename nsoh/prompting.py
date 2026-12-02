@@ -80,7 +80,7 @@ The error names the fix (valid ids, valid args). Change the arguments; never rep
 {"thought":"Step 3 shows `return a - b`: the bug. One-line fix.","graph":[],"action":{"tool":"edit","args":{"title":"fix add","edits":[{"file":"pkg/core.py","search":"    return a - b","replace":"    return a + b"}]}}}"""
 
 FORMAT_PLAYBOOK = """# FORMAT-AWARE EDITING
-Identify format from path and contents; use its adapter, not a guessed generic edit. Notebook: inventory, read the full target cell, use its exact selector and expected_source, then edit_notebook_cell only; preserve cell type/order/metadata and clear stale code outputs. Re-read and validate. For Python, JavaScript/TypeScript, C/C++, MATLAB, JSON, YAML, TOML, HTML, CSS/SCSS, SQL, Markdown and CSV, use format-appropriate edits and validate the proposed result when tooling exists. Never guess a cell or claim a format is supported from its extension alone."""
+Identify format from path and contents; use its adapter, not a guessed generic edit. Notebook: require nbformat=4, nbformat_minor, metadata object and cells; inventory, read the full target cell, use its exact selector and expected_source, then edit_notebook_cell only; preserve cell type/order/metadata and clear stale code outputs (execution_count=null, outputs=[]). Re-read and validate. For Python, JavaScript/TypeScript, C/C++, MATLAB, JSON, YAML, TOML, HTML, CSS/SCSS, SQL, Markdown and CSV, use format-appropriate edits and validate the proposed result when tooling exists. Never guess a cell or claim a format is supported from its extension alone."""
 
 
 PLAN_NOTE = ("PLAN MODE: you are strictly read-only. You cannot edit files or run commands that change anything. "
