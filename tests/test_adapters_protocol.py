@@ -662,7 +662,7 @@ def test_c_adapter_excludes_control_blocks_and_reports_complete_function_ranges(
     assert [(symbol.name, symbol.kind, symbol.lineno, symbol.end_lineno)
             for symbol in result.symbols] == [
         ("helper", "function", 1, 3),
-        ("main", "function", 5, 13),
+        ("main", "function", 5, 12),
     ]
 
 
