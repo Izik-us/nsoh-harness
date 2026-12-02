@@ -553,10 +553,12 @@ def test_jsx_diagnostics_use_jsx_aware_parser_instead_of_node_extension_check(tm
     )
 
     def fake_run(args, **kwargs):
-        candidate = Path(args[-1])
+        candidate = next(Path(arg) for arg in args if str(arg).endswith(".jsx"))
+        declaration = next(Path(arg) for arg in args if str(arg).endswith(".d.ts"))
         observed["args"] = args
         observed["suffix"] = candidate.suffix
         observed["source"] = candidate.read_text(encoding="utf-8")
+        observed["jsx_types"] = declaration.read_text(encoding="utf-8")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
@@ -568,6 +570,8 @@ def test_jsx_diagnostics_use_jsx_aware_parser_instead_of_node_extension_check(tm
     assert "--allowJs" in observed["args"]
     assert "--jsx" in observed["args"]
     assert observed["args"][observed["args"].index("--jsx") + 1] == "preserve"
+    assert "declare namespace JSX" in observed["jsx_types"]
+    assert "interface IntrinsicElements" in observed["jsx_types"]
 
 
 def test_jsx_without_jsx_compiler_is_reported_as_not_run_not_a_syntax_error(tmp_path, monkeypatch):
