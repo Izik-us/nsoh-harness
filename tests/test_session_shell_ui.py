@@ -145,6 +145,39 @@ def test_readonly_classifier(cmd, ro):
     assert is_readonly(cmd, "sandbox") is ro
 
 
+
+@pytest.mark.parametrize("command", ["env python -c 'print(1)'", "sort -o output.txt input.txt"])
+def test_mutating_env_and_sort_commands_are_not_readonly(command):
+    assert not is_readonly(command, "sandbox")
+
+
+def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypatch):
+    import nsoh.shell as shell_module
+
+    calls = []
+
+    class Process:
+        pid = 1
+        stdout = iter([b"expanded\\n"])
+        returncode = 0
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
+    monkeypatch.setattr(
+        shell_module.subprocess, "Popen",
+        lambda *args, **kwargs: (calls.append((args, kwargs)) or Process()),
+    )
+    result = run_shell(
+        "printf '%s\\n' $NSOH_TEST_GLOB *.py",
+        tmp_path,
+        env={"NSOH_TEST_GLOB": "value"},
+    )
+    assert result.rc == 0
+    assert calls and calls[0][1]["shell"] is True
+
+
 def test_shell_output_limit_applies_to_live_streaming(tmp_path):
     streamed = []
     result = run_shell("python -c \"print('x' * 30)\"", tmp_path, max_bytes=8, on_line=streamed.append)
