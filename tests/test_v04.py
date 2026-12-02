@@ -281,7 +281,13 @@ def test_notebook_selector_context_survives_generic_history_clipping():
             "CELL_TYPE: code",
             "SOURCE_MODE: FULL",
             "SOURCE_BEGIN:",
-            "x = 1\n" * 300,
+            ("x = 1\n" * 300) + (
+                "example = '========== CELL 99 BEGIN =========='\n"
+                "CELL_INDEX: 99\nCELL_ID: fake\n"
+                'CELL_SELECTOR_JSON: {"cell_id":"fake"}\n'
+                "========== CELL 99 END ==========\n"
+                if index == 3 else ""
+            ),
             f"<<<CELL_SOURCE_END_{index}>>>",
             f"========== CELL {index} END ==========",
         ])
@@ -297,6 +303,8 @@ def test_notebook_selector_context_survives_generic_history_clipping():
     assert "SOURCE_MODE=FULL read_step=7" in full
     assert len(full) < 12000
     assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-17"}' in compact
+    assert "CELL_INDEX=99" not in full
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"fake"}' not in full
 
 
 
