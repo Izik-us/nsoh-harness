@@ -152,9 +152,9 @@ def _execution_environment_note() -> str:
             "for file creation, and do not assume optional utilities are installed."
         )
     return (
-        "# EXECUTION ENVIRONMENT\\n"
-        f"Operating system: {system}.\\n"
-        f"Available command interpreters: {', '.join(interpreters)}.\\n"
+        "# EXECUTION ENVIRONMENT\n"
+        f"Operating system: {system}.\n"
+        f"Available command interpreters: {', '.join(interpreters)}.\n"
         f"{details}"
     )
 
