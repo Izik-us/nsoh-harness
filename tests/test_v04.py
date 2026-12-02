@@ -185,6 +185,47 @@ def test_finish_gate_wants_tests_after_an_edit(toy):
     assert "did not run tests" in llm.calls[3]["messages"][1]["content"]
     ws.close()
 
+def test_final_cannot_bypass_missing_edit_by_repeating_final(toy):
+    ag, ws, llm, events = make(toy, [act("read_symbol", {"symbol": "pkg/core.py::add"}),
+                                     act("final", {"answer": "I edited it"}),
+                                     act("final", {"answer": "It is definitely done"})])
+    res = ag.run("edit the add function", max_steps=2)
+    assert not res.ok and res.stopped == "max-steps"
+    gates = [data["message"] for kind, data in events if kind == "gate"]
+    assert len(gates) == 2
+    assert all("no requested file change" in message for message in gates)
+    assert "EXECUTION PLAN / TODO" in llm.calls[1]["messages"][1]["content"]
+    ws.close()
+
+
+def test_task_plan_requires_a_committed_change_and_post_change_verification():
+    suff = Sufficiency(classify_task("edit the notebook cell"))
+    assert [item["id"] for item in suff.plan() if item["required"]] == ["read", "change", "verify"]
+    assert "no requested file change" in suff.finish_gate()
+    suff.note("read_notebook", {"path": "analysis.ipynb"}, True, "cell source", mutated=False)
+    suff.note("edit_notebook_cell", {"path": "analysis.ipynb"}, True,
+              "REJECTED and rolled back", mutated=False)
+    assert not suff._have("change")
+    suff.note("edit_notebook_cell", {"path": "analysis.ipynb"}, True,
+              "VERIFIED and committed (4 changed lines in ['analysis.ipynb'])", mutated=True)
+    assert suff._have("change") and not suff._have("verify")
+    assert "no successful verification" in suff.finish_gate()
+    suff.note("run_tests", {"paths": ["tests"]}, False, "FAILED — pytest exited 1", mutated=False)
+    assert not suff._have("verify")
+    suff.note("run_tests", {"paths": ["tests"]}, True, "PASSED\\n10 passed", mutated=False)
+    assert suff._have("verify") and suff.finish_gate() == ""
+
+
+def test_task_plan_recognizes_notebook_creation_and_cell_insertion_receipts():
+    for tool in ("create_notebook", "add_notebook_cell"):
+        suff = Sufficiency(classify_task("create a notebook and add a cell"))
+        suff.note(tool, {"path": "new.ipynb"}, True,
+                  "VERIFIED and committed (3 changed lines in ['new.ipynb'])", mutated=True)
+        assert suff._have("change"), tool
+        suff.note("run_tests", {"paths": ["tests"]}, True, "PASSED", mutated=False)
+        assert suff._have("verify"), tool
+
+
 
 def test_prompt_has_manifest_status_playbook_and_never_blind_clips(toy):
     ag, ws, llm, ev = make(toy, [act("python_eval", {"code": "print('Z' * 30000)"}), act("final", {"answer": "ok"})], num_ctx=4600, gen_reserve=600)
