@@ -300,7 +300,7 @@ def test_notebook_selector_context_survives_generic_history_clipping():
 
 def test_notebook_selector_context_invalidates_receipts_after_cell_edit():
     def read_step(step_no):
-        output = "\\n".join([
+        output = "\n".join([
             "========== CELL 2 BEGIN ==========",
             "CELL_INDEX: 2",
             "CELL_ID: target-cell",
