@@ -331,8 +331,12 @@ class AgentLoop:
             # prose "recall_step n"; preserve the omitted-content marker as well.
             recall_refs = ", ".join(f"recall_step(n={s.n})" for s in steps)
             history_recovery = f"… history compacted; full step output: {recall_refs}"
-            history_variants = ["# HISTORY (this turn)\n" + self._history(steps, f, k, v) for f, k, v in lv]
-            history_variants.append("# HISTORY (compact)\n" + self._history(steps, 0, 2, 0))
+            latest_recovery = f"… latest full tool output: recall_step(n={steps[-1].n})"
+            history_variants = [
+                "# HISTORY (this turn)\n" + self._history(steps, f, k, v) + "\n" + latest_recovery
+                for f, k, v in lv
+            ]
+            history_variants.append("# HISTORY (compact)\n" + self._history(steps, 0, 2, 0) + "\n" + latest_recovery)
             history_labels = ["", f"older steps summarized; {history_recovery}",
                               f"older steps summarized; {history_recovery}",
                               f"only newest steps shown in full; {history_recovery}",
