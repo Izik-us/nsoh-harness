@@ -388,13 +388,14 @@ def test_agent_retries_invalid_json_with_actionable_feedback_at_low_temperature(
 
 def test_fit_sections_preserves_higher_priority_status_while_history_is_compacted():
     sections = [
-        Section("status", ["# EVIDENCE STATUS", ""], 8,
-                labels=["", "evidence status not shown"]),
+        Section("status", ["# EVIDENCE STATUS\n" + "S" * 180, "# EVIDENCE STATUS (compact)"], 8,
+                essential=True, labels=["", "compact status retained"]),
         Section("history", ["H" * 340, "HISTORY: recall_step(n=1) …"], 7,
                 labels=["", "older output compacted; full result available by recall_step"]),
     ]
     text, notes = fit_sections(sections, 60, ["status", "history"])
-    assert "# EVIDENCE STATUS" in text
+    assert "# EVIDENCE STATUS (compact)" in text
     assert "recall_step(n=1)" in text
     assert "…" in text
-    assert not any("status: evidence status not shown" in note for note in notes)
+    assert any("status: compact status retained" in note for note in notes)
+    assert not any("status: omitted to fit" in note for note in notes)

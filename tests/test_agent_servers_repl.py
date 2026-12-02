@@ -70,9 +70,28 @@ def test_duplicate_read_points_to_gathered_result_and_recall(toy):
     repeated = llm.calls[2]["messages"][1]["content"]
     assert res.ok and res.stopped == "final"
     assert "GATHERED EVIDENCE INDEX" in repeated and "pkg/core.py" in repeated
-    assert "recall_step(n=1)" in repeated and "Do not reread it" in repeated
+    assert "recall_step(n=1)" in repeated and "DUPLICATE RECOVERY" in repeated
     assert "DUPLICATE REQUEST" in res.steps[1].obs
-    assert "return a - b" not in res.steps[1].obs
+    assert "replaying its cached result" in res.steps[1].obs
+    assert "return a - b" in res.steps[1].obs
+    assert res.steps[1].cached == 1
+    ws.close()
+
+
+def test_duplicate_recall_replays_full_original_observation(toy):
+    ag, ws, _, llm, _ = agent(toy, [
+        act("read_file", {"path": "pkg/core.py"}),
+        act("recall_step", {"n": 1}),
+        act("recall_step", {"n": 1}),
+        act("final", {"answer": "I used the cached source result."}),
+    ])
+    res = ag.run("inspect the source and use the stored result")
+    assert res.ok and res.stopped == "final"
+    assert res.steps[2].cached == 2
+    assert "DUPLICATE REQUEST" in res.steps[2].obs
+    assert "replaying its cached result" in res.steps[2].obs
+    assert "return a - b" in res.steps[2].obs
+    assert "DUPLICATE RECOVERY" in llm.calls[3]["messages"][1]["content"]
     ws.close()
 
 
