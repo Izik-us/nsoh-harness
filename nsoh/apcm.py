@@ -381,9 +381,9 @@ _MATH = re.compile(r"\b(gradient|equation|numerical|stability|loss|schedule|diff
 POLICIES = {
     "debug": Policy("debug", False, ("reproduce", "read", "callers"),
                     "Reproduce the failure first (run_tests / python_eval / shell), read the failing code, check callers, only then edit."),
-    "edit": Policy("edit", False, ("read", "callers", "verify"),
+    "edit": Policy("edit", False, ("read", "callers", "change", "verify"),
                    "Read the target, check who calls it, make the smallest verified edit, then run the impacted tests."),
-    "refactor": Policy("refactor", False, ("read", "callers", "verify"),
+    "refactor": Policy("refactor", False, ("read", "callers", "change", "verify"),
                        "Read every symbol you will touch, list ALL callers (find_callers / impact) before changing a signature, run tests after."),
     "explain": Policy("explain", True, ("map", "read"),
                       "Orient with repo_map/search_code, read the relevant symbols, then answer from what you read. Do not edit."),
@@ -408,42 +408,64 @@ READ_TOOLS = {"read_symbol", "read_file", "retrieve"}
 MAP_TOOLS = {"repo_map", "overview", "list_dir", "search_code", "list_symbols", "find_files"}
 CALLER_TOOLS = {"find_callers", "impact", "reach"}
 RUN_TOOLS = {"run_tests", "python_eval", "shell"}
-WRITE_TOOLS = {"edit", "write_file"}
+WRITE_TOOLS = {"edit", "write_file", "edit_notebook_cell", "create_notebook", "add_notebook_cell"}
+VERIFY_TOOLS = {"run_tests", "language_diagnostics", "execute_notebook"}
 _FILE_IN_OBS = re.compile(r"(?:^|[\s`'\"(\[])((?:[\w.\-]+/)*[\w.\-]+\.py)\b")
 
 
 class Sufficiency:
-    """Tracks what evidence the session holds. Deterministic; the model cannot talk its way past it."""
+    """Deterministic task-progress controller; model claims never count as completed work."""
 
     def __init__(self, policy: Policy):
         self.policy = policy
         self.read_files: set[str] = set()
         self.tools: list[tuple[str, bool]] = []
-        self.last_edit_idx = -1
+        self.last_change_idx = -1
+        self.last_verify_idx = -1
         self.edited: set[str] = set()
+        self.change_results: list[str] = []
 
     def seed(self, text: str):
         """Files whose code was already put in front of the model (RAG cards, @attachments, editor context)."""
         for f in _FILE_IN_OBS.findall(text or ""):
             self.read_files.add(f)
 
-    def note(self, tool: str, args: dict, ok: bool, obs: str):
+    @staticmethod
+    def _committed_change(tool: str, obs: str, mutated: bool) -> bool:
+        if not mutated or tool not in WRITE_TOOLS:
+            return False
+        # A successful ToolResult alone is not enough: require the workspace's
+        # explicit commit receipt and at least one affected path.
+        return bool(re.search(r"committed \(\d+ changed lines in \[(?!\])", obs, re.I))
+
+    def note(self, tool: str, args: dict, ok: bool, obs: str, mutated: bool = False):
+        idx = len(self.tools)
         self.tools.append((tool, ok))
         if not ok:
             return
         if tool == "read_symbol":
-            m = re.match(r"# (\S+?):\d+-\d+", obs)
+            m = re.match(r"# (\\S+?):\\d+-\\d+", obs)
             if m:
                 self.read_files.add(m.group(1))
-        elif tool == "read_file":
+        elif tool in {"read_file", "read_notebook"}:
             self.read_files.add(str(args.get("path", "")).replace("\\", "/"))
         elif tool == "retrieve":
             self.seed(obs)
-        elif tool in WRITE_TOOLS:
-            self.last_edit_idx = len(self.tools) - 1
+        if self._committed_change(tool, obs, mutated):
+            self.last_change_idx = idx
+            self.last_verify_idx = -1
+            self.change_results.append(f"{tool}: {obs.splitlines()[0][:180]}")
             for f in re.findall(r"in \[([^\]]+)\]", obs):
-                self.edited.update(x.strip(" '\"") for x in f.split(","))
+                self.edited.update(x.strip(" '\"") for x in f.split(",") if x.strip())
+            # Shell/Python-created files are adopted by the workspace but are not
+            # model-directed typed edits; they do not satisfy this task's write receipt.
             self.read_files.update(self.edited)
+        elif tool in VERIFY_TOOLS and self.last_change_idx >= 0:
+            # Only successful verifier results count. A failed test run, timeout,
+            # skipped suite, or mere command invocation cannot unlock completion.
+            if tool == "run_tests" and "PASSED" not in obs.upper():
+                return
+            self.last_verify_idx = idx
 
     def unread(self, files) -> list[str]:
         return [f for f in files if f not in self.read_files and f not in self.edited]
@@ -460,15 +482,20 @@ class Sufficiency:
             return bool(used & RUN_TOOLS)
         if kind == "probe":
             return any(t == "python_eval" for t, _ in self.tools)
+        if kind == "change":
+            return self.last_change_idx >= 0
         if kind == "verify":
-            return self.last_edit_idx < 0 or any(t in RUN_TOOLS and i > self.last_edit_idx for i, (t, ok) in enumerate(self.tools))
+            return self.last_change_idx >= 0 and self.last_verify_idx > self.last_change_idx
         return True
 
-    LABEL = {"read": "target source read", "callers": "callers/impact checked", "verify": "tests run after the edit",
-             "reproduce": "problem reproduced", "map": "repo oriented", "probe": "real values probed"}
-    TODO = {"read": "read_symbol the code you will change", "callers": "find_callers or impact on it",
-            "verify": "run_tests on the impacted tests", "reproduce": "run_tests/python_eval to see the failure",
-            "map": "repo_map or search_code", "probe": "python_eval with real inputs"}
+    LABEL = {"read": "target source read", "callers": "callers/impact checked", "verify": "successful verification after the latest change",
+             "change": "requested file change committed", "reproduce": "problem reproduced", "map": "repo oriented", "probe": "real values probed"}
+    TODO = {"read": "read the target file/cell completely before changing it",
+            "callers": "find_callers or impact on the target where applicable",
+            "change": "perform the requested edit/create operation and obtain a committed workspace result",
+            "verify": "run tests or an applicable verifier after the latest committed change",
+            "reproduce": "run tests or a probe to establish the failure",
+            "map": "orient with repo_map or search_code", "probe": "python_eval with real inputs"}
 
     def assess(self) -> tuple[list[str], list[str]]:
         have, miss = [], []
@@ -476,33 +503,55 @@ class Sufficiency:
             (have if self._have(k) else miss).append(k)
         return have, miss
 
+    def plan(self) -> list[dict]:
+        """Machine-derived plan items; statuses come only from successful tool receipts."""
+        items = []
+        for key in self.policy.needs:
+            items.append({"id": key, "description": self.TODO.get(key, key),
+                          "status": "completed" if self._have(key) else "pending",
+                          "required": key in {"read", "change", "verify"}})
+        return items
+
     def block(self) -> str:
         have, miss = self.assess()
-        row = [f"# EVIDENCE STATUS (task type: {self.policy.name})"]
+        rows = [f"# EXECUTION PLAN / TODO (task type: {self.policy.name})"]
+        for item in self.plan():
+            mark = "x" if item["status"] == "completed" else " "
+            required = "required" if item["required"] else "recommended"
+            rows.append(f"- [{mark}] {item['description']} ({required})")
+        rows.append("# EVIDENCE STATUS")
         if have:
-            row.append("have: " + ", ".join(self.LABEL[k] for k in have))
+            rows.append("have: " + ", ".join(self.LABEL[k] for k in have))
         if miss:
-            row.append("missing -> next: " + "; ".join(f"{self.LABEL[k]} ({self.TODO[k]})" for k in miss))
+            rows.append("missing -> next: " + "; ".join(f"{self.LABEL[k]} ({self.TODO[k]})" for k in miss))
         else:
-            row.append("all required evidence gathered: you may finish when the task is done")
-        return "\n".join(row)
+            rows.append("all required evidence gathered")
+        rows.append("Completion is blocked until every required item is backed by successful tool results; a model statement is not evidence.")
+        return "\n".join(rows)
 
     def compact_block(self) -> str:
-        """Minimal actionable status for prompts with very little context headroom."""
-        have, miss = self.assess()
-        rows = ["# EVIDENCE STATUS (compact)"]
-        if have:
-            rows.append("have: " + ", ".join(have))
-        if miss:
-            rows.append("next: " + ", ".join(miss))
+        """Minimal actionable plan state for prompts with very little context headroom."""
+        pending = [item["id"] for item in self.plan() if item["required"] and item["status"] != "completed"]
+        done = [item["id"] for item in self.plan() if item["required"] and item["status"] == "completed"]
+        rows = ["# TASK TODO"]
+        if done:
+            rows.append("done: " + ", ".join(done))
+        if pending:
+            rows.append("required next: " + ", ".join(pending))
         else:
-            rows.append("requirements met")
+            rows.append("all required steps have successful receipts")
         return "\n".join(rows)
 
     def finish_gate(self) -> str:
-        """Message when the model tries to finish after editing without running tests ('' = fine)."""
-        if self.policy.readonly or self.last_edit_idx < 0 or self._have("verify"):
+        """Never allow a successful final while a required write or post-write verification is missing."""
+        if self.policy.readonly:
             return ""
-        return "Not finished: you edited code but did not run tests afterwards -> run_tests on the impacted tests, then finish."
+        missing = [key for key in ("read", "change", "verify") if not self._have(key)]
+        if not missing:
+            return ""
+        details = "; ".join(f"{self.LABEL[k]}: {self.TODO[k]}" for k in missing)
+        if not self._have("change"):
+            return "NOT COMPLETE: no requested file change has been successfully committed. " + details + ". Do the actual edit/create operation; do not describe an edit as completed."
+        return "NOT COMPLETE: the latest committed change has no successful verification after it. " + details + ". Repair any failures, then run the relevant tests/verifier. Do not claim completion."
 
 property 
