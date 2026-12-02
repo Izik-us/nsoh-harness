@@ -349,12 +349,10 @@ def create_notebook_tool(a, ctx):
         return ToolResult(False, f"notebook already exists; refusing to overwrite {rel}", mutated=False)
 
     from ..adapters.notebook import build_notebook
+    kernel_name = str(a.get("kernel_name", "python3"))
     built = build_notebook(
-        path,
-        a.get("cells") or [],
-        kernel_name=str(a.get("kernel_name", "python3")),
-        kernel_display_name=str(a.get("kernel_display_name", "Python 3")),
-        language=str(a.get("language", "python")),
+        path, a.get("cells") or [], kernel_name=kernel_name,
+        kernel_display_name="Python 3" if kernel_name == "python3" else kernel_name,
     )
     if not built.ok:
         return ToolResult(False, "notebook creation rejected: " + "; ".join(built.diagnostics), mutated=False)
@@ -377,8 +375,7 @@ def add_notebook_cell_tool(a, ctx):
     from ..adapters.notebook import insert_notebook_cell
     original = read_text(path)
     result = insert_notebook_cell(
-        path, original, a["cell_type"], a["source"],
-        position=a.get("position"), metadata=a.get("metadata"),
+        path, original, a["cell_type"], a["source"], position=a.get("position"),
     )
     if not result.ok:
         return ToolResult(False, "notebook cell insertion rejected: " + "; ".join(result.diagnostics), mutated=False)
@@ -909,13 +906,14 @@ BUILTIN = [
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
-    T("create_notebook", "create a new validated Jupyter .ipynb file. Optional cells is an array of {cell_type: code|markdown|raw, source: string, metadata?: object}; code cells start unexecuted. Uses notebook-format validation and workspace verification; refuses overwrites",
-      {"path": (S, True, "new relative .ipynb path"), "cells": (A, False, "initial cell objects: cell_type, source, optional metadata"), "kernel_name": (S, False, "kernel name, default python3"), "kernel_display_name": (S, False, "kernel display name, default Python 3"), "language": (S, False, "kernel language, default python"), "title": (S, False, "short creation description")},
+    T("create_notebook", "create a validated Python Jupyter notebook; optional initial cells use cell_type and source, with optional cell metadata; refuses overwrites",
+      {"path": (S, True, "new relative .ipynb path"), "cells": (A, False, "initial cell objects: cell_type, source, optional metadata"), "kernel_name": (S, False, "kernel name, default python3"), "title": (S, False, "short description")},
       create_notebook_tool, readonly=False,
       param_schemas={"cells": {"type":"array","maxItems":100,"items":{"type":"object","required":["cell_type","source"],"properties":{"cell_type":{"type":"string","enum":["code","markdown","raw"]},"source":{"type":"string"},"metadata":{"type":"object"}},"additionalProperties":False}}}),
-    T("add_notebook_cell", "append a new code, markdown or raw cell to an existing notebook, or insert at a zero-based position. Preserves other cells and notebook metadata; validates and commits through workspace verification",
-      {"path": (S, True, "existing relative .ipynb path"), "cell_type": (S, True, "code|markdown|raw"), "source": (S, True, "complete new cell source"), "position": (I, False, "zero-based insertion position, default append"), "metadata": (O, False, "optional cell metadata object"), "title": (S, False, "short insertion description")},
-      add_notebook_cell_tool, readonly=False),
+    T("add_notebook_cell", "append or insert one code, markdown or raw cell; preserves existing notebook state and verifies the result",
+      {"path": (S, True, ".ipynb path"), "cell_type": (S, True, "code|markdown|raw"), "source": (S, True, "new cell source"), "position": (I, False, "zero-based insertion position; default append"), "title": (S, False, "short description")},
+      add_notebook_cell_tool, readonly=False,
+      param_schemas={"cell_type": {"type": "string", "enum": ["code", "markdown", "raw"]}}),
     T("edit_notebook_cell", "replace exactly one Jupyter cell. Copy exactly one CELL_SELECTOR_JSON selector (cell_id OR cell_index) from read_notebook; include exact expected_source from a full read. Ambiguous or stale matches are rejected. Never infer the last cell. Preserves metadata and clears stale code outputs (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; provide instead of cell_id"), "cell_id": (S, False, "stable cell ID; provide instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook FULL_SOURCE output"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False, model_required_one_of=("cell_id", "cell_index")),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
