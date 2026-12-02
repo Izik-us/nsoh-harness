@@ -291,7 +291,7 @@ def test_notebook_selector_context_survives_generic_history_clipping():
                 "========== CELL 3 END ==========\n"
                 if index == 3 else ""
             ),
-            f"<<<CELL_SOURCE_END_{index}>>>",
+            f"<<<CELL_SOURCE_END_{index}>>>" + ("_X" if index == 3 else ""),
             f"========== CELL {index} END ==========",
         ])
     step = SimpleNamespace(
