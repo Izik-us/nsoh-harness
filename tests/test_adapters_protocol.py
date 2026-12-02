@@ -600,7 +600,8 @@ def test_plain_js_in_jsx_file_uses_node_compatible_temporary_suffix(tmp_path, mo
     observed = {}
     monkeypatch.setattr(
         "nsoh.adapters.polyglot.shutil.which",
-        lambda name: "/usr/bin/node" if name == "node" else None,
+        lambda name: "/usr/bin/node" if name == "node" else
+        "/usr/bin/tsc" if name == "tsc" else None,
     )
 
     def fake_run(args, **kwargs):
