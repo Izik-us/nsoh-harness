@@ -265,8 +265,9 @@ class JavaScriptAdapter(RegexAdapter):
                                  diagnostics=["NOT RUN - Node.js/TypeScript diagnostics are unavailable"])
 
         # Node does not recognize .jsx as a module extension or parse JSX grammar.
-        use_tsc = path.suffix.lower() == ".jsx" and bool(tsc)
-        if path.suffix.lower() == ".jsx" and _contains_jsx(text) and not tsc:
+        contains_jsx = path.suffix.lower() == ".jsx" and _contains_jsx(text)
+        use_tsc = path.suffix.lower() == ".jsx" and bool(tsc) and (contains_jsx or not node)
+        if contains_jsx and not tsc:
             return AdapterResult(
                 False, "NOT RUN - JSX syntax diagnostics require the TypeScript compiler",
                 unsupported=["diagnostics"],
