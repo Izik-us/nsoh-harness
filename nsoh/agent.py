@@ -18,7 +18,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from .apcm import ContextBudgetError, Section, Sufficiency, classify_task, fit_sections, manifest_block
+from .apcm import ContextBudgetError, Policy, Section, Sufficiency, classify_task, fit_sections, manifest_block
 from .llm.client import extract_json, validate
 from .memory.manager import MemoryManager
 from .prompting import GRAPH_SCHEMA, build_system, tool_schema
@@ -402,6 +402,9 @@ class AgentLoop:
         self.mem.ledger.invalidate(self.ws.index, self.ws.graph)
         ctx = ToolContext(self.ws, self.mem, cfg, self.llm, got, self.perms, sess, self.ask_user, emit)
         self.policy = classify_task(task)
+        if self.perms is not None and self.perms.mode == "plan":
+            self.policy = Policy(self.policy.name + "+plan", True, ("map", "read"),
+                                 "Read-only planning: inspect the target and return an actionable plan without changing files.")
         self.suff = Sufficiency(self.policy)
         self.suff.seed(editor)                                    # attached/active files were shown to the model in full
         emit("task_plan", {"task": task, "items": self.suff.plan()})
