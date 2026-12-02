@@ -745,7 +745,7 @@ def test_matlab_execute_doubles_apostrophes_in_script_path(tmp_path, monkeypatch
     assert result.ok
     command = observed["args"][-1]
     assert "Isaac''s scripts" in command
-    assert "\\Isaac" not in command
+    assert r"Isaac\'" not in command
     assert command.startswith("run('") and command.endswith("')")
     assert observed["cwd"] == str(tmp_path)
 
