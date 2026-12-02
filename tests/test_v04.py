@@ -343,6 +343,45 @@ def test_notebook_selector_context_invalidates_receipts_after_cell_edit():
     assert "read_step=7" not in full
 
 
+
+
+
+def test_notebook_selector_context_includes_persisted_session_receipts():
+    session = Session()
+    session.step_no = 11
+    session.remember_notebook_cell(
+        "Prior/Lab.ipynb",
+        {"index": 4, "id": None, "source_sha256": "a" * 64},
+    )
+    context = _notebook_selector_context([], session)
+    assert context is not None
+    full, compact = context
+    assert 'path="Prior/Lab.ipynb" CELL_INDEX=4' in full
+    assert 'CELL_SELECTOR_JSON: {"cell_index":4}' in full
+    assert "SOURCE_MODE=FULL_RECEIPT read_step=12" in full
+    assert 'CELL_SELECTOR_JSON: {"cell_index":4}' in compact
+
+    edit = SimpleNamespace(
+        n=13, tool="edit_notebook_cell", ok=True,
+        args={"path": "Prior/Lab.ipynb"},
+    )
+    assert _notebook_selector_context([edit], session) is None
+
+
+def test_session_invalidates_notebook_receipts_by_normalized_path():
+    session = Session()
+    session.remember_notebook_cell(
+        "Lab.ipynb",
+        {"index": 1, "id": "cell-1", "source_sha256": "b" * 64},
+    )
+    session.remember_notebook_cell(
+        "Other.ipynb",
+        {"index": 2, "id": "cell-2", "source_sha256": "c" * 64},
+    )
+    session.invalidate_notebook_cells("./Lab.ipynb")
+    assert [ref["path"] for ref in session.notebook_refs] == ["Other.ipynb"]
+
+
 def test_graph_schema_rejects_malformed_ops_and_accepts_valid_ops():
     schema = tool_schema(default_registry(), 0, True)
     graph_schema = schema["properties"]["graph"]["items"]
