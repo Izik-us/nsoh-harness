@@ -375,6 +375,7 @@ class Policy:
 _RX = [
     ("debug", r"\b(why|bug|fail(s|ed|ing|ure)?|error|wrong|crash\w*|exception|traceback|unstable|instabilit\w*|nan|diverg\w*|regress\w*|broken|doesn'?t work|not working)\b"),
     ("refactor", r"\b(refactor\w*|rename|restructure|extract|move|clean ?up|dedup\w*|simplif\w*)\b"),
+    ("create", r"\b(create|generate|scaffold)\b|\bnew file\b|\bwrite a new\b"),
     ("explain", r"\b(explain|how (does|do|is)|what (does|is|are)|where (is|are)|who calls|summar\w*|overview|document|describe|audit|review|investigate|analy[sz]e|list|find)\b"),
 ]
 _MATH = re.compile(r"\b(gradient|equation|numerical|stability|loss|schedule|diffusion|derivation|tensor|shape|dtype|norm|bridge|drift|sde|ode)\b", re.I)
