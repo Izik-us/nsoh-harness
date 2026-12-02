@@ -404,10 +404,10 @@ class AgentLoop:
         self.policy = classify_task(task)
         self.suff = Sufficiency(self.policy)
         self.suff.seed(editor)                                    # attached/active files were shown to the model in full
+        emit("task_plan", {"task": task, "items": self.suff.plan()})
         system = self._system(task)
         steps: list[Step] = []
         cards = ""
-        finish_blocks = 0
 
         def finish(answer: str, ok: bool, stopped: str) -> AgentResult:
             sess.end_turn(answer, stopped, time.time() - t_start, list(self.ws.commits[commits_before:]))
@@ -514,9 +514,8 @@ class AgentLoop:
                 args = d["action"].get("args") or {}
                 if tool == "final":
                     ans = str(args.get("answer") or thought) if isinstance(args, dict) else thought
-                    gate = self.suff.finish_gate() if finish_blocks < 1 else ""
-                    if gate:                                       # APCM: an unverified edit may not be declared finished (once)
-                        finish_blocks += 1
+                    gate = self.suff.finish_gate()
+                    if gate:                                       # deterministic plan gate: never bypass missing work
                         note = gate
                         emit("gate", {"message": gate})
                         continue
@@ -587,7 +586,8 @@ class AgentLoop:
                         if not blocked:                            # a refusal is not a result: the same call may be right after reading
                             seen[sig] = (n, r_ok, obs, disp)
                         self.book.record(tool, args, r_ok, obs)
-                        self.suff.note(tool, args, r_ok, obs)
+                        self.suff.note(tool, args, r_ok, obs, mutated=mutated)
+                        emit("task_progress", {"items": self.suff.plan()})
                         try:                                       # the COMPLETE output, immutable, addressable by id
                             files = {f: sha1v for f, sha1v in sha([m for _, fs in r.facts for m in fs]).items()}
                             ev = self.ws.evidence.put("step", f"session {sess.id} step {n} {tool}", disp if disp is not None else obs, files)
