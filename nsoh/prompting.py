@@ -138,12 +138,12 @@ def _execution_environment_note() -> str:
         if shutil.which("bash"):
             interpreters.append("Bash (selected for here-documents)")
         return (
-            f"# EXECUTION ENVIRONMENT\\nOperating system: {system}.\\n"
+            f"# EXECUTION ENVIRONMENT\nOperating system: {system}.\n"
             f"Available: {', '.join(interpreters)}. "
             "Bash heredocs require Bash; prefer typed file tools for file creation."
         )
     shell = os.environ.get("SHELL") or "/bin/sh"
-    return f"# EXECUTION ENVIRONMENT\\nOperating system: {system}; shell: {shell}."
+    return f"# EXECUTION ENVIRONMENT\nOperating system: {system}; shell: {shell}."
 
 
 def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, num_ctx: int = 8192) -> str:
