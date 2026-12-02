@@ -279,11 +279,13 @@ class JavaScriptAdapter(RegexAdapter):
         try:
             if use_tsc:
                 with _candidate_source(path, text, suffix=".jsx") as candidate:
-                    proc = subprocess.run(
-                        [tsc, "--pretty", "false", "--noEmit", "--allowJs",
-                         "--jsx", "preserve", "--skipLibCheck", str(candidate)],
-                        capture_output=True, text=True, timeout=60, check=False,
-                    )
+                    with _candidate_jsx_types(path) as jsx_types:
+                        proc = subprocess.run(
+                            [tsc, "--pretty", "false", "--noEmit", "--allowJs",
+                             "--jsx", "preserve", "--skipLibCheck",
+                             str(candidate), str(jsx_types)],
+                            capture_output=True, text=True, timeout=60, check=False,
+                        )
             else:
                 suffix = Path(path).suffix
                 if suffix.lower() == ".jsx":
