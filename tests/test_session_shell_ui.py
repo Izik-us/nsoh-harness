@@ -145,6 +145,54 @@ def test_readonly_classifier(cmd, ro):
     assert is_readonly(cmd, "sandbox") is ro
 
 
+
+@pytest.mark.parametrize("command", ["env python -c 'print(1)'", "sort -o output.txt input.txt"])
+def test_mutating_env_and_sort_commands_are_not_readonly(command):
+    assert not is_readonly(command, "sandbox")
+
+
+def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypatch):
+    import nsoh.shell as shell_module
+
+    calls = []
+
+    class Stream:
+        def __init__(self):
+            self.lines = iter([b"expanded\\n", b""])
+
+        def readline(self):
+            return next(self.lines)
+
+    class Process:
+        pid = 1
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = Stream()
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
+    monkeypatch.setattr(
+        shell_module.subprocess, "Popen",
+        lambda *args, **kwargs: (calls.append((args, kwargs)) or Process()),
+    )
+    result = run_shell(
+        "printf '%s\\n' $NSOH_TEST_GLOB *.py",
+        tmp_path,
+        env={"NSOH_TEST_GLOB": "value"},
+    )
+    assert result.rc == 0
+    assert calls
+    if os.name == "nt":
+        assert calls[0][1]["shell"] is False
+        assert "-Command" in calls[0][0][0]
+        assert "$NSOH_TEST_GLOB = $env:NSOH_TEST_GLOB" in calls[0][0][0][-1]
+    else:
+        assert calls[0][1]["shell"] is True
+
+
 def test_shell_output_limit_applies_to_live_streaming(tmp_path):
     streamed = []
     result = run_shell("python -c \"print('x' * 30)\"", tmp_path, max_bytes=8, on_line=streamed.append)

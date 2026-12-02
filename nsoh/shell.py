@@ -16,6 +16,57 @@ from .textio import child_env, decode_line, scrub
 from .isolation import wrap_command
 
 
+
+
+def _requires_shell(command: str) -> bool:
+    """Return whether shell parsing is required, ignoring metacharacters in quoted literals."""
+    quote = None
+    for index, char in enumerate(command):
+        if quote == "'":
+            if char == "'":
+                quote = None
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = None
+            elif char == "`" or (char == "$" and index + 1 < len(command)
+                                  and (command[index + 1] == "("
+                                       or re.match(r"[A-Za-z_{]", command[index + 1]))):
+                return True
+            continue
+        if char in ("'", '"'):
+            quote = char
+        elif char in "|&;<>`\n*?":
+            return True
+        elif char == "[" and "]" in command[index + 1:]:
+            return True
+        elif char == "$" and index + 1 < len(command) and (
+            command[index + 1] == "(" or re.match(r"[A-Za-z_{]", command[index + 1])
+        ):
+            return True
+    return False
+
+
+def _requires_windows_shell_expansion(command: str) -> bool:
+    """Detect variable and unquoted glob expansion without parsing quoted code as shell syntax."""
+    variable_chars, glob_chars = [], []
+    quote = None
+    for char in command:
+        if quote is None:
+            if char in ("'", '"'):
+                quote = char
+            else:
+                variable_chars.append(char)
+                glob_chars.append(char)
+        elif char == quote:
+            quote = None
+        elif quote == '"':
+            variable_chars.append(char)
+    variable_pattern = r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
+    glob_pattern = r"[*?]|\[[!^]?[A-Za-z0-9_.-]+\]"
+    return bool(re.search(variable_pattern, "".join(variable_chars)) or
+                re.search(glob_pattern, "".join(glob_chars)))
+
 @dataclass
 class ShellResult:
     rc: int
@@ -29,12 +80,30 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
     e = child_env({"PYTHONDONTWRITEBYTECODE": "1", "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb", **(env or {})})
     try:
         wrapped, isolated = wrap_command(cmd, Path(cwd))
-        shell_required = bool(re.search(r"([|&;<>]|`|\$\(|\n)", cmd))
+        shell_required = _requires_shell(cmd)
         tokens = shlex.split(cmd, posix=True) if not shell_required else []
         if isolated and isinstance(wrapped, list):
             p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
+        elif shell_required and os.name == "nt" and _requires_windows_shell_expansion(cmd):
+            # cmd.exe does not expand POSIX-style $VARS or globs; PowerShell does.
+            powershell = shutil.which("pwsh") or shutil.which("powershell")
+            if not powershell:
+                raise OSError("PowerShell is required for variable/glob expansion on Windows")
+            names = {a or b for a, b in re.findall(
+                r"\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}", cmd
+            )}
+            bindings = []
+            for name in sorted(names):
+                key = next((item for item in e if item.lower() == name.lower()), None)
+                if key is not None:
+                    bindings.append(f"${name} = $env:{key}")
+            powershell_command = "; ".join([*bindings, cmd])
+            p = subprocess.Popen([powershell, "-NoProfile", "-Command", powershell_command], shell=False,
+                                 cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 start_new_session=False)
         elif not shell_required and tokens:
             executable = shutil.which(tokens[0], path=e.get("PATH"))
             known = os.path.basename(tokens[0]).lower() in {"python", "python.exe", "python3", "git", "git.exe",

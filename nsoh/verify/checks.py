@@ -8,6 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from ..adapters import detect_adapter
 from ..index.symbols import index_source
 from ..patching.edits import changed_line_count, diff_symbols
 from ..util import run
@@ -47,6 +48,46 @@ class ScopeVerifier(Verifier):
         if total > ctx.cfg.max_changed_lines:
             errs.append(f"patch changes {total} lines (limit {ctx.cfg.max_changed_lines}); make it smaller")
         return Verdict(self.name, not errs, summary="; ".join(errs) if errs else f"{total} changed lines, in scope")
+
+
+
+
+class AdapterDiagnosticsVerifier(Verifier):
+    """Run language-adapter diagnostics on proposed source before accepting an edit."""
+    name, cost = "adapter-diagnostics", 1
+
+    def run(self, ctx):
+        passed, failed, not_run = [], [], []
+        for filename, (_, proposed) in ctx.changes.items():
+            if proposed is None or filename.endswith((".py", ".ipynb")):
+                continue
+            adapter = detect_adapter(filename)
+            if adapter is None:
+                continue
+            if not adapter.capabilities().get("diagnostics", False):
+                not_run.append(f"{filename}: {adapter.language} diagnostics unavailable")
+                continue
+            result = adapter.diagnostics(ctx.root / filename, proposed)
+            if result.unsupported:
+                not_run.append(f"{filename}: {'; '.join(result.diagnostics) or 'diagnostics unsupported'}")
+            elif result.ok:
+                passed.append(filename)
+            else:
+                detail = "; ".join(result.diagnostics) or result.output or "diagnostics failed"
+                failed.append(f"{filename}: {detail}")
+
+        if failed:
+            return Verdict(self.name, False, summary="; ".join(failed[:6]),
+                           detail="\\n".join(failed), raw="\\n".join(failed))
+        if not passed and not_run:
+            return Verdict(self.name, False, blocking=False, skipped=True, status="NOT RUN",
+                           summary="; ".join(not_run[:6]))
+        if not passed:
+            return Verdict(self.name, False, blocking=False, skipped=True, status="SKIPPED",
+                           summary="no changed files have adapter diagnostics")
+        suffix = f"; not run: {'; '.join(not_run[:3])}" if not_run else ""
+        return Verdict(self.name, True,
+                       summary=f"adapter diagnostics passed for {len(passed)} file(s){suffix}")
 
 
 class LintVerifier(Verifier):
@@ -214,4 +255,4 @@ class ContractVerifier(Verifier):
 
 
 def default_verifiers() -> list[Verifier]:
-    return [SyntaxVerifier(), ScopeVerifier(), LintVerifier(), GraphVerifier(), TestVerifier(), ContractVerifier()]
+    return [SyntaxVerifier(), ScopeVerifier(), AdapterDiagnosticsVerifier(), LintVerifier(), GraphVerifier(), TestVerifier(), ContractVerifier()]

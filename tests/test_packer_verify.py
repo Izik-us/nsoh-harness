@@ -53,6 +53,50 @@ def test_verifiers_catch_each_failure_class(toy):
     assert not v["tests"].skipped
 
 
+
+def test_adapter_diagnostics_are_part_of_acceptance_gate(toy, monkeypatch):
+    class FakeAdapter:
+        language = "javascript"
+
+        def capabilities(self):
+            return {"diagnostics": True}
+
+        def diagnostics(self, path, source):
+            from nsoh.adapters.base import AdapterResult
+            return AdapterResult(False, diagnostics=["unexpected token"])
+
+    c, sb, idx, g = env(toy)
+    monkeypatch.setattr(checks, "detect_adapter", lambda filename: FakeAdapter())
+    ctx = VerifyContext(
+        c, sb, idx, g, Constitution(),
+        {"pkg/bad.js": (None, "const = ;")}, {"pkg/bad.js"},
+    )
+    verdict = checks.AdapterDiagnosticsVerifier().run(ctx)
+    assert not verdict.ok and verdict.blocking and "unexpected token" in verdict.summary
+    assert "adapter-diagnostics" in [verifier.name for verifier in default_verifiers()]
+    idx.close()
+    sb.cleanup()
+
+
+def test_adapter_diagnostics_unavailable_is_explicitly_not_run(toy, monkeypatch):
+    class FakeAdapter:
+        language = "matlab"
+
+        def capabilities(self):
+            return {"diagnostics": False}
+
+    c, sb, idx, g = env(toy)
+    monkeypatch.setattr(checks, "detect_adapter", lambda filename: FakeAdapter())
+    ctx = VerifyContext(
+        c, sb, idx, g, Constitution(),
+        {"pkg/file.m": (None, "disp(1)")}, {"pkg/file.m"},
+    )
+    verdict = checks.AdapterDiagnosticsVerifier().run(ctx)
+    assert verdict.status == "NOT RUN" and verdict.skipped and not verdict.blocking
+    idx.close()
+    sb.cleanup()
+
+
 def test_lint_verifier_fails_closed_when_ruff_output_is_unreadable(toy, monkeypatch):
     c, sb, idx, g = env(toy)
     monkeypatch.setattr(checks.shutil, "which", lambda _: "ruff")

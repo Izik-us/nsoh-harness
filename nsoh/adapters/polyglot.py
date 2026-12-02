@@ -559,7 +559,9 @@ class MatlabAdapter(RegexAdapter):
                 proc = subprocess.run([octave, "--quiet", str(path)], cwd=str(cwd),
                                       capture_output=True, text=True, timeout=timeout)
             elif matlab:
-                proc = subprocess.run([matlab, "-batch", f"run('{str(path).replace(chr(39), chr(92)+chr(39))}')"],
+                matlab_path = str(Path(path).resolve())
+                command = f"run({_matlab_string_literal(matlab_path)})"
+                proc = subprocess.run([matlab, "-batch", command],
                                       cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
             else:
                 return AdapterResult(False, "NOT RUN - MATLAB/Octave unavailable",

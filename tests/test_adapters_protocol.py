@@ -723,3 +723,29 @@ def test_matlab_diagnostics_escape_apostrophes_in_candidate_path(tmp_path, monke
     assert observed["candidate"] != original
     assert observed["source"] == proposed
 
+def test_matlab_execute_doubles_apostrophes_in_script_path(tmp_path, monkeypatch):
+    script = tmp_path / "Isaac's scripts" / "run me.m"
+    script.parent.mkdir()
+    script.write_text("disp(1)", encoding="utf-8")
+    observed = {}
+
+    monkeypatch.setattr(
+        "nsoh.adapters.polyglot.shutil.which",
+        lambda name: "/usr/bin/matlab" if name == "matlab" else None,
+    )
+
+    def fake_run(args, **kwargs):
+        observed["args"] = args
+        observed["cwd"] = kwargs["cwd"]
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr("nsoh.adapters.polyglot.subprocess.run", fake_run)
+    result = MatlabAdapter().execute(script, tmp_path, timeout=5)
+
+    assert result.ok
+    command = observed["args"][-1]
+    assert "Isaac''s scripts" in command
+    assert r"Isaac\'" not in command
+    assert command.startswith("run('") and command.endswith("')")
+    assert observed["cwd"] == str(tmp_path)
+
