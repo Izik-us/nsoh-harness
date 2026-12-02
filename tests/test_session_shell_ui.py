@@ -224,10 +224,10 @@ def test_system_prompt_identifies_runtime_shell_environment(monkeypatch):
         "bash": r"C:\\Git\\bin\\bash.exe",
     }.get(name))
     prompt = prompting.build_system(default_registry(), mode="ask")
-    assert "Operating system: Windows" in prompt
-    assert "cmd.exe (default for shell=True)" in prompt
-    assert "PowerShell" in prompt and "Bash (selected for here-documents)" in prompt
-    assert "Prefer typed file tools" in prompt
+    assert "OS=Windows" in prompt
+    assert "shell=True:cmd.exe" in prompt
+    assert "PowerShell=yes" in prompt and "Bash=yes" in prompt
+    assert "heredoc=Bash-only" in prompt and "typed-tools-first" in prompt
 
 
 def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypatch):
