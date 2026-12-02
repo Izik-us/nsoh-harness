@@ -44,13 +44,10 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
     Persisted selectors are historical hints; the model must re-read before editing.
     """
     cells: dict[tuple[str, int], dict] = {}
-    # Cell source is arbitrary text and may itself contain apparent CELL
-    # BEGIN/END markers. The adapter guarantees this source-end sentinel does
-    # not occur in the source, so use it as the structural boundary.
-    block_rx = re.compile(
-        r"========== CELL (\d+) BEGIN ==========(.*?)<<<CELL_SOURCE_END_\1(?:_X)*>>>\s*========== CELL \1 END ==========",
-        re.DOTALL,
-    )
+    # Parse one cell at a time. The adapter emits SOURCE_END_TOKEN in the
+    # header and guarantees that exact token is absent from source, so source
+    # text containing fake cell markers cannot spoof this parser.
+    cell_start_rx = re.compile(r"^========== CELL (\\d+) BEGIN ==========$", re.MULTILINE)
     # Full-cell identity receipts persist across turns/restarts. They are
     # selectors only; the full source remains in the recorded read step.
     for ref in getattr(session, "notebook_refs", []) or []:
@@ -91,9 +88,29 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
         if tool != "read_notebook":
             continue
         output = getattr(step, "obs", "") or ""
-        for match in block_rx.finditer(output):
+        cursor = 0
+        while (match := cell_start_rx.search(output, cursor)):
             index = int(match.group(1))
-            body = match.group(2)
+            header_start = match.end()
+            source_begin = re.search(r"^SOURCE_BEGIN:\s*$", output[header_start:], re.MULTILINE)
+            if source_begin is None:
+                break
+            header = output[header_start:header_start + source_begin.start()]
+            token_match = re.search(r"^SOURCE_END_TOKEN: (.+)$", header, re.MULTILINE)
+            if token_match is None:
+                break
+            end_token = token_match.group(1).strip()
+            source_start = header_start + source_begin.end()
+            token_pos = output.find(end_token, source_start)
+            if token_pos < 0:
+                break
+            cell_end_marker = f"========== CELL {index} END =========="
+            cell_end = output.find(cell_end_marker, token_pos + len(end_token))
+            if cell_end < 0:
+                break
+            cursor = cell_end + len(cell_end_marker)
+
+            body = header
             selector_match = re.search(r"^CELL_SELECTOR_JSON: (\{.*\})$", body, re.MULTILINE)
             if not selector_match:
                 continue
