@@ -129,34 +129,21 @@ def render_tools(reg, toolbook=None, with_examples: bool = True) -> str:
 
 
 def _execution_environment_note() -> str:
-    """Tell the model which command interpreters the shell adapter can actually select."""
+    """Expose the active OS and only the shell facts that affect command generation."""
     system = platform.system() or os.name
     if os.name == "nt":
-        powershell = shutil.which("pwsh") or shutil.which("powershell")
-        bash = shutil.which("bash")
         interpreters = ["cmd.exe (default for shell=True)"]
-        if powershell:
-            interpreters.append("PowerShell (selected for POSIX-style variable/glob expansion)")
-        if bash:
+        if shutil.which("pwsh") or shutil.which("powershell"):
+            interpreters.append("PowerShell")
+        if shutil.which("bash"):
             interpreters.append("Bash (selected for here-documents)")
-        details = (
-            "Do not assume Bash syntax is accepted by cmd.exe. Bash here-documents (<<) are routed "
-            "to Bash only when Bash is installed; otherwise they are rejected with an actionable error. "
-            "Prefer typed file tools (write_file/create_notebook) over shell redirection for file creation."
+        return (
+            f"# EXECUTION ENVIRONMENT\\nOperating system: {system}.\\n"
+            f"Available: {', '.join(interpreters)}. "
+            "Bash heredocs require Bash; prefer typed file tools for file creation."
         )
-    else:
-        shell = os.environ.get("SHELL") or "/bin/sh"
-        interpreters = [f"{shell} (system shell)"]
-        details = (
-            "Use syntax supported by the system shell. Prefer typed file tools over shell redirection "
-            "for file creation, and do not assume optional utilities are installed."
-        )
-    return (
-        "# EXECUTION ENVIRONMENT\n"
-        f"Operating system: {system}.\n"
-        f"Available command interpreters: {', '.join(interpreters)}.\n"
-        f"{details}"
-    )
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    return f"# EXECUTION ENVIRONMENT\\nOperating system: {system}; shell: {shell}."
 
 
 def build_system(reg, mode: str = "ask", rules=(), policy=None, toolbook=None, num_ctx: int = 8192) -> str:
