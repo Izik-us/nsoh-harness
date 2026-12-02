@@ -16,6 +16,28 @@ from .textio import child_env, decode_line, scrub
 from .isolation import wrap_command
 
 
+
+
+def _requires_windows_shell_expansion(command: str) -> bool:
+    """Detect variable and unquoted glob expansion without treating quoted code as shell syntax."""
+    variable_chars, glob_chars = [], []
+    quote = None
+    for char in command:
+        if quote is None:
+            if char in ("'", '"'):
+                quote = char
+            else:
+                variable_chars.append(char)
+                glob_chars.append(char)
+        elif char == quote:
+            quote = None
+        elif quote == '"':
+            variable_chars.append(char)
+    variable_pattern = r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
+    glob_pattern = r"[*?]|\[[!^]?[A-Za-z0-9_.-]+\]"
+    return bool(re.search(variable_pattern, "".join(variable_chars)) or
+                re.search(glob_pattern, "".join(glob_chars)))
+
 @dataclass
 class ShellResult:
     rc: int
@@ -35,7 +57,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
             p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
-        elif shell_required and os.name == "nt" and re.search(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})|[*?\[]", cmd):
+        elif shell_required and os.name == "nt" and _requires_windows_shell_expansion(cmd):
             # cmd.exe does not expand POSIX-style $VARS or globs; PowerShell does.
             powershell = shutil.which("pwsh") or shutil.which("powershell")
             if not powershell:
