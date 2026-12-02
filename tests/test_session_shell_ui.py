@@ -48,6 +48,22 @@ def make(toy, script, **kw):
 
 
 # ------------------------------------------------------------------ continuity across messages
+def test_ui_renders_harness_owned_execution_plan_and_progress():
+    out = io.StringIO()
+    ui = Ui(out=out, color=False, live=False)
+    items = [
+        {"id": "read", "description": "Read target source", "status": "completed", "required": True},
+        {"id": "change", "description": "Commit requested edit", "status": "pending", "required": True},
+        {"id": "callers", "description": "Check callers", "status": "pending", "required": False},
+    ]
+    ui.on_event("task_plan", {"task": "edit the notebook cell", "items": items})
+    ui.on_event("task_progress", {"items": items})
+    rendered = out.getvalue()
+    assert "EXECUTION PLAN / TODO" in rendered
+    assert "Read target source" in rendered and "Commit requested edit" in rendered
+    assert "TODO progress 1/2" in rendered and "pending: change" in rendered
+
+
 def test_session_carries_conversation_graph_and_facts_across_messages(toy):
     sess = Session.new(HarnessConfig.load(toy).state_dir)
     ag, ws, mem, llm, ev = make(toy, [
