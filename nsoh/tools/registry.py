@@ -40,7 +40,7 @@ class Tool:
     fn: Callable[[dict, ToolContext], ToolResult]
     readonly: bool = True
     local_only: bool = False      # needs a live session/user: never exposed through MCP
-    model_required_one_of: tuple[str, ...] = ()  # at least one named field is required in model-generated calls
+    model_required_one_of: tuple[str, ...] = ()  # exactly one named field is required in model-generated calls
 
     def spec(self) -> str:
         a, emitted_group = [], False
