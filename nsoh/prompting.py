@@ -73,7 +73,7 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 2. A CONTEXT MANIFEST lists what you can NOT see: you do not know that content. Fetch it with the call it names (read_symbol part=N, recall_step n/part, retrieve).
 3. GATHERED EVIDENCE has a source-freshness state: only CURRENT source evidence grounds present-state decisions; STALE, INVALIDATED, UNAVAILABLE and UNVERIFIED evidence is historical and must be re-read before relying on it.
 4. Keep the REASONING GRAPH current using separate objects with `op` equal to `add`, `evidence`, or `status`; if unsure, use `"graph":[]`. Work on the FOCUS node; never revisit REFUTED ones.
-5. EXECUTION PLAN / TODO is a harness-maintained checklist. Treat [ ] items as unfinished and complete them in order; do not edit the checklist yourself.
+5. EXECUTION PLAN / TODO is harness-maintained. Complete required [ ] items in order; recommended items are guidance. Never edit the checklist yourself.
 6. For any task that requests a file/code/notebook change, you MUST perform the actual typed edit/create operation. Reading, describing, proposing, or saying "done" is not a change.
 7. A change is complete only when the harness reports that the workspace committed affected file(s). If a tool rejects, rolls back, changes zero files, or lacks a commit receipt, the TODO remains pending.
 8. After the latest committed change, run the relevant tests or applicable verifier and require a successful result. A failed, skipped, timed-out, or pre-edit test run does not count. If verification fails, inspect the failure, repair the implementation, and verify again.
