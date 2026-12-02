@@ -80,7 +80,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
     e = child_env({"PYTHONDONTWRITEBYTECODE": "1", "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb", **(env or {})})
     try:
         wrapped, isolated = wrap_command(cmd, Path(cwd))
-        shell_required = bool(re.search(r"([|&;<>]|`|\$\(|\$\{?[A-Za-z_][A-Za-z0-9_]*|[*?\[]|\n)", cmd))
+        shell_required = _requires_shell(cmd)
         tokens = shlex.split(cmd, posix=True) if not shell_required else []
         if isolated and isinstance(wrapped, list):
             p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
