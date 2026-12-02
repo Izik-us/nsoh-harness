@@ -37,10 +37,11 @@ RETRIEVAL_TOOLS = {
 
 
 def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tuple[str, str] | None:
-    """Build a compact selector map from notebook reads in this turn.
+    """Build a compact selector map from current and persisted notebook reads.
 
     Kept separate from generic retrieval clipping so cell identity and read
     provenance remain visible when ordinary step history is compacted.
+    Persisted selectors are historical hints; the model must re-read before editing.
     """
     cells: dict[tuple[str, int], dict] = {}
     # Cell source is arbitrary text and may itself contain apparent CELL
@@ -122,11 +123,11 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
 
     entries = list(cells.values())[-max_cells:]
     header = (
-        "# NOTEBOOK SELECTOR MAP\\n"
+        "# NOTEBOOK SELECTOR MAP\n"
         "Selectors below were extracted from structured reads and survive ordinary history clipping. "
         "For edits, use the exact selector for the matching path and cell index. FULL/FULL_RECEIPT means a complete read "
         "exists; use recall_step(n=...) if its source is no longer visible. PREVIEW means call read_notebook again with "
-        "the selector to fetch complete source.\\n"
+        "the selector to fetch complete source.\n"
     )
     full_rows, compact_rows = [], []
     for item in entries:
