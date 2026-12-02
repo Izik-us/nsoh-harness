@@ -156,10 +156,19 @@ def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypa
 
     calls = []
 
+    class Stream:
+        def __init__(self):
+            self.lines = iter([b"expanded\\n", b""])
+
+        def readline(self):
+            return next(self.lines)
+
     class Process:
         pid = 1
-        stdout = iter([b"expanded\\n"])
         returncode = 0
+
+        def __init__(self):
+            self.stdout = Stream()
 
         def wait(self):
             return 0
