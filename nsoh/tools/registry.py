@@ -40,12 +40,14 @@ class Tool:
     fn: Callable[[dict, ToolContext], ToolResult]
     readonly: bool = True
     local_only: bool = False      # needs a live session/user: never exposed through MCP
+    model_required_any_of: tuple[str, ...] = ()  # at least one named field is required in model-generated calls
 
     def spec(self) -> str:
         a = ", ".join(f"{k}{'' if req else '?'}: {t}" for k, (t, req, _) in self.params.items())
         return f"{self.name}({a}) — {self.description}"
 
-    def json_schema(self) -> dict:
+    def json_schema(self, for_model: bool = False) -> dict:
+        """Return the runtime schema, optionally strengthened for model-generated calls."""
         properties = {}
         for k, (typ, _, description) in self.params.items():
             spec = {"type": typ if typ in ("integer", "number", "array", "object", "boolean") else "string",
@@ -60,9 +62,18 @@ class Tool:
                                "additionalProperties": False},
                 }.get(k, {"type": "string"})
             properties[k] = spec
-        return {"type": "object", "properties": properties,
-                "required": [k for k, (_, req, _) in self.params.items() if req],
-                "additionalProperties": False}
+        schema = {"type": "object", "properties": properties,
+                  "required": [k for k, (_, req, _) in self.params.items() if req],
+                  "additionalProperties": False}
+        if for_model and self.model_required_any_of:
+            # Keep the runtime schema backward-compatible so the handler can
+            # resolve trusted session receipts for legacy selector-less calls.
+            # The model-facing schema must not permit selector omission.
+            schema["anyOf"] = [
+                {"type": "object", "required": [field]}
+                for field in self.model_required_any_of
+            ]
+        return schema
 
 
 def _coerce(v, t: str):
