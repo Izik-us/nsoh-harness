@@ -295,6 +295,42 @@ def test_notebook_selector_context_survives_generic_history_clipping():
     assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-17"}' in compact
 
 
+
+
+
+def test_notebook_selector_context_invalidates_receipts_after_cell_edit():
+    def read_step(step_no):
+        output = "\\n".join([
+            "========== CELL 2 BEGIN ==========",
+            "CELL_INDEX: 2",
+            "CELL_ID: target-cell",
+            'CELL_SELECTOR_JSON: {"cell_id":"target-cell"}',
+            "CELL_TYPE: code",
+            "SOURCE_MODE: FULL",
+            "SOURCE_BEGIN:",
+            "value = 1",
+            "<<<CELL_SOURCE_END_2>>>",
+            "========== CELL 2 END ==========",
+        ])
+        return SimpleNamespace(
+            n=step_no, tool="read_notebook", ok=True,
+            args={"path": "Lab.ipynb"}, obs=output,
+        )
+
+    edit = SimpleNamespace(
+        n=8, tool="edit_notebook_cell", ok=True,
+        args={"path": "./Lab.ipynb"},
+    )
+    assert _notebook_selector_context([read_step(7), edit]) is None
+
+    refreshed = _notebook_selector_context([read_step(7), edit, read_step(9)])
+    assert refreshed is not None
+    full, _ = refreshed
+    assert 'CELL_SELECTOR_JSON: {"cell_id":"target-cell"}' in full
+    assert "read_step=9" in full
+    assert "read_step=7" not in full
+
+
 def test_graph_schema_rejects_malformed_ops_and_accepts_valid_ops():
     schema = tool_schema(default_registry(), 0, True)
     graph_schema = schema["properties"]["graph"]["items"]
