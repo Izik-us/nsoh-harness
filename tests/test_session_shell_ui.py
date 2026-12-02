@@ -184,8 +184,9 @@ def test_windows_heredoc_is_dispatched_to_bash_not_cmd(tmp_path, monkeypatch):
     command = "cat <<'EOF' > notebook.ipynb\n{}\nEOF"
     result = run_shell(command, tmp_path)
     assert result.rc == 0 and "created" in result.output
-    assert calls[0][0][0].endswith("bash.exe")
-    assert calls[0][0][0][1:5] == ["--noprofile", "--norc", "-c", command]
+    assert calls[0][0][0][0].endswith("bash.exe")
+    assert calls[0][0][0][1:4] == ["--noprofile", "--norc", "-c"]
+    assert calls[0][0][0][4] == command
     assert calls[0][1]["shell"] is False
 
 
