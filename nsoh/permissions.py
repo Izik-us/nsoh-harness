@@ -19,8 +19,8 @@ HARD_DENY = [
     r"\bmkfs(\.\w+)?\b", r"\bdd\b[^|;&]*\bof=/dev/", r":\(\)\s*\{\s*:\|:&\s*\};:", r">\s*/dev/(sd|nvme|hd)\w*",
     r"\bchmod\s+-R\s+0?777\s+/(\s|$)", r"\b(shutdown|reboot|halt|poweroff)\b", r"\bgit\s+push\b.*--force(?!-with-lease)\s+\S*\s*(origin\s+)?(main|master)\b",
 ]
-SAFE = {"ls", "dir", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "env", "printenv", "grep", "egrep",
-        "fgrep", "rg", "tree", "file", "stat", "du", "df", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname",
+SAFE = {"ls", "dir", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "printenv", "grep", "egrep",
+        "fgrep", "rg", "tree", "file", "stat", "du", "df", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname",
         "realpath", "readlink", "id", "hostname", "true", "false", "test", "[", "nproc", "free", "ps", "jq", "column", "nl", "less", "more", "md5sum", "sha1sum", "sha256sum"}
 SAFE_GIT = {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "blame", "remote", "describe", "shortlog",
             "grep", "ls-tree", "cat-file", "tag", "config", "stash"}          # `stash`/`branch`/`tag` only when listing (see below)
@@ -57,6 +57,22 @@ def is_readonly(cmd: str, where: str = "sandbox") -> bool:
         if not t:
             continue
         head = t[0]
+        # Environment expansion can inject options into otherwise-safe commands.
+        # It therefore requires approval instead of receiving read-only auto-approval.
+        if re.search(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]+\})", seg):
+            return False
+        if head == "env":
+            # Bare env only prints the environment. Arguments may launch another program.
+            if len(t) == 1:
+                continue
+            return False
+        if head == "sort":
+            # sort output flags mutate files despite an otherwise read-only verb.
+            if any(arg == "-o" or (arg.startswith("-o") and arg != "-o")
+                   or arg == "--output" or arg.startswith("--output=")
+                   for arg in t[1:]):
+                return False
+            continue
         if head in SAFE:
             continue
         if head == "sed" and "-i" not in " ".join(t) and "--in-place" not in t:
