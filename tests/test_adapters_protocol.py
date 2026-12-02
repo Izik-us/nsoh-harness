@@ -451,6 +451,7 @@ def test_edit_notebook_cell_uses_session_reference_when_model_omits_selector(tmp
     assert edited.ok
     assert "cell_id='target'" in captured["title"]
     assert captured["edits"][0].replace_file is True
+    assert session.notebook_refs == []
 
 
 def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
