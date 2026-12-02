@@ -284,7 +284,9 @@ class AgentLoop:
                               f"only newest steps shown in full; {history_recovery}",
                               f"one-line summaries only; {history_recovery}",
                               f"compact step selectors; {history_recovery}"]
-            S.append(Section("history", history_variants, 7, essential=False, labels=history_labels))
+            # Preserve at least the compact recent-step receipt. A tool result without
+            # its corresponding observation is an incomplete context handoff.
+            S.append(Section("history", history_variants, 10, essential=True, labels=history_labels))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
