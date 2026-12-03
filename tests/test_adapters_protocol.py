@@ -523,7 +523,8 @@ def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
         con=SimpleNamespace(sensitive_excludes=()),
         index=SimpleNamespace(adapters=default_adapters()),
     )
-    ctx = ToolContext(ws, None, None, perms=SimpleNamespace(mode="ask"))
+    session = Session()
+    ctx = ToolContext(ws, None, None, perms=SimpleNamespace(mode="ask"), session=session)
     registry = default_registry()
 
     structured = registry.call("read_notebook", {"path": "Class 1.ipynb"}, ctx)
@@ -535,6 +536,7 @@ def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     assert "print('hello')" in structured.output
     full_cell = registry.call("read_notebook", {"path": "Class 1.ipynb", "cell_id": "cell-a"}, ctx)
     assert full_cell.ok and "SOURCE_MODE: FULL" in full_cell.output
+    assert "CELL_READ_RECEIPT: " in full_cell.output
     full_by_index = registry.call("read_notebook", {"path": "Class 1.ipynb", "cell_index": 0}, ctx)
     assert full_by_index.ok and "CELL_INDEX: 0" in full_by_index.output
 
