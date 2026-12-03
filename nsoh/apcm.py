@@ -376,7 +376,7 @@ _RX = [
     ("debug", r"\b(why|bug|fail(s|ed|ing|ure)?|error|wrong|crash\w*|exception|traceback|unstable|instabilit\w*|nan|diverg\w*|regress\w*|broken|doesn'?t work|not working)\b"),
     ("refactor", r"\b(refactor\w*|rename|restructure|extract|move|clean ?up|dedup\w*|simplif\w*)\b"),
     ("create", r"\b(create|generate|scaffold)\b|\bnew (file|notebook|module|project)\b|\bwrite a new\b"),
-    ("edit", r"\b(edit|modify|change|update|implement|add|remove|delete|patch|rewrite|alter)\b"),
+    ("edit", r"^\s*(?:please\s+)?(?:edit|modify|change|update|implement|add|remove|delete|patch|rewrite|alter)\b|\b(?:need|want|please|should|must|help me|can you|could you)\s+(?:to\s+)?(?:edit|modify|change|update|implement|add|remove|delete|patch|rewrite|alter)\b|\b(?:add|edit|modify|change|update|implement|remove|delete|patch|rewrite|alter)\s+(?:a|an|the|this|that|these|those|new|existing)\b"),
     ("explain", r"\b(explain|inspect|look at|look into|read|how (does|do|is)|what (does|is|are)|where (is|are)|who calls|summar\w*|overview|document|describe|audit|review|investigate|analy[sz]e|list|find)\b"),
 ]
 _MATH = re.compile(r"\b(gradient|equation|numerical|stability|loss|schedule|diffusion|derivation|tensor|shape|dtype|norm|bridge|drift|sde|ode)\b", re.I)
@@ -522,9 +522,7 @@ class Sufficiency:
         have, miss = self.assess()
         rows = [f"# EXECUTION PLAN / TODO (task type: {self.policy.name})"]
         if self.policy.readonly:
-            rows.extend(f"- [ ] {self.TODO.get(item, item)}" for item in self.policy.needs)
-            rows.extend(["# EVIDENCE STATUS", "Read-only task; no file change or post-change verification is required."])
-            return "\n".join(rows)
+            return "# EVIDENCE STATUS\\nRead-only task; no file change is required."
         for item in self.plan():
             mark = "x" if item["status"] == "completed" else " "
             required = "required" if item["required"] else "recommended"
