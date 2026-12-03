@@ -308,47 +308,36 @@ def test_strict_schema_admits_only_real_tools_and_args():
 
 
 
-def test_notebook_model_schema_requires_selector_but_runtime_keeps_legacy_recovery():
+def test_notebook_model_schema_requires_opaque_read_receipt():
     reg = default_registry()
     tool = reg.tools["edit_notebook_cell"]
     runtime_schema = tool.json_schema()
     model_schema = tool.json_schema(for_model=True)
     signature = tool.spec()
-    assert "one of (cell_id: string OR cell_index: integer)" in signature
-    assert "cell_id?: string" not in signature
-    assert "cell_index?: integer" not in signature
+    assert "read_receipt: string" in signature
+    assert "expected_source" not in signature
+    assert "read_receipt" in runtime_schema["required"]
+    assert "read_receipt" in model_schema["required"]
+    assert "cell_id" not in runtime_schema["properties"]
+    assert "cell_index" not in runtime_schema["properties"]
 
-    assert "cell_id" not in runtime_schema["required"]
-    assert "cell_index" not in runtime_schema["required"]
-    assert model_schema["oneOf"] == [
-        {"type": "object", "required": ["cell_id"]},
-        {"type": "object", "required": ["cell_index"]},
-    ]
-
-    base = {
+    valid = {
         "path": "Class 1.ipynb",
-        "expected_source": "print('before')",
+        "read_receipt": "a" * 32,
         "source": "print('after')",
     }
-    assert validate(base, runtime_schema) == []
-    assert validate(base, model_schema)
-    assert validate({**base, "cell_id": "cell-a"}, model_schema) == []
-    assert validate({**base, "cell_index": 3}, model_schema) == []
-    assert validate({**base, "cell_id": "cell-a", "cell_index": 3}, model_schema)
+    assert validate(valid, runtime_schema) == []
+    assert validate(valid, model_schema) == []
 
     strict = tool_schema(reg, 0, True)
-    variant = next(
-        item for item in strict["properties"]["action"]["anyOf"]
-        if item["properties"]["tool"]["enum"] == ["edit_notebook_cell"]
-    )
     assert validate({
         "thought": "edit the full-read target cell",
-        "action": {"tool": "edit_notebook_cell", "args": base},
-    }, strict)
+        "action": {"tool": "edit_notebook_cell", "args": valid},
+    }, strict) == []
     assert validate({
-        "thought": "both selectors are invalid",
+        "thought": "missing receipt cannot be used",
         "action": {"tool": "edit_notebook_cell",
-                   "args": {**base, "cell_id": "cell-a", "cell_index": 3}},
+                   "args": {"path": "Class 1.ipynb", "source": "print('after')"}},
     }, strict)
 
 
@@ -361,6 +350,7 @@ def test_notebook_selector_context_survives_generic_history_clipping():
             f"CELL_INDEX: {index}",
             f"CELL_ID: cell-{index}",
             f"CELL_SELECTOR_JSON: {selector}",
+            f"CELL_READ_RECEIPT: {index:032x}",
             "CELL_TYPE: code",
             "SOURCE_MODE: FULL",
             f"SOURCE_END_TOKEN: <<<CELL_SOURCE_END_{index}>>>" + ("_X" if index == 3 else ""),
@@ -387,6 +377,8 @@ def test_notebook_selector_context_survives_generic_history_clipping():
     assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-0"}' in full
     assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-17"}' in full
     assert "SOURCE_MODE=FULL read_step=7" in full
+    assert "CELL_READ_RECEIPT=" in full
+    assert "CELL_READ_RECEIPT=" in compact
     assert len(full) < 12000
     assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-17"}' in compact
     assert "CELL_INDEX=99" not in full
@@ -436,16 +428,19 @@ def test_notebook_selector_context_invalidates_receipts_after_cell_edit():
 def test_notebook_selector_context_includes_persisted_session_receipts():
     session = Session()
     session.step_no = 11
-    session.remember_notebook_cell(
+    receipt = session.remember_notebook_cell(
         "Prior/Lab.ipynb",
         {"index": 4, "id": None, "source_sha256": "a" * 64},
     )
+    assert receipt and len(receipt) == 32
     context = _notebook_selector_context([], session)
     assert context is not None
     full, compact = context
     assert 'path="Prior/Lab.ipynb" CELL_INDEX=4' in full
     assert 'CELL_SELECTOR_JSON: {"cell_index":4}' in full
     assert "SOURCE_MODE=FULL_RECEIPT read_step=12" in full
+    assert f"CELL_READ_RECEIPT={receipt}" in full
+    assert f"CELL_READ_RECEIPT={receipt}" in compact
     assert 'CELL_SELECTOR_JSON: {"cell_index":4}' in compact
 
     edit = SimpleNamespace(
@@ -453,6 +448,34 @@ def test_notebook_selector_context_includes_persisted_session_receipts():
         args={"path": "Prior/Lab.ipynb"},
     )
     assert _notebook_selector_context([edit], session) is None
+
+
+def test_notebook_selector_context_drops_consumed_stale_receipt():
+    receipt = "a" * 32
+    read = SimpleNamespace(
+        n=4, tool="read_notebook", ok=True, args={"path": "Lab.ipynb"},
+        obs="\n".join([
+            "========== CELL 2 BEGIN ==========",
+            "CELL_INDEX: 2",
+            "CELL_ID: target",
+            'CELL_SELECTOR_JSON: {"cell_id":"target"}',
+            f"CELL_READ_RECEIPT: {receipt}",
+            "CELL_TYPE: code",
+            "SOURCE_MODE: FULL",
+            "SOURCE_END_TOKEN: <<<CELL_SOURCE_END_2>>>",
+            "SOURCE_BEGIN:", "value = 1",
+            "<<<CELL_SOURCE_END_2>>>",
+            "========== CELL 2 END ==========",
+        ]),
+    )
+    context = _notebook_selector_context([read])
+    assert context is not None and f"CELL_READ_RECEIPT={receipt}" in context[0]
+    stale = SimpleNamespace(
+        n=5, tool="edit_notebook_cell", ok=False,
+        args={"path": "Lab.ipynb", "read_receipt": receipt},
+        obs="notebook edit rejected: stale notebook cell 2",
+    )
+    assert _notebook_selector_context([read, stale]) is None
 
 
 def test_session_invalidates_notebook_receipts_by_normalized_path():
