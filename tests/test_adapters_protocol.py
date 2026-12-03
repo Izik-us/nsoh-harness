@@ -418,17 +418,18 @@ def test_session_resolves_and_persists_notebook_cell_identity(tmp_path):
     assert "multiple previously-read cells" in reason
 
 
-def test_edit_notebook_cell_uses_session_reference_when_model_omits_selector(tmp_path, monkeypatch):
+def test_edit_notebook_cell_uses_opaque_receipt_not_rendered_source(tmp_path, monkeypatch):
     notebook_path = tmp_path / "Class 1.ipynb"
-    notebook_path.write_text(json.dumps({
+    notebook = {
         "nbformat": 4, "nbformat_minor": 5, "metadata": {},
         "cells": [
             {"id": "target", "cell_type": "code", "metadata": {},
-             "source": "value = 1", "execution_count": None, "outputs": []},
+             "source": ["value = 1"], "execution_count": None, "outputs": []},
             {"id": "duplicate", "cell_type": "code", "metadata": {},
-             "source": "value = 1", "execution_count": None, "outputs": []},
+             "source": ["value = 1"], "execution_count": None, "outputs": []},
         ],
-    }), encoding="utf-8")
+    }
+    notebook_path.write_text(json.dumps(notebook), encoding="utf-8")
     captured = {}
     ws = SimpleNamespace(
         sb=SimpleNamespace(path=tmp_path),
@@ -440,11 +441,23 @@ def test_edit_notebook_cell_uses_session_reference_when_model_omits_selector(tmp
     ctx = ToolContext(ws, None, None, perms=SimpleNamespace(mode="ask"), session=session)
     registry = default_registry()
 
-    # Explicitly read one of two identical cells. The session records its identity.
+    # Full reads produce an opaque token; the cell's rendered trailing newline
+    # is presentation only and is never sent back as an expected-source string.
     read = registry.call("read_notebook", {
         "path": "Class 1.ipynb", "cell_id": "target"
     }, ctx)
     assert read.ok
+    receipt_line = next(line for line in read.output.splitlines()
+                        if line.startswith("CELL_READ_RECEIPT: "))
+    receipt = receipt_line.split(": ", 1)[1]
+    assert len(receipt) == 32
+    assert "value = 1" in read.output
+
+    # Equivalent nbformat source representation (list -> string) must not look
+    # like a cell edit; hashing uses the logical concatenated source.
+    equivalent = json.loads(notebook_path.read_text(encoding="utf-8"))
+    equivalent["cells"][0]["source"] = "value = 1"
+    notebook_path.write_text(json.dumps(equivalent), encoding="utf-8")
 
     monkeypatch.setattr(
         builtin_tools, "_edit_result",
@@ -452,13 +465,50 @@ def test_edit_notebook_cell_uses_session_reference_when_model_omits_selector(tmp
     )
     edited = registry.call("edit_notebook_cell", {
         "path": "Class 1.ipynb",
-        "expected_source": "value = 1",
+        "read_receipt": receipt,
         "source": "value = 2",
     }, ctx)
     assert edited.ok
     assert "cell_id='target'" in captured["title"]
     assert captured["edits"][0].replace_file is True
     assert session.notebook_refs == []
+
+
+def test_notebook_receipt_rejects_real_source_change_and_is_consumed(tmp_path):
+    notebook_path = tmp_path / "stale.ipynb"
+    notebook = {
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{"id": "target", "cell_type": "code", "metadata": {},
+                   "source": "value = 1", "execution_count": None, "outputs": []}],
+    }
+    notebook_path.write_text(json.dumps(notebook), encoding="utf-8")
+    ws = SimpleNamespace(
+        sb=SimpleNamespace(path=tmp_path),
+        con=SimpleNamespace(sensitive_excludes=()),
+        index=SimpleNamespace(adapters=default_adapters()),
+        try_edits=lambda edits, title: (_ for _ in ()).throw(AssertionError("stale edit must not reach workspace")),
+    )
+    session = Session()
+    ctx = ToolContext(ws, None, None, perms=SimpleNamespace(mode="ask"), session=session)
+    registry = default_registry()
+    read = registry.call("read_notebook", {"path": "stale.ipynb", "cell_id": "target"}, ctx)
+    receipt = next(line.split(": ", 1)[1] for line in read.output.splitlines()
+                   if line.startswith("CELL_READ_RECEIPT: "))
+
+    changed = json.loads(notebook_path.read_text(encoding="utf-8"))
+    changed["cells"][0]["source"] = "value = 2"
+    notebook_path.write_text(json.dumps(changed), encoding="utf-8")
+    rejected = registry.call("edit_notebook_cell", {
+        "path": "stale.ipynb", "read_receipt": receipt, "source": "value = 3",
+    }, ctx)
+    assert not rejected.ok
+    assert "stale notebook cell" in rejected.output.lower()
+    assert session.resolve_notebook_receipt("stale.ipynb", receipt)[0] is None
+
+    replay = registry.call("edit_notebook_cell", {
+        "path": "stale.ipynb", "read_receipt": receipt, "source": "value = 3",
+    }, ctx)
+    assert not replay.ok and "unknown, expired" in replay.output
 
 
 def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
@@ -497,8 +547,9 @@ def test_notebook_tools_force_structured_read_and_cell_edit(tmp_path):
     assert not generic.ok and "edit_notebook_cell" in generic.output
 
     notebook_tool = registry.tools["edit_notebook_cell"]
-    assert "expected_source" in notebook_tool.json_schema()["required"]
-    assert "cell_id" in notebook_tool.params and "cell_index" in notebook_tool.params
+    assert "read_receipt" in notebook_tool.json_schema()["required"]
+    assert "expected_source" not in notebook_tool.params
+    assert "cell_id" not in notebook_tool.params and "cell_index" not in notebook_tool.params
 
 
 
