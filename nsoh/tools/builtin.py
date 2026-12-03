@@ -432,7 +432,7 @@ def edit(a, ctx):
         for e in a["edits"]:
             path = str(e["file"]).strip().replace("\\", "/")
             if path.lower().endswith(".ipynb"):
-                return ToolResult(False, f"generic search/replace editing is disabled for {path}; use read_notebook, then edit_notebook_cell with the cell ID or index and its exact expected_source", mutated=False)
+                return ToolResult(False, f"generic search/replace editing is disabled for {path}; use read_notebook for a CELL_READ_RECEIPT, then edit_notebook_cell with that receipt", mutated=False)
             if is_sensitive_path(path, ctx.ws.con.sensitive_excludes):
                 return ToolResult(False, f"blocked sensitive path: {path}", mutated=False)
             edits.append(Edit(path[2:] if path.startswith("./") else path, str(e["search"]), str(e["replace"])))
