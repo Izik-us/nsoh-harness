@@ -60,10 +60,14 @@ def test_notebook_parsing_and_cell_edit_preserve_metadata(tmp_path):
     parsed = parse_notebook(notebook_path, text)
     assert parsed.ok
     assert parsed.data["summary"][1]["execution_count"] == 3
-    edited = replace_cell(notebook_path, text, 1, "x = 2")
+    edited = replace_cell(notebook_path, text, 1, "x = 2", expected_source="x = 1")
     assert edited.ok
     adapter = detect_adapter(notebook_path)
-    adapter_edit = adapter.edit(notebook_path, {"cell_index": 1, "source": "x = 3"})
+    unguarded = adapter.edit(notebook_path, {"cell_index": 1, "source": "x = 3"})
+    assert not unguarded.ok and "source guard" in " ".join(unguarded.diagnostics)
+    adapter_edit = adapter.edit(notebook_path, {
+        "cell_index": 1, "source": "x = 3", "expected_source": "x = 1"
+    })
     assert adapter_edit.ok
     assert json.loads(adapter_edit.data)["cells"][1]["source"] == "x = 3"
     saved = json.loads(edited.data)
