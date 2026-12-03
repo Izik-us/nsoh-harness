@@ -190,6 +190,7 @@ class Session:
             ref for ref in self.notebook_refs
             if ref.get("path") != normalized
         ]
+        self.save()
 
     def resolve_notebook_cell(self, path: str, expected_source: str) -> tuple[dict | None, str]:
         """Resolve a missing selector only from a previously read, exact cell identity."""
