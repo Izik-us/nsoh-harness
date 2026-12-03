@@ -365,7 +365,7 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
     # console-script shim may be absent from PATH even when the package is
     # installed in the active virtual environment.
     missing = [
-        name for name in ("jupyter_core.command", "nbconvert")
+        name for name in ("jupyter_core", "nbconvert")
         if importlib.util.find_spec(name) is None
     ]
     if missing:
