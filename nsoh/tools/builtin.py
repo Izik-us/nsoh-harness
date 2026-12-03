@@ -169,8 +169,12 @@ def read_notebook(a, ctx):
     # to reconstruct expected_source from terminal-rendered text (which may add
     # presentation newlines that are not part of the notebook cell).
     output = result.output
+    cell_refs = result.data.get("cell_refs", [])
+    if cell_refs and ctx.session is None:
+        return ToolResult(False, "complete notebook cell reads require session state to issue a safe edit receipt",
+                          mutated=False)
     if ctx.session is not None:
-        for cell_ref in result.data.get("cell_refs", []):
+        for cell_ref in cell_refs:
             receipt = ctx.session.remember_notebook_cell(rel, cell_ref)
             if not receipt:
                 return ToolResult(False, "could not issue notebook cell read receipt; re-read the cell",
