@@ -9,6 +9,7 @@ import json
 import hashlib
 import re
 import time
+import uuid
 from pathlib import Path
 
 from .reasoning.got import ThoughtGraph
@@ -64,7 +65,9 @@ class Session:
                            and isinstance(ref.get("path"), str)
                            and isinstance(ref.get("source_sha256"), str)
                            and isinstance(ref.get("index"), int)
-                           and not isinstance(ref.get("index"), bool)][:500] if isinstance(raw_refs, list) else []
+                           and not isinstance(ref.get("index"), bool)
+                           and (ref.get("receipt") is None or
+                                isinstance(ref.get("receipt"), str) and len(ref["receipt"]) == 32)][:500] if isinstance(raw_refs, list) else []
         raw_usage = d.get("usage", {})
         if isinstance(raw_usage, dict):
             s.usage = {key: max(0, raw_usage.get(key, 0)) if isinstance(raw_usage.get(key, 0), int)
@@ -136,25 +139,44 @@ class Session:
     def step(self, n: int) -> dict | None:
         return next((s for s in self.steps if s["n"] == n), None)
 
-    def remember_notebook_cell(self, path: str, cell_ref: dict) -> None:
-        """Remember the identity of a cell whose complete source was actually read."""
+    def remember_notebook_cell(self, path: str, cell_ref: dict) -> str | None:
+        """Issue an opaque, one-cell receipt after a complete source read."""
         if not isinstance(path, str) or not isinstance(cell_ref, dict):
-            return
+            return None
         index = cell_ref.get("index")
         digest = cell_ref.get("source_sha256")
         cell_id = cell_ref.get("id")
         if (isinstance(index, bool) or not isinstance(index, int) or index < 0
                 or not isinstance(digest, str) or len(digest) != 64):
-            return
+            return None
         if cell_id is not None and not isinstance(cell_id, str):
-            return
+            return None
+        receipt = uuid.uuid4().hex
         ref = {"path": path, "index": index, "id": cell_id, "source_sha256": digest,
-               "step": self.step_no + 1, "ts": time.time()}
+               "receipt": receipt, "step": self.step_no + 1, "ts": time.time()}
         self.notebook_refs = [old for old in self.notebook_refs
                               if not (old.get("path") == path and old.get("index") == index
                                       and old.get("id") == cell_id)]
         self.notebook_refs.append(ref)
         self.notebook_refs = self.notebook_refs[-500:]
+        self.save()
+        return receipt
+
+    def resolve_notebook_receipt(self, path: str, receipt: str) -> tuple[dict | None, str]:
+        """Resolve an opaque receipt only for the notebook path that issued it."""
+        if not isinstance(path, str) or not isinstance(receipt, str) or len(receipt) != 32:
+            return None, "invalid notebook read receipt"
+        matches = [ref for ref in self.notebook_refs
+                   if ref.get("path") == path and ref.get("receipt") == receipt]
+        if len(matches) != 1:
+            return None, "notebook read receipt is unknown, expired, or belongs to another path; read the cell again"
+        return dict(matches[0]), ""
+
+    def invalidate_notebook_receipt(self, receipt: str) -> None:
+        """Consume one read receipt after a stale-source rejection."""
+        if isinstance(receipt, str):
+            self.notebook_refs = [ref for ref in self.notebook_refs if ref.get("receipt") != receipt]
+            self.save()
 
     def invalidate_notebook_cells(self, path: str) -> None:
         """Drop persisted cell identity receipts after a notebook has been edited."""
