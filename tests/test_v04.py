@@ -308,47 +308,37 @@ def test_strict_schema_admits_only_real_tools_and_args():
 
 
 
-def test_notebook_model_schema_requires_selector_but_runtime_keeps_legacy_recovery():
+def test_notebook_model_schema_requires_opaque_read_receipt():
     reg = default_registry()
     tool = reg.tools["edit_notebook_cell"]
     runtime_schema = tool.json_schema()
     model_schema = tool.json_schema(for_model=True)
     signature = tool.spec()
-    assert "one of (cell_id: string OR cell_index: integer)" in signature
-    assert "cell_id?: string" not in signature
-    assert "cell_index?: integer" not in signature
+    assert "read_receipt: string" in signature
+    assert "expected_source" not in signature
+    assert "read_receipt" in runtime_schema["required"]
+    assert "read_receipt" in model_schema["required"]
+    assert "cell_id" not in runtime_schema["properties"]
+    assert "cell_index" not in runtime_schema["properties"]
 
-    assert "cell_id" not in runtime_schema["required"]
-    assert "cell_index" not in runtime_schema["required"]
-    assert model_schema["oneOf"] == [
-        {"type": "object", "required": ["cell_id"]},
-        {"type": "object", "required": ["cell_index"]},
-    ]
-
-    base = {
+    valid = {
         "path": "Class 1.ipynb",
-        "expected_source": "print('before')",
+        "read_receipt": "a" * 32,
         "source": "print('after')",
     }
-    assert validate(base, runtime_schema) == []
-    assert validate(base, model_schema)
-    assert validate({**base, "cell_id": "cell-a"}, model_schema) == []
-    assert validate({**base, "cell_index": 3}, model_schema) == []
-    assert validate({**base, "cell_id": "cell-a", "cell_index": 3}, model_schema)
+    assert validate(valid, runtime_schema) == []
+    assert validate(valid, model_schema) == []
+    assert validate({**valid, "read_receipt": "short"}, runtime_schema) == []
 
     strict = tool_schema(reg, 0, True)
-    variant = next(
-        item for item in strict["properties"]["action"]["anyOf"]
-        if item["properties"]["tool"]["enum"] == ["edit_notebook_cell"]
-    )
     assert validate({
         "thought": "edit the full-read target cell",
-        "action": {"tool": "edit_notebook_cell", "args": base},
-    }, strict)
+        "action": {"tool": "edit_notebook_cell", "args": valid},
+    }, strict) == []
     assert validate({
-        "thought": "both selectors are invalid",
+        "thought": "missing receipt cannot be used",
         "action": {"tool": "edit_notebook_cell",
-                   "args": {**base, "cell_id": "cell-a", "cell_index": 3}},
+                   "args": {"path": "Class 1.ipynb", "source": "print('after')"}},
     }, strict)
 
 
