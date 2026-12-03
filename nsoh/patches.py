@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .patching.sandbox import apply_patch_to_repo
+from .patching.sandbox import adapt_patch_line_endings, apply_patch_to_repo
 from .textio import read_json, read_patch, write_json, write_patch
 from .util import run, sha1
 
@@ -97,8 +97,9 @@ class PatchStore:
         fd, name = tempfile.mkstemp(suffix=".patch")
         os.close(fd)
         try:
-            write_patch(name, e.patch)
-            rc, out = run(["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "apply", "--check", name], Path(self.cfg.repo).expanduser().resolve(), exact=True)
+            root = Path(self.cfg.repo).expanduser().resolve()
+            write_patch(name, adapt_patch_line_endings(root, e.patch))
+            rc, out = run(["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "apply", "--check", name], root, exact=True)
             return rc == 0, out.strip()
         finally:
             try:

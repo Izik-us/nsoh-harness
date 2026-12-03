@@ -13,7 +13,7 @@ def _git(cwd: Path, *args: str) -> str:
 def test_apply_patch_updates_plain_directory_without_git_repo(tmp_path):
     destination = tmp_path / "project"
     destination.mkdir()
-    (destination / "app.py").write_text("value = 1\n", encoding="utf-8")
+    (destination / "app.py").write_bytes(b"value = 1\n")
     patch = (
         "diff --git a/app.py b/app.py\n"
         "--- a/app.py\n"
@@ -26,7 +26,7 @@ def test_apply_patch_updates_plain_directory_without_git_repo(tmp_path):
     ok, message = apply_patch_to_repo(destination, patch)
 
     assert ok, message
-    assert (destination / "app.py").read_text(encoding="utf-8") == "value = 2\n"
+    assert (destination / "app.py").read_bytes() == b"value = 2\n"
     assert not (destination / ".git").exists()
     assert str(destination.resolve()) in message
 
@@ -49,7 +49,7 @@ def test_apply_patch_creates_new_file_and_parent_directories(tmp_path):
 
 def test_apply_patch_deletes_file_in_plain_directory(tmp_path):
     target = tmp_path / "remove.txt"
-    target.write_text("remove me\n", encoding="utf-8")
+    target.write_bytes(b"remove me\n")
     patch = (
         "diff --git a/remove.txt b/remove.txt\n"
         "deleted file mode 100644\n"
@@ -78,3 +78,41 @@ def test_apply_patch_refuses_empty_patch(tmp_path):
 
     assert not ok
     assert "empty patch" in message
+
+
+def test_apply_patch_updates_crlf_file_without_changing_newline_style(tmp_path):
+    destination = tmp_path / "project"
+    destination.mkdir()
+    target = destination / "app.py"
+    target.write_bytes(b"value = 1\r\n")
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 1\n"
+        "+value = 2\n"
+    )
+
+    ok, message = apply_patch_to_repo(destination, patch)
+
+    assert ok, message
+    assert target.read_bytes() == b"value = 2\r\n"
+
+
+def test_apply_patch_deletes_crlf_file_in_plain_directory(tmp_path):
+    target = tmp_path / "remove.txt"
+    target.write_bytes(b"remove me\r\n")
+    patch = (
+        "diff --git a/remove.txt b/remove.txt\n"
+        "deleted file mode 100644\n"
+        "--- a/remove.txt\n"
+        "+++ /dev/null\n"
+        "@@ -1 +0,0 @@\n"
+        "-remove me\n"
+    )
+
+    ok, message = apply_patch_to_repo(tmp_path, patch)
+
+    assert ok, message
+    assert not target.exists()
