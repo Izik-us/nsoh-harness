@@ -166,22 +166,52 @@ class Sandbox:
 
 
 def apply_patch_to_repo(repo: Path, patch: str) -> tuple[bool, str]:
+    """Apply a verified unified diff to any directory, Git checkout or not.
+
+    Git's apply command does not require the destination to be a Git repository.
+    We deliberately avoid --index/--cached so ordinary project folders work too.
+    The reverse-check after application is the commit receipt: it proves the
+    complete patch is now present in the destination. If that proof fails, try
+    to reverse the patch before returning failure.
+    """
     if not patch.strip():
-        return True, "empty patch"
+        return False, "refusing to apply an empty patch"
     import os
     import tempfile
+
+    root = Path(repo).expanduser().resolve()
+    if not root.is_dir():
+        return False, f"apply destination is not an existing directory: {root}"
+    if shutil.which("git") is None:
+        return False, "Git is required to apply unified patches; install Git and retry"
+
     fd, name = tempfile.mkstemp(suffix=".patch")
     os.close(fd)
     try:
-        write_patch(name, patch)                        # byte-exact, whatever encodings the touched files use
-        # Patch application must not inherit a user's global line-ending
-        # conversion settings. The patch carries the exact working-tree bytes.
-        git = ["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false"]
-        rc, out = run([*git, "apply", "--check", name], repo)
+        write_patch(name, patch)
+        git = [
+            "git", "-c", "core.quotepath=false",
+            "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+        ]
+        rc, out = run([*git, "apply", "--check", name], root, exact=True)
         if rc != 0:
-            return False, out
-        rc, out = run([*git, "apply", name], repo)
-        return rc == 0, out
+            return False, f"patch preflight failed in {root}: {out.strip()}"
+
+        rc, out = run([*git, "apply", name], root, exact=True)
+        if rc != 0:
+            return False, f"patch application failed in {root}: {out.strip()}"
+
+        # A reverse --check succeeds only when the complete patch is present.
+        rc, verify = run([*git, "apply", "--reverse", "--check", name], root, exact=True)
+        if rc != 0:
+            rollback_rc, rollback_out = run([*git, "apply", "--reverse", name], root, exact=True)
+            rollback = "rollback succeeded" if rollback_rc == 0 else f"ROLLBACK FAILED: {rollback_out.strip()}"
+            return False, (
+                f"post-apply verification failed in {root}; {rollback}. "
+                f"verification: {verify.strip()}"
+            )
+
+        return True, f"applied to {root}; reverse-check verified the complete patch"
     finally:
         try:
             os.unlink(name)

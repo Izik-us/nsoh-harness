@@ -535,7 +535,22 @@ class Repl:
         if not ok:
             return self.p(self.c("31", f"cannot apply {e.id} cleanly: {msg[:300]}") + "\n" + self.c("90", "your repo changed since this patch was made; review it with /diff and apply by hand"))
         ok, msg = st.apply(e)
-        self.p(self.c("32", f"✔ {msg}") if ok else self.c("31", f"could not apply: {msg[:300]}"))
+        if not ok:
+            return self.p(self.c("31", f"could not apply: {msg[:500]}"))
+        self.p(self.c("32", f"✔ {msg}"))
+        # The destination has changed. Rebuild the sandbox from that exact
+        # destination so subsequent reads/edits cannot continue from a stale
+        # pre-apply snapshot. This works for Git and non-Git destination folders.
+        if self.ws is not None:
+            try:
+                dropped = self.ws.resync()
+                self.agent = None
+                self.ensure_ws()
+                self.p(self.c("90", f"  sandbox refreshed from {Path(self.cfg.repo).expanduser().resolve()}"))
+                if dropped:
+                    self.p(self.c("90", f"  {dropped} sandbox commit(s) are now represented in the destination"))
+            except Exception as exc:
+                self.p(self.c("33", f"  destination was updated, but sandbox refresh failed: {type(exc).__name__}: {exc}"))
 
     def cmd_undo(self, a, r):
         self.ws.undo_all()

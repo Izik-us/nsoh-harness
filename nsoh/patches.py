@@ -98,7 +98,7 @@ class PatchStore:
         os.close(fd)
         try:
             write_patch(name, e.patch)
-            rc, out = run(["git", "-c", "core.quotepath=false", "apply", "--check", name], self.cfg.repo)
+            rc, out = run(["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "apply", "--check", name], Path(self.cfg.repo).expanduser().resolve(), exact=True)
             return rc == 0, out.strip()
         finally:
             try:
