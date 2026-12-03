@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..index.store import SKIP_DIRS
 from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
-from ..textio import normalize_newlines, read_text, write_patch
+from ..textio import normalize_newlines, read_file, read_text, write_patch
 from ..util import run
 
 MAX_COPY_BYTES = 3_000_000
@@ -165,23 +165,138 @@ class Sandbox:
                 raise SandboxError(f"unable to remove sandbox {self.path}: {e}") from e
 
 
+def adapt_patch_line_endings(repo: Path, patch: str) -> str:
+    """Match each diff hunk's EOL to the existing destination file.
+
+    Git emits LF patches even when a Windows working file is CRLF. Converting
+    only hunk records (not diff headers or hunk coordinates) lets git apply
+    match the file without --ignore-space-change, and preserves the file's
+    existing newline convention rather than rewriting it.
+    """
+    import ast
+
+    root = Path(repo).expanduser().resolve()
+
+    def header_path(line: str, prefix: str) -> Path | None:
+        value = line[len(prefix):].rstrip("\r\n").split("\t", 1)[0]
+        if value.startswith('"'):
+            try:
+                value = ast.literal_eval(value)
+            except (SyntaxError, ValueError):
+                return None
+        if value == "/dev/null":
+            return None
+        if value.startswith(("a/", "b/")):
+            value = value[2:]
+        relative = Path(value)
+        if relative.is_absolute() or ".." in relative.parts:
+            return None
+        return relative
+
+    def destination_newline(section: str) -> str:
+        headers = section.splitlines(keepends=True)
+        old_header = next((line for line in headers if line.startswith("--- ")), None)
+        new_header = next((line for line in headers if line.startswith("+++ ")), None)
+        candidates = []
+        if old_header:
+            old_path = header_path(old_header, "--- ")
+            if old_path is not None:
+                candidates.append(old_path)
+        if new_header:
+            new_path = header_path(new_header, "+++ ")
+            if new_path is not None and new_path not in candidates:
+                candidates.append(new_path)
+
+        for relative in candidates:
+            candidate = root / relative
+            try:
+                if candidate.is_file() and candidate.resolve().is_relative_to(root):
+                    return read_file(candidate).newline
+            except OSError:
+                continue
+        return "\n"
+
+    def convert_hunk_line(line: str, newline: str) -> str:
+        if line.endswith("\r\n"):
+            body, has_ending = line[:-2], True
+        elif line.endswith(("\n", "\r")):
+            body, has_ending = line[:-1], True
+        else:
+            body, has_ending = line, False
+        if body.startswith("\\ No newline at end of file"):
+            return body + ("\n" if has_ending else "")
+        if body[:1] in (" ", "+", "-"):
+            return body + (newline if has_ending else "")
+        return line
+
+    chunks = re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE)
+    prepared = []
+    for chunk in chunks:
+        if not chunk.startswith("diff --git "):
+            prepared.append(chunk)
+            continue
+        newline = destination_newline(chunk)
+        in_hunk = False
+        converted = []
+        for line in chunk.splitlines(keepends=True):
+            if line.startswith("@@"):
+                in_hunk = True
+                converted.append(line)
+            elif in_hunk:
+                converted.append(convert_hunk_line(line, newline))
+            else:
+                converted.append(line)
+        prepared.append("".join(converted))
+    return "".join(prepared)
+
+
 def apply_patch_to_repo(repo: Path, patch: str) -> tuple[bool, str]:
+    """Apply a verified unified diff to any directory, Git checkout or not.
+
+    Git's apply command does not require the destination to be a Git repository.
+    We deliberately avoid --index/--cached so ordinary project folders work too.
+    The reverse-check after application is the commit receipt: it proves the
+    complete patch is now present in the destination. If that proof fails, try
+    to reverse the patch before returning failure.
+    """
     if not patch.strip():
-        return True, "empty patch"
+        return False, "refusing to apply an empty patch"
     import os
     import tempfile
+
+    root = Path(repo).expanduser().resolve()
+    if not root.is_dir():
+        return False, f"apply destination is not an existing directory: {root}"
+    if shutil.which("git") is None:
+        return False, "Git is required to apply unified patches; install Git and retry"
+
     fd, name = tempfile.mkstemp(suffix=".patch")
     os.close(fd)
     try:
-        write_patch(name, patch)                        # byte-exact, whatever encodings the touched files use
-        # Patch application must not inherit a user's global line-ending
-        # conversion settings. The patch carries the exact working-tree bytes.
-        git = ["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false"]
-        rc, out = run([*git, "apply", "--check", name], repo)
+        write_patch(name, adapt_patch_line_endings(root, patch))
+        git = [
+            "git", "-c", "core.quotepath=false",
+            "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+        ]
+        rc, out = run([*git, "apply", "--check", name], root, exact=True)
         if rc != 0:
-            return False, out
-        rc, out = run([*git, "apply", name], repo)
-        return rc == 0, out
+            return False, f"patch preflight failed in {root}: {out.strip()}"
+
+        rc, out = run([*git, "apply", name], root, exact=True)
+        if rc != 0:
+            return False, f"patch application failed in {root}: {out.strip()}"
+
+        # A reverse --check succeeds only when the complete patch is present.
+        rc, verify = run([*git, "apply", "--reverse", "--check", name], root, exact=True)
+        if rc != 0:
+            rollback_rc, rollback_out = run([*git, "apply", "--reverse", name], root, exact=True)
+            rollback = "rollback succeeded" if rollback_rc == 0 else f"ROLLBACK FAILED: {rollback_out.strip()}"
+            return False, (
+                f"post-apply verification failed in {root}; {rollback}. "
+                f"verification: {verify.strip()}"
+            )
+
+        return True, f"applied to {root}; reverse-check verified the complete patch"
     finally:
         try:
             os.unlink(name)
