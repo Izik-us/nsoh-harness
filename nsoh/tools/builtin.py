@@ -841,7 +841,11 @@ def execute_notebook_tool(a, ctx):
     timeout = max(1, min(int(a.get("timeout", 600)), 3600))
     result = execute_notebook(path, ctx.ws.sb.path, timeout)
     status = "PASSED" if result.ok else ("NOT RUN" if "NOT RUN" in result.output else "FAILED")
-    output = f"{status} - {result.output}" if result.output else status
+    if result.output:
+        output = (result.output if result.output.startswith(("PASSED -", "NOT RUN -", "FAILED -"))
+                  else f"{status} - {result.output}")
+    else:
+        output = status
     if result.diagnostics:
         output += "\n" + "\n".join(result.diagnostics)
     iso = capability()
