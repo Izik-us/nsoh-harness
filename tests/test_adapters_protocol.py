@@ -175,7 +175,8 @@ def test_notebook_execution_uses_active_python_module_on_windows(tmp_path, monke
     assert calls
     command = calls[0][0]
     assert sys.executable in command
-    assert "-m jupyter nbconvert" in command
+    assert "jupyter_core.command import main" in command
+    assert "nbconvert" in command
 
 
 def test_notebook_adapter_reports_kernel_capability():
