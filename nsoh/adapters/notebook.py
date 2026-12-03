@@ -333,7 +333,7 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
             ])
     elif expected_source is not None and current != expected_source:
         return AdapterResult(False, diagnostics=[
-            f"stale notebook cell {target}: exact source no longer matches; re-read this cell before editing"
+            f"stale notebook cell {target}: cell source changed since it was read; re-read this cell before editing"
         ])
     cell = doc["cells"][target]
     cell["source"] = source
