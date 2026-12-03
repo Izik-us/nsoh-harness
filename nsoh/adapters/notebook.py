@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import importlib.util
 import os
 import re
 import shlex
@@ -360,16 +361,25 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
     if not path.is_file():
         return AdapterResult(False, "NOT RUN - notebook does not exist",
                              diagnostics=[str(path)])
-    jupyter = shutil.which("jupyter")
-    if not jupyter:
-        return AdapterResult(False, "NOT RUN - Jupyter execution is unavailable",
-                             diagnostics=["Jupyter executable not found"])
+    # Resolve Jupyter through the interpreter running NSOH. On Windows, the
+    # console-script shim may be absent from PATH even when the package is
+    # installed in the active virtual environment.
+    if importlib.util.find_spec("jupyter") is None:
+        return AdapterResult(
+            False,
+            "NOT RUN - Jupyter is not installed in NSOH's active Python environment",
+            diagnostics=[
+                f"Active interpreter: {sys.executable}",
+                "Install notebook execution support with: python -m pip install \".[notebook]\"",
+                "Then ensure the notebook's kernel is installed (for Python: python -m ipykernel install --user --name python3 --display-name \"Python 3\").",
+            ],
+        )
     with tempfile.TemporaryDirectory(prefix=".nsoh-notebook-", dir=str(cwd)) as td:
         out = Path(td)
         copied = out / path.name
         shutil.copy2(path, copied)
         command_parts = [
-            jupyter, "nbconvert", "--to", "notebook", "--execute",
+            sys.executable, "-m", "jupyter", "nbconvert", "--to", "notebook", "--execute",
             "--output", "executed.ipynb",
             f"--ExecutePreprocessor.timeout={max(1, min(timeout, 3600))}",
             str(copied),
@@ -398,7 +408,7 @@ class NotebookAdapter(LanguageAdapter):
 
     def capabilities(self) -> dict[str, bool]:
         return {"parse": True, "symbols": True, "diagnostics": True,
-                "format": False, "execute": bool(shutil.which("jupyter")),
+                "format": False, "execute": importlib.util.find_spec("jupyter") is not None,
                 "edit": True, "notebook": True}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
