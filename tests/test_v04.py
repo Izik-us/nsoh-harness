@@ -161,6 +161,15 @@ def test_fit_feedback_keeps_head_tail_marks_omission_and_stores_full(tmp_path):
 def test_policy_and_sufficiency():
     assert classify_task("why does total return the wrong sum?").name == "debug"
     assert classify_task("explain how Calculator works").readonly
+    assert classify_task("say ok").name == "answer"
+    assert classify_task("say ok").readonly and not classify_task("say ok").needs
+    assert classify_task("inspect the source and use the stored result").readonly
+    assert classify_task("look at f").readonly
+    assert classify_task("what is add?").readonly
+    assert classify_task("what does add do?").readonly
+    assert classify_task("add a method").name == "edit"
+    assert classify_task("please add a cell").name == "edit"
+    assert classify_task("I need to add a cell").name == "edit"
     assert "probe" in classify_task("fix the gradient instability").needs
     s = Sufficiency(classify_task("add a method"))
     assert "target source read" not in s.block().split("missing")[0]
@@ -182,13 +191,81 @@ def test_finish_gate_wants_tests_after_an_edit(toy):
                                  act("run_tests", {"paths": ["tests"]}), act("final", {"answer": "done and verified"})])
     res = ag.run("fix add")
     assert res.ok and res.final == "done and verified" and any(s.tool == "run_tests" for s in res.steps)
-    assert "did not run tests" in llm.calls[3]["messages"][1]["content"]
+    assert "no successful verification" in llm.calls[3]["messages"][1]["content"]
     ws.close()
+
+def test_final_cannot_bypass_missing_edit_by_repeating_final(toy):
+    ag, ws, llm, events = make(toy, [act("read_symbol", {"symbol": "pkg/core.py::add"}),
+                                     act("final", {"answer": "I edited it"}),
+                                     act("final", {"answer": "It is definitely done"})])
+    # One turn reads the target, then two turns demonstrate repeated premature finals.
+    res = ag.run("edit the add function", max_steps=3)
+    assert not res.ok and res.stopped == "max-steps"
+    gates = [data["message"] for kind, data in events if kind == "gate"]
+    assert len(gates) == 2
+    assert all("no requested file change" in message for message in gates)
+    assert "EXECUTION PLAN / TODO" in llm.calls[1]["messages"][1]["content"]
+    ws.close()
+
+
+def test_task_plan_requires_a_committed_change_and_post_change_verification():
+    suff = Sufficiency(classify_task("edit the notebook cell"))
+    assert [item["id"] for item in suff.plan() if item["required"]] == ["read", "change", "verify"]
+    assert "no requested file change" in suff.finish_gate()
+    suff.note("read_notebook", {"path": "analysis.ipynb"}, True, "cell source", mutated=False)
+    suff.note("edit_notebook_cell", {"path": "analysis.ipynb"}, True,
+              "REJECTED and rolled back", mutated=False)
+    assert not suff._have("change")
+    suff.note("edit_notebook_cell", {"path": "analysis.ipynb"}, True,
+              "VERIFIED and committed (4 changed lines in ['analysis.ipynb'])", mutated=True)
+    assert suff._have("change") and not suff._have("verify")
+    assert "no successful verification" in suff.finish_gate()
+    suff.note("run_tests", {"paths": ["tests"]}, False, "FAILED — pytest exited 1", mutated=False)
+    assert not suff._have("verify")
+    suff.note("run_tests", {"paths": ["tests"]}, True, "PASSED\\n10 passed", mutated=False)
+    assert suff._have("verify") and suff.finish_gate() == ""
+
+
+def test_new_file_creation_does_not_require_reading_a_nonexistent_target():
+    policy = classify_task("create a new notebook with two cells")
+    assert policy.name == "create"
+    suff = Sufficiency(policy)
+    assert [item["id"] for item in suff.plan() if item["required"]] == ["change", "verify"]
+    assert "no requested file change" in suff.finish_gate()
+    suff.note("create_notebook", {"path": "new.ipynb"}, True,
+              "VERIFIED and committed (3 changed lines in ['new.ipynb'])", mutated=True)
+    message = suff.finish_gate()
+    assert "no successful verification" in message
+    assert "target source read" not in message
+    suff.note("run_tests", {"paths": ["tests"]}, True, "PASSED\n1 passed", mutated=False)
+    assert suff.finish_gate() == ""
+
+
+def test_task_plan_recognizes_notebook_creation_and_cell_insertion_receipts():
+    for tool in ("create_notebook", "add_notebook_cell"):
+        suff = Sufficiency(classify_task("create a notebook and add a cell"))
+        suff.note(tool, {"path": "new.ipynb"}, True,
+                  "VERIFIED and committed (3 changed lines in ['new.ipynb'])", mutated=True)
+        assert suff._have("change"), tool
+        suff.note("run_tests", {"paths": ["tests"]}, True, "PASSED", mutated=False)
+        assert suff._have("verify"), tool
+
+
+def test_plan_mode_can_finish_with_a_read_only_plan(toy):
+    ag, ws, llm, events = make(toy, [act("final", {"answer": "Plan: read, edit, verify."})])
+    ag.perms.mode = "plan"
+    res = ag.run("edit the add function")
+    assert res.ok and res.final.startswith("Plan:")
+    assert "task type: edit+plan" in llm.calls[0]["messages"][1]["content"]
+    ws.close()
+
 
 
 def test_prompt_has_manifest_status_playbook_and_never_blind_clips(toy):
     ag, ws, llm, ev = make(toy, [act("python_eval", {"code": "print('Z' * 30000)"}), act("final", {"answer": "ok"})], num_ctx=4600, gen_reserve=600)
     res = ag.run("explain total please")
+    assert res.ok and res.stopped == "final", f"{res.stopped}: {res.final}"
+    assert len(llm.calls) >= 2, res.final
     p2 = llm.calls[1]["messages"][1]["content"]
     assert "EVIDENCE STATUS" in p2 and "recall_step(n=1)" in p2 and "…" in p2
     assert est(p2) + est(llm.calls[1]["messages"][0]["content"]) <= 4600

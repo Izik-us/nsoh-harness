@@ -1,8 +1,13 @@
 name: CI
 
 on:
+  # Run PR checks once for feature branches; validate direct pushes only on main.
+  # An open PR push already generates a pull_request/synchronize event, so
+  # running the full six-job matrix for both events doubles CI without adding coverage.
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

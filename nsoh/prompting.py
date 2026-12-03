@@ -73,7 +73,11 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 2. A CONTEXT MANIFEST lists what you can NOT see: you do not know that content. Fetch it with the call it names (read_symbol part=N, recall_step n/part, retrieve).
 3. GATHERED EVIDENCE has a source-freshness state: only CURRENT source evidence grounds present-state decisions; STALE, INVALIDATED, UNAVAILABLE and UNVERIFIED evidence is historical and must be re-read before relying on it.
 4. Keep the REASONING GRAPH current using separate objects with `op` equal to `add`, `evidence`, or `status`; if unsure, use `"graph":[]`. Work on the FOCUS node; never revisit REFUTED ones.
-5. EVIDENCE STATUS lists what is still missing for this kind of task: do that next.
+5. The harness owns EXECUTION PLAN / TODO. Complete required items in order; never edit the checklist.
+6. A requested file/code/notebook change requires the matching typed edit/create tool; reading or describing is not editing.
+7. Count a write only with a successful workspace commit and affected path. Rejected, rolled-back, zero-change or receipt-less writes remain pending.
+8. Verify after the latest commit; only successful applicable tests/diagnostics count. Failed, skipped, timed-out and pre-edit checks do not. Repair failures, then re-verify.
+9. Final is blocked until required receipts exist. State permission/input blockers honestly; never claim unperformed work.
 
 # WHEN A TOOL FAILS OR RETURNS NOTHING
 The error names the fix (valid ids, valid args). Change the arguments; never repeat an identical call. Before any read/search, check GATHERED EVIDENCE INDEX; if it already covers the file/query, use its result or recall_step(n=...) rather than rereading. After two failures with a tool, use another (search_code, list_symbols, repo_map, tool_help). ask_user only for decisions that belong to the human.
@@ -120,7 +124,12 @@ def render_tools(reg, toolbook=None, with_examples: bool = True) -> str:
             if with_examples and n in CORE_EXAMPLES:
                 args = toolbook.example(n) if toolbook is not None else EXAMPLES.get(n, {})
                 ex = "  e.g. " + json.dumps(args or EXAMPLES.get(n, {}), ensure_ascii=False)[:150]
-            rows.append("  " + t.spec() + ex)
+            spec = t.spec()
+            if not with_examples:
+                # Small context windows retain exact callable signatures and
+                # phase grouping, but omit verbose prose descriptions/examples.
+                spec = spec.split(" — ", 1)[0]
+            rows.append("  " + spec + ex)
     rest = [n for n in reg.names() if n not in seen]
     if rest:
         rows.append("[OTHER]")

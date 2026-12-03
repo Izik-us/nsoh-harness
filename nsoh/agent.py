@@ -18,7 +18,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from .apcm import ContextBudgetError, Section, Sufficiency, classify_task, fit_sections, manifest_block
+from .apcm import ContextBudgetError, Policy, Section, Sufficiency, classify_task, fit_sections, manifest_block
 from .llm.client import extract_json, validate
 from .memory.manager import MemoryManager
 from .prompting import GRAPH_SCHEMA, build_system, tool_schema
@@ -361,7 +361,14 @@ class AgentLoop:
         footer = (f"# NOTE\n{note}\n\n" if note else "") + f"Step {n} of {max_steps}. Reply with the JSON object."
         available = self.cfg.num_ctx - self.cfg.gen_reserve
         sections = self._sections(task, editor, cards, steps, n, max_steps, note)
+        base_tokens = est_tokens(system)
+        footer_tokens = est_tokens(footer)
         budget = available - est_tokens(system + "\n\n" + footer) - 2
+        if budget <= 0:
+            raise ContextBudgetError(
+                "mandatory context cannot fit: no prompt budget remains "
+                f"(available={available}, system≈{base_tokens}, footer≈{footer_tokens}, note_chars={len(note)})"
+            )
         for _ in range(32):
             text, notes = fit_sections(sections, budget, self.ORDER)
             man = manifest_block(notes, budget_tokens=max(0, budget - est_tokens(text)))
@@ -402,12 +409,15 @@ class AgentLoop:
         self.mem.ledger.invalidate(self.ws.index, self.ws.graph)
         ctx = ToolContext(self.ws, self.mem, cfg, self.llm, got, self.perms, sess, self.ask_user, emit)
         self.policy = classify_task(task)
+        if self.perms is not None and self.perms.mode == "plan":
+            self.policy = Policy(self.policy.name + "+plan", True, ("map", "read"),
+                                 "Read-only planning: inspect the target and return an actionable plan without changing files.")
         self.suff = Sufficiency(self.policy)
         self.suff.seed(editor)                                    # attached/active files were shown to the model in full
+        emit("task_plan", {"task": task, "items": self.suff.plan()})
         system = self._system(task)
         steps: list[Step] = []
         cards = ""
-        finish_blocks = 0
 
         def finish(answer: str, ok: bool, stopped: str) -> AgentResult:
             sess.end_turn(answer, stopped, time.time() - t_start, list(self.ws.commits[commits_before:]))
@@ -514,9 +524,8 @@ class AgentLoop:
                 args = d["action"].get("args") or {}
                 if tool == "final":
                     ans = str(args.get("answer") or thought) if isinstance(args, dict) else thought
-                    gate = self.suff.finish_gate() if finish_blocks < 1 else ""
-                    if gate:                                       # APCM: an unverified edit may not be declared finished (once)
-                        finish_blocks += 1
+                    gate = (self.suff.finish_gate() if not (self.perms is not None and self.perms.mode == "plan") else "")
+                    if gate:                                       # deterministic plan gate: never bypass missing work
                         note = gate
                         emit("gate", {"message": gate})
                         continue
@@ -587,7 +596,8 @@ class AgentLoop:
                         if not blocked:                            # a refusal is not a result: the same call may be right after reading
                             seen[sig] = (n, r_ok, obs, disp)
                         self.book.record(tool, args, r_ok, obs)
-                        self.suff.note(tool, args, r_ok, obs)
+                        self.suff.note(tool, args, r_ok, obs, mutated=mutated)
+                        emit("task_progress", {"items": self.suff.plan()})
                         try:                                       # the COMPLETE output, immutable, addressable by id
                             files = {f: sha1v for f, sha1v in sha([m for _, fs in r.facts for m in fs]).items()}
                             ev = self.ws.evidence.put("step", f"session {sess.id} step {n} {tool}", disp if disp is not None else obs, files)
