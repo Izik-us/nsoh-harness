@@ -375,8 +375,9 @@ class Policy:
 _RX = [
     ("debug", r"\b(why|bug|fail(s|ed|ing|ure)?|error|wrong|crash\w*|exception|traceback|unstable|instabilit\w*|nan|diverg\w*|regress\w*|broken|doesn'?t work|not working)\b"),
     ("refactor", r"\b(refactor\w*|rename|restructure|extract|move|clean ?up|dedup\w*|simplif\w*)\b"),
-    ("create", r"\b(create|generate|scaffold)\b|\bnew file\b|\bwrite a new\b"),
-    ("explain", r"\b(explain|how (does|do|is)|what (does|is|are)|where (is|are)|who calls|summar\w*|overview|document|describe|audit|review|investigate|analy[sz]e|list|find)\b"),
+    ("create", r"\b(create|generate|scaffold)\b|\bnew (file|notebook|module|project)\b|\bwrite a new\b"),
+    ("edit", r"\b(edit|modify|change|update|implement|add|remove|delete|patch|rewrite|alter)\b"),
+    ("explain", r"\b(explain|inspect|look at|look into|read|how (does|do|is)|what (does|is|are)|where (is|are)|who calls|summar\w*|overview|document|describe|audit|review|investigate|analy[sz]e|list|find)\b"),
 ]
 _MATH = re.compile(r"\b(gradient|equation|numerical|stability|loss|schedule|diffusion|derivation|tensor|shape|dtype|norm|bridge|drift|sde|ode)\b", re.I)
 POLICIES = {
@@ -390,6 +391,8 @@ POLICIES = {
                      "Create the requested file with the typed creation tool, confirm the workspace commit, then verify it."),
     "explain": Policy("explain", True, ("map", "read"),
                       "Orient with repo_map/search_code, read the relevant symbols, then answer from what you read. Do not edit."),
+    "answer": Policy("answer", True, (),
+                     "Answer the user's request directly. Do not invent file changes or require editing for ordinary conversation."),
 }
 
 
@@ -400,7 +403,7 @@ def classify_task(task: str) -> Policy:
             pol = POLICIES[name]
             break
     else:
-        pol = POLICIES["edit"]
+        pol = POLICIES["answer"]
     if _MATH.search(t) and not pol.readonly and "probe" not in pol.needs:
         pol = Policy(pol.name + "+math", pol.readonly, pol.needs + ("probe",),
                      pol.advice + " This is numerical code: also probe real values/shapes with python_eval before and after the change.")
@@ -484,7 +487,7 @@ class Sufficiency:
         if kind == "reproduce":
             return bool(used & RUN_TOOLS)
         if kind == "probe":
-            return any(t == "python_eval" for t, _ in self.tools)
+            return any(t == "python_eval" and ok for t, ok in self.tools)
         if kind == "change":
             return self.last_change_idx >= 0
         if kind == "verify":
@@ -518,6 +521,10 @@ class Sufficiency:
     def block(self) -> str:
         have, miss = self.assess()
         rows = [f"# EXECUTION PLAN / TODO (task type: {self.policy.name})"]
+        if self.policy.readonly:
+            rows.extend(f"- [ ] {self.TODO.get(item, item)}" for item in self.policy.needs)
+            rows.extend(["# EVIDENCE STATUS", "Read-only task; no file change or post-change verification is required."])
+            return "\n".join(rows)
         for item in self.plan():
             mark = "x" if item["status"] == "completed" else " "
             required = "required" if item["required"] else "recommended"
@@ -534,6 +541,10 @@ class Sufficiency:
 
     def compact_block(self) -> str:
         """Minimal actionable plan state for prompts with very little context headroom."""
+        if self.policy.readonly:
+            pending = [item["id"] for item in self.plan() if item["required"] and item["status"] != "completed"]
+            detail = "read-only guidance: " + ", ".join(pending) if pending else "read-only; no file changes required"
+            return "# EVIDENCE STATUS (compact)\n" + detail
         pending = [item["id"] for item in self.plan() if item["required"] and item["status"] != "completed"]
         done = [item["id"] for item in self.plan() if item["required"] and item["status"] == "completed"]
         rows = ["# TASK TODO"]
@@ -546,15 +557,18 @@ class Sufficiency:
         return "\n".join(rows)
 
     def finish_gate(self) -> str:
-        """Never allow a successful final while a required write or post-write verification is missing."""
+        """Block completion only on requirements declared by this task's policy."""
         if self.policy.readonly:
             return ""
-        missing = [key for key in ("read", "change", "verify") if not self._have(key)]
+        required = [key for key in self.policy.needs if key in {"read", "change", "verify"}]
+        missing = [key for key in required if not self._have(key)]
         if not missing:
             return ""
         details = "; ".join(f"{self.LABEL[k]}: {self.TODO[k]}" for k in missing)
-        if not self._have("change"):
-            return "NOT COMPLETE: no requested file change has been successfully committed. " + details + ". Do the actual edit/create operation; do not describe an edit as completed."
+        if "change" in missing:
+            return "NOT COMPLETE: no requested file change has been successfully committed. " + details + ". Perform the actual edit/create operation; do not describe an edit as completed."
+        if "read" in missing:
+            return "NOT COMPLETE: the target source has not been read. " + details + ". Read the actual target before changing it."
         return "NOT COMPLETE: the latest committed change has no successful verification after it. " + details + ". Repair any failures, then run the relevant tests/verifier. Do not claim completion."
 
 property 
