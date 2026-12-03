@@ -361,7 +361,14 @@ class AgentLoop:
         footer = (f"# NOTE\n{note}\n\n" if note else "") + f"Step {n} of {max_steps}. Reply with the JSON object."
         available = self.cfg.num_ctx - self.cfg.gen_reserve
         sections = self._sections(task, editor, cards, steps, n, max_steps, note)
+        base_tokens = est_tokens(system)
+        footer_tokens = est_tokens(footer)
         budget = available - est_tokens(system + "\n\n" + footer) - 2
+        if budget <= 0:
+            raise ContextBudgetError(
+                "mandatory context cannot fit: no prompt budget remains "
+                f"(available={available}, system≈{base_tokens}, footer≈{footer_tokens}, note_chars={len(note)})"
+            )
         for _ in range(32):
             text, notes = fit_sections(sections, budget, self.ORDER)
             man = manifest_block(notes, budget_tokens=max(0, budget - est_tokens(text)))
