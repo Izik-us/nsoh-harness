@@ -139,11 +139,63 @@ def test_notebook_execution_reports_missing_kernel(tmp_path, monkeypatch):
         "cells": [{"id": "code", "cell_type": "code", "metadata": {},
                    "source": "print('hello')", "execution_count": None, "outputs": []}],
     }))
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr("nsoh.adapters.notebook.importlib.util.find_spec", lambda _name: None)
     result = execute_notebook(notebook, timeout=10)
     assert not result.ok
     assert "NOT RUN" in result.output
-    assert "Jupyter" in "\n".join(result.diagnostics)
+    diagnostics = "\n".join(result.diagnostics)
+    assert "Jupyter" in diagnostics
+    assert "pip install" in diagnostics
+    assert "ipykernel install" in diagnostics
+
+
+def test_notebook_execution_uses_active_python_module_on_windows(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    notebook = tmp_path / "demo.ipynb"
+    notebook.write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [],
+    }))
+    calls = []
+    monkeypatch.setattr(
+        "nsoh.adapters.notebook.importlib.util.find_spec",
+        lambda _name: object(),
+    )
+
+    def fake_run_shell(command, cwd, timeout):
+        calls.append((command, cwd, timeout))
+        return SimpleNamespace(output="simulated nbconvert failure", rc=1,
+                               timed_out=False, secs=0.1)
+
+    monkeypatch.setattr("nsoh.adapters.notebook.run_shell", fake_run_shell)
+    result = execute_notebook(notebook, timeout=10)
+    assert not result.ok
+    assert calls
+    command = calls[0][0]
+    assert sys.executable in command
+    assert "jupyter_core.command import main" in command
+    assert "nbconvert" in command
+
+
+def test_execute_notebook_tool_does_not_duplicate_not_run_prefix(tmp_path, monkeypatch):
+    notebook = tmp_path / "demo.ipynb"
+    notebook.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        "nsoh.adapters.notebook.execute_notebook",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            ok=False, output="NOT RUN - Jupyter is unavailable",
+            diagnostics=["Jupyter runtime missing"],
+        ),
+    )
+    ctx = SimpleNamespace(
+        ws=SimpleNamespace(sb=SimpleNamespace(path=tmp_path)),
+        perms=SimpleNamespace(authorize=lambda *_args: (True, "approved")),
+    )
+    result = builtin_tools.execute_notebook_tool({"path": "demo.ipynb"}, ctx)
+    assert not result.ok
+    assert result.output.count("NOT RUN") == 1
 
 
 def test_notebook_adapter_reports_kernel_capability():
