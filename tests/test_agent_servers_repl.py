@@ -6,6 +6,7 @@ from nsoh.config import HarnessConfig
 from nsoh.llm.client import ScriptedLLM
 from nsoh.mcp_server import McpServer
 from nsoh.memory.manager import MemoryManager
+from nsoh.permissions import Permissions
 from nsoh.repl import Repl
 from nsoh.rpc import RpcServer
 from nsoh.telemetry import Telemetry
@@ -34,6 +35,7 @@ def test_agent_reads_edits_verifies_finishes(toy):
         act("edit", FIX, graph=[{"op": "evidence", "id": "h1", "stance": "supports", "text": "source shows a - b", "source": 1}]),
         act("run_tests", {"paths": ["tests"]}),
         act("final", {"answer": "fixed add"})])
+    ag.perms = Permissions(None, mode="auto")
     res = ag.run("why does total return the wrong value?")
     assert res.ok and res.final == "fixed add" and "return a + b" in res.patch and ws.commits == ["fix add"]
     assert ag.got.nodes["h1"].score > 0.65
