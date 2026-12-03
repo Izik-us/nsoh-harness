@@ -351,6 +351,7 @@ def test_notebook_selector_context_survives_generic_history_clipping():
             f"CELL_INDEX: {index}",
             f"CELL_ID: cell-{index}",
             f"CELL_SELECTOR_JSON: {selector}",
+            f"CELL_READ_RECEIPT: {index:032x}",
             "CELL_TYPE: code",
             "SOURCE_MODE: FULL",
             f"SOURCE_END_TOKEN: <<<CELL_SOURCE_END_{index}>>>" + ("_X" if index == 3 else ""),
@@ -377,6 +378,8 @@ def test_notebook_selector_context_survives_generic_history_clipping():
     assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-0"}' in full
     assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-17"}' in full
     assert "SOURCE_MODE=FULL read_step=7" in full
+    assert "CELL_READ_RECEIPT=" in full
+    assert "CELL_READ_RECEIPT=" in compact
     assert len(full) < 12000
     assert 'CELL_SELECTOR_JSON: {"cell_id":"cell-17"}' in compact
     assert "CELL_INDEX=99" not in full
@@ -426,16 +429,19 @@ def test_notebook_selector_context_invalidates_receipts_after_cell_edit():
 def test_notebook_selector_context_includes_persisted_session_receipts():
     session = Session()
     session.step_no = 11
-    session.remember_notebook_cell(
+    receipt = session.remember_notebook_cell(
         "Prior/Lab.ipynb",
         {"index": 4, "id": None, "source_sha256": "a" * 64},
     )
+    assert receipt and len(receipt) == 32
     context = _notebook_selector_context([], session)
     assert context is not None
     full, compact = context
     assert 'path="Prior/Lab.ipynb" CELL_INDEX=4' in full
     assert 'CELL_SELECTOR_JSON: {"cell_index":4}' in full
     assert "SOURCE_MODE=FULL_RECEIPT read_step=12" in full
+    assert f"CELL_READ_RECEIPT={receipt}" in full
+    assert f"CELL_READ_RECEIPT={receipt}" in compact
     assert 'CELL_SELECTOR_JSON: {"cell_index":4}' in compact
 
     edit = SimpleNamespace(
@@ -443,6 +449,32 @@ def test_notebook_selector_context_includes_persisted_session_receipts():
         args={"path": "Prior/Lab.ipynb"},
     )
     assert _notebook_selector_context([edit], session) is None
+
+
+def test_notebook_selector_context_drops_consumed_stale_receipt():
+    receipt = "a" * 32
+    read = SimpleNamespace(
+        n=4, tool="read_notebook", ok=True, args={"path": "Lab.ipynb"},
+        obs="\\n".join([
+            "========== CELL 2 BEGIN ==========",
+            "CELL_INDEX: 2",
+            "CELL_ID: target",
+            'CELL_SELECTOR_JSON: {"cell_id":"target"}',
+            f"CELL_READ_RECEIPT: {receipt}",
+            "CELL_TYPE: code",
+            "SOURCE_MODE: FULL",
+            "SOURCE_END_TOKEN: <<<CELL_SOURCE_END_2>>>",
+            "SOURCE_BEGIN:", "value = 1",
+            "<<<CELL_SOURCE_END_2>>>",
+            "========== CELL 2 END ==========",
+        ]),
+    )
+    stale = SimpleNamespace(
+        n=5, tool="edit_notebook_cell", ok=False,
+        args={"path": "Lab.ipynb", "read_receipt": receipt},
+        obs="notebook edit rejected: stale notebook cell 2",
+    )
+    assert _notebook_selector_context([read, stale]) is None
 
 
 def test_session_invalidates_notebook_receipts_by_normalized_path():
