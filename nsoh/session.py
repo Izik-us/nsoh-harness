@@ -164,7 +164,8 @@ class Session:
 
     def resolve_notebook_receipt(self, path: str, receipt: str) -> tuple[dict | None, str]:
         """Resolve an opaque receipt only for the notebook path that issued it."""
-        if not isinstance(path, str) or not isinstance(receipt, str) or len(receipt) != 32:
+        if (not isinstance(path, str) or not isinstance(receipt, str)
+                or not re.fullmatch(r"[0-9a-f]{32}", receipt)):
             return None, "invalid notebook read receipt"
         matches = [ref for ref in self.notebook_refs
                    if ref.get("path") == path and ref.get("receipt") == receipt]
