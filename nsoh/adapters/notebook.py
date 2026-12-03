@@ -321,6 +321,10 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
         return AdapterResult(False, diagnostics=[
             "a cell_id or cell_index is required; if omitted, exact expected_source must uniquely identify one cell"
         ])
+    if expected_source is None and expected_source_sha256 is None:
+        return AdapterResult(False, diagnostics=[
+            "a complete-read source guard or read-receipt fingerprint is required before editing a notebook cell"
+        ])
     current = _cell_source(doc["cells"][target])
     if expected_source_sha256 is not None:
         if (not isinstance(expected_source_sha256, str)
