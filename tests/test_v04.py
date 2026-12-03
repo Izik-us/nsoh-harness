@@ -328,7 +328,7 @@ def test_notebook_model_schema_requires_opaque_read_receipt():
     }
     assert validate(valid, runtime_schema) == []
     assert validate(valid, model_schema) == []
-    assert validate({**valid, "read_receipt": "short"}, runtime_schema) == []
+    assert validate({**valid, "read_receipt": "short"}, runtime_schema)
 
     strict = tool_schema(reg, 0, True)
     assert validate({
