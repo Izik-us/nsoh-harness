@@ -165,12 +165,26 @@ def read_notebook(a, ctx):
                              start_cell=start_cell, max_cells=max_cells)
     if not result.ok:
         return ToolResult(False, "notebook read rejected: " + "; ".join(result.diagnostics), mutated=False)
-    # Only complete cell reads create identity receipts. Inventory previews are
-    # deliberately insufficient to authorize a later selector-free edit.
+    # Only complete cell reads create opaque edit receipts. The model never has
+    # to reconstruct expected_source from terminal-rendered text (which may add
+    # presentation newlines that are not part of the notebook cell).
+    output = result.output
     if ctx.session is not None:
         for cell_ref in result.data.get("cell_refs", []):
-            ctx.session.remember_notebook_cell(rel, cell_ref)
-    return ToolResult(True, result.output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])])
+            receipt = ctx.session.remember_notebook_cell(rel, cell_ref)
+            if not receipt:
+                return ToolResult(False, "could not issue notebook cell read receipt; re-read the cell",
+                                  mutated=False)
+            selector = ({"cell_id": cell_ref["id"]}
+                        if cell_ref.get("id") else {"cell_index": cell_ref["index"]})
+            selector_json = json.dumps(selector, ensure_ascii=False, separators=(",", ":"))
+            marker = f"CELL_SELECTOR_JSON: {selector_json}"
+            if marker not in output:
+                ctx.session.invalidate_notebook_receipt(receipt)
+                return ToolResult(False, "notebook read output did not contain its cell selector; no edit receipt issued",
+                                  mutated=False)
+            output = output.replace(marker, marker + "\nCELL_READ_RECEIPT: " + receipt, 1)
+    return ToolResult(True, output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])])
 
 
 def grep(a, ctx):
@@ -673,7 +687,7 @@ def format_language(a, ctx):
 
 
 def edit_notebook_cell(a, ctx):
-    """Replace one notebook cell by stable ID or zero-based index, with stale-source protection."""
+    """Replace one cell using a harness-issued read receipt and source fingerprint."""
     try:
         rel, path = _workspace_path(ctx.ws.sb.path, a["path"])
     except ValueError as exc:
@@ -682,39 +696,48 @@ def edit_notebook_cell(a, ctx):
         return ToolResult(False, "cell editing requires an existing, non-sensitive .ipynb file", mutated=False)
     if ctx.perms is None or ctx.perms.mode == "plan":
         return ToolResult(False, "NOT RUN - notebook editing is unavailable without write permission", mutated=False)
-    cell_index = a.get("cell_index")
-    cell_id = str(a["cell_id"]) if a.get("cell_id") else None
-    expected_source = a.get("expected_source")
-    if cell_index is not None and cell_id:
-        return ToolResult(False, "provide only one selector: cell_id OR cell_index, not both", mutated=False)
-    if not isinstance(expected_source, str):
-        return ToolResult(False, "expected_source must contain the exact current source; read the complete cell before editing", mutated=False)
-    # Prefer the harness-owned identity receipt from the most recent complete
-    # read. This avoids depending on the model carrying cell IDs through prose.
-    if cell_index is None and cell_id is None and ctx.session is not None:
-        ref, _reason = ctx.session.resolve_notebook_cell(rel, expected_source)
-        if ref is not None:
-            if ref.get("id"):
-                cell_id = ref["id"]
-            else:
-                cell_index = ref["index"]
+    if ctx.session is None:
+        return ToolResult(False, "notebook editing requires a session-backed read receipt; read the target cell again",
+                          mutated=False)
+    receipt = a.get("read_receipt")
+    if not isinstance(receipt, str) or not receipt:
+        return ToolResult(False, "read_receipt from a complete read_notebook cell read is required", mutated=False)
+    ref, reason = ctx.session.resolve_notebook_receipt(rel, receipt)
+    if ref is None:
+        return ToolResult(False, reason, mutated=False)
+
     from ..adapters.registry import detect_adapter
     adapter = detect_adapter(path, ctx.ws.index.adapters)
     if adapter is None or not adapter.capabilities().get("edit", False):
         return ToolResult(False, "notebook adapter does not support cell editing", mutated=False)
+
+    cell_index = ref.get("index")
+    cell_id = ref.get("id")
     original = read_text(path)
-    operation = {"cell_index": cell_index, "cell_id": cell_id,
-                 "source": a["source"], "expected_source": expected_source}
-    result = adapter.edit(path, operation)
+    operation = {
+        "cell_index": cell_index if not cell_id else None,
+        "cell_id": cell_id,
+        "source": a["source"],
+        "expected_source_sha256": ref["source_sha256"],
+    }
+    # Pass the same snapshot used as the workspace's expected-content guard.
+    # The old adapter.edit() reopened the notebook a second time, creating a
+    # read/compare/apply window in which two different snapshots could be mixed.
+    edit_from_text = getattr(adapter, "edit_from_text", None)
+    if not callable(edit_from_text):
+        return ToolResult(False, "notebook adapter lacks snapshot-safe editing support", mutated=False)
+    result = edit_from_text(path, original, operation)
     if not result.ok:
-        return ToolResult(False, "notebook edit rejected: " + "; ".join(result.diagnostics), mutated=False)
-    selector = (f"cell_id={cell_id!r}" if cell_id else
-                f"cell_index={cell_index}" if cell_index is not None else
-                "unique expected_source match")
+        diagnostic = "; ".join(result.diagnostics)
+        if "stale notebook cell" in diagnostic.lower():
+            ctx.session.invalidate_notebook_receipt(receipt)
+        return ToolResult(False, "notebook edit rejected: " + diagnostic, mutated=False)
+
+    selector = f"cell_id={cell_id!r}" if cell_id else f"cell_index={cell_index}"
     title = str(a.get("title", f"edit notebook {selector} in {rel}"))[:80]
     change = Edit(rel, "", str(result.data), expected=original, replace_file=True)
     edited = _edit_result(ctx.ws.try_edits([change], title=title), title)
-    if edited.ok and ctx.session is not None:
+    if edited.ok:
         ctx.session.invalidate_notebook_cells(rel)
     return edited
 
@@ -910,7 +933,7 @@ BUILTIN = [
       {"path": (S, True, ".ipynb path"), "cell_type": (S, True, "code|markdown|raw"), "source": (S, True, "new cell source"), "position": (I, False, "zero-based insertion position; default append")},
       add_notebook_cell_tool, readonly=False,
       param_schemas={"cell_type": {"type": "string", "enum": ["code", "markdown", "raw"]}}),
-    T("edit_notebook_cell", "replace exactly one Jupyter cell. Copy exactly one CELL_SELECTOR_JSON selector (cell_id OR cell_index) from read_notebook; include exact expected_source from a full read. Ambiguous or stale matches are rejected. Never infer the last cell. Preserves metadata and clears stale code outputs (requires write permission)", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "zero-based cell index; provide instead of cell_id"), "cell_id": (S, False, "stable cell ID; provide instead of cell_index"), "expected_source": (S, True, "exact current source read from read_notebook FULL_SOURCE output"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False, model_required_one_of=("cell_id", "cell_index")),
+    T("edit_notebook_cell", "replace exactly one Jupyter cell using the opaque CELL_READ_RECEIPT from a complete read_notebook cell read. The receipt binds path, cell identity and exact source fingerprint; stale content is rejected without reconstructing source from rendered text. Never infer the last cell. Preserves metadata and clears stale code outputs (requires write permission)", {"path": (S, True, "relative .ipynb path"), "read_receipt": (S, True, "opaque CELL_READ_RECEIPT issued by read_notebook for this exact path and cell"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False),
     T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
