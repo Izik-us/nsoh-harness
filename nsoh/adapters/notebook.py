@@ -413,7 +413,10 @@ class NotebookAdapter(LanguageAdapter):
 
     def capabilities(self) -> dict[str, bool]:
         return {"parse": True, "symbols": True, "diagnostics": True,
-                "format": False, "execute": importlib.util.find_spec("jupyter") is not None,
+                "format": False, "execute": (
+                    importlib.util.find_spec("jupyter_core") is not None
+                    and importlib.util.find_spec("nbconvert") is not None
+                ),
                 "edit": True, "notebook": True}
 
     def parse(self, path: Path, text: str) -> AdapterResult:
