@@ -179,6 +179,25 @@ def test_notebook_execution_uses_active_python_module_on_windows(tmp_path, monke
     assert "nbconvert" in command
 
 
+def test_execute_notebook_tool_does_not_duplicate_not_run_prefix(tmp_path, monkeypatch):
+    notebook = tmp_path / "demo.ipynb"
+    notebook.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        "nsoh.adapters.notebook.execute_notebook",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            ok=False, output="NOT RUN - Jupyter is unavailable",
+            diagnostics=["Jupyter runtime missing"],
+        ),
+    )
+    ctx = SimpleNamespace(
+        ws=SimpleNamespace(sb=SimpleNamespace(path=tmp_path)),
+        perms=SimpleNamespace(authorize=lambda *_args: (True, "approved")),
+    )
+    result = builtin_tools.execute_notebook_tool({"path": "demo.ipynb"}, ctx)
+    assert not result.ok
+    assert result.output.count("NOT RUN") == 1
+
+
 def test_notebook_adapter_reports_kernel_capability():
     adapter = detect_adapter("demo.ipynb")
     assert adapter is not None
