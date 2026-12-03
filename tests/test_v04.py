@@ -161,6 +161,11 @@ def test_fit_feedback_keeps_head_tail_marks_omission_and_stores_full(tmp_path):
 def test_policy_and_sufficiency():
     assert classify_task("why does total return the wrong sum?").name == "debug"
     assert classify_task("explain how Calculator works").readonly
+    assert classify_task("say ok").name == "answer"
+    assert classify_task("say ok").readonly and not classify_task("say ok").needs
+    assert classify_task("inspect the source and use the stored result").readonly
+    assert classify_task("look at f").readonly
+    assert classify_task("add a method").name == "edit"
     assert "probe" in classify_task("fix the gradient instability").needs
     s = Sufficiency(classify_task("add a method"))
     assert "target source read" not in s.block().split("missing")[0]
@@ -189,7 +194,8 @@ def test_final_cannot_bypass_missing_edit_by_repeating_final(toy):
     ag, ws, llm, events = make(toy, [act("read_symbol", {"symbol": "pkg/core.py::add"}),
                                      act("final", {"answer": "I edited it"}),
                                      act("final", {"answer": "It is definitely done"})])
-    res = ag.run("edit the add function", max_steps=2)
+    # One turn reads the target, then two turns demonstrate repeated premature finals.
+    res = ag.run("edit the add function", max_steps=3)
     assert not res.ok and res.stopped == "max-steps"
     gates = [data["message"] for kind, data in events if kind == "gate"]
     assert len(gates) == 2
@@ -222,6 +228,13 @@ def test_new_file_creation_does_not_require_reading_a_nonexistent_target():
     suff = Sufficiency(policy)
     assert [item["id"] for item in suff.plan() if item["required"]] == ["change", "verify"]
     assert "no requested file change" in suff.finish_gate()
+    suff.note("create_notebook", {"path": "new.ipynb"}, True,
+              "VERIFIED and committed (3 changed lines in ['new.ipynb'])", mutated=True)
+    message = suff.finish_gate()
+    assert "no successful verification" in message
+    assert "target source read" not in message
+    suff.note("run_tests", {"paths": ["tests"]}, True, "PASSED\n1 passed", mutated=False)
+    assert suff.finish_gate() == ""
 
 
 def test_task_plan_recognizes_notebook_creation_and_cell_insertion_receipts():
