@@ -68,6 +68,7 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
             "index": index,
             "id": cell_id if isinstance(cell_id, str) and cell_id else "(none)",
             "selector": json.dumps(selector, ensure_ascii=False, separators=(",", ":")),
+            "receipt": ref.get("receipt"),
             "cell_type": "unknown",
             "source_mode": "FULL_RECEIPT",
             "step": ref.get("step", 0),
@@ -75,17 +76,22 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
 
     for step in steps:
         tool = getattr(step, "tool", None)
-        if not getattr(step, "ok", False):
-            continue
         args = getattr(step, "args", {}) or {}
         path = str(args.get("path", "")).replace("\\", "/")
         if path.startswith("./"):
             path = path[2:]
         if tool == "edit_notebook_cell":
-            # A committed cell edit makes earlier full-source receipts stale.
-            cells = {key: value for key, value in cells.items() if key[0] != path}
+            if getattr(step, "ok", False):
+                # A committed edit invalidates every previous receipt for this notebook.
+                cells = {key: value for key, value in cells.items() if key[0] != path}
+            elif "stale notebook cell" in str(getattr(step, "obs", "")).lower():
+                # Rejected stale edits consume the specific receipt so the model
+                # cannot keep attempting speculative rewrites with the old read.
+                receipt = args.get("read_receipt")
+                cells = {key: value for key, value in cells.items()
+                         if value.get("receipt") != receipt}
             continue
-        if tool != "read_notebook":
+        if not getattr(step, "ok", False) or tool != "read_notebook":
             continue
         output = getattr(step, "obs", "") or ""
         cursor = 0
@@ -124,6 +130,7 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
             if "cell_index" in selector and selector["cell_index"] != index:
                 continue
             cell_id_match = re.search(r"^CELL_ID: (.+)$", body, re.MULTILINE)
+            receipt_match = re.search(r"^CELL_READ_RECEIPT: ([0-9a-f]{32})$", body, re.MULTILINE)
             type_match = re.search(r"^CELL_TYPE: (.+)$", body, re.MULTILINE)
             mode_match = re.search(r"^SOURCE_MODE: (FULL|PREVIEW)$", body, re.MULTILINE)
             cells[(path, index)] = {
@@ -131,6 +138,7 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
                 "index": index,
                 "id": cell_id_match.group(1).strip() if cell_id_match else "(none)",
                 "selector": selector_text,
+                "receipt": receipt_match.group(1) if receipt_match else None,
                 "cell_type": type_match.group(1).strip() if type_match else "unknown",
                 "source_mode": mode_match.group(1) if mode_match else "unknown",
                 "step": getattr(step, "n", 0),
@@ -142,21 +150,22 @@ def _notebook_selector_context(steps, session=None, max_cells: int = 40) -> tupl
     header = (
         "# NOTEBOOK SELECTOR MAP\n"
         "Selectors below were extracted from structured reads and survive ordinary history clipping. "
-        "For edits, use the exact selector for the matching path and cell index. FULL/FULL_RECEIPT means a complete read "
-        "exists; use recall_step(n=...) if its source is no longer visible. PREVIEW means call read_notebook again with "
-        "the selector to fetch complete source.\n"
+        "For edits, use the CELL_READ_RECEIPT from the complete read; do not reconstruct expected_source from displayed text. "
+        "FULL/FULL_RECEIPT means a complete read exists; if its receipt is missing, call read_notebook again. "
+        "PREVIEW means call read_notebook again with the selector to fetch complete source.\n"
     )
     full_rows, compact_rows = [], []
     for item in entries:
         path_json = json.dumps(item["path"], ensure_ascii=False)
+        receipt_text = f" CELL_READ_RECEIPT={item['receipt']}" if item.get("receipt") else ""
         full_rows.append(
             f"- path={path_json} CELL_INDEX={item['index']} CELL_ID={item['id']!r} "
-            f"CELL_SELECTOR_JSON: {item['selector']} CELL_TYPE={item['cell_type']} "
+            f"CELL_SELECTOR_JSON: {item['selector']}{receipt_text} CELL_TYPE={item['cell_type']} "
             f"SOURCE_MODE={item['source_mode']} read_step={item['step']}"
         )
         compact_rows.append(
-            f"- path={path_json} CELL_INDEX={item['index']} CELL_SELECTOR_JSON: {item['selector']} "
-            f"SOURCE_MODE={item['source_mode']} read_step={item['step']}"
+            f"- path={path_json} CELL_INDEX={item['index']} CELL_SELECTOR_JSON: {item['selector']}"
+            f"{receipt_text} SOURCE_MODE={item['source_mode']} read_step={item['step']}"
         )
     return header + "\n".join(full_rows), header + "\n".join(compact_rows)
 
