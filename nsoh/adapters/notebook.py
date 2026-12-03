@@ -364,14 +364,19 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
     # Resolve Jupyter through the interpreter running NSOH. On Windows, the
     # console-script shim may be absent from PATH even when the package is
     # installed in the active virtual environment.
-    if importlib.util.find_spec("jupyter") is None:
+    missing = [
+        name for name in ("jupyter", "nbconvert")
+        if importlib.util.find_spec(name) is None
+    ]
+    if missing:
         return AdapterResult(
             False,
-            "NOT RUN - Jupyter is not installed in NSOH's active Python environment",
+            "NOT RUN - Jupyter notebook execution dependencies are missing from NSOH's active Python environment",
             diagnostics=[
                 f"Active interpreter: {sys.executable}",
-                "Install notebook execution support with: python -m pip install \".[notebook]\"",
-                "Then ensure the notebook's kernel is installed (for Python: python -m ipykernel install --user --name python3 --display-name \"Python 3\").",
+                f"Missing modules: {', '.join(missing)}",
+                f"Install notebook execution support with: \"{sys.executable}\" -m pip install \".[notebook]\"",
+                f"For Python notebooks, register this interpreter as a kernel with: \"{sys.executable}\" -m ipykernel install --user --name python3 --display-name \"Python 3\"",
             ],
         )
     with tempfile.TemporaryDirectory(prefix=".nsoh-notebook-", dir=str(cwd)) as td:
