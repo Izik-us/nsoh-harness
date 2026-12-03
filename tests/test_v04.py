@@ -165,7 +165,11 @@ def test_policy_and_sufficiency():
     assert classify_task("say ok").readonly and not classify_task("say ok").needs
     assert classify_task("inspect the source and use the stored result").readonly
     assert classify_task("look at f").readonly
+    assert classify_task("what is add?").readonly
+    assert classify_task("what does add do?").readonly
     assert classify_task("add a method").name == "edit"
+    assert classify_task("please add a cell").name == "edit"
+    assert classify_task("I need to add a cell").name == "edit"
     assert "probe" in classify_task("fix the gradient instability").needs
     s = Sufficiency(classify_task("add a method"))
     assert "target source read" not in s.block().split("missing")[0]
