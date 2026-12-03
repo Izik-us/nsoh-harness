@@ -374,7 +374,7 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
             "NOT RUN - Jupyter notebook execution dependencies are missing from NSOH's active Python environment",
             diagnostics=[
                 f"Active interpreter: {sys.executable}",
-                f"Missing modules: {', '.join(missing)}",
+                f"Missing Jupyter modules: {', '.join(missing)}",
                 f"Install notebook execution support with: \"{sys.executable}\" -m pip install \".[notebook]\"",
                 f"For Python notebooks, register this interpreter as a kernel with: \"{sys.executable}\" -m ipykernel install --user --name python3 --display-name \"Python 3\"",
             ],
