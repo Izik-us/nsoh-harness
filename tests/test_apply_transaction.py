@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
+from nsoh.patches import PatchEntry, PatchStore
 from nsoh.patching.sandbox import apply_patch_to_repo
 
 
@@ -116,3 +118,23 @@ def test_apply_patch_deletes_crlf_file_in_plain_directory(tmp_path):
 
     assert ok, message
     assert not target.exists()
+
+
+def test_patch_store_preflight_accepts_lf_patch_for_crlf_target(tmp_path):
+    target = tmp_path / "app.py"
+    target.write_bytes(b"value = 1\r\n")
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 1\n"
+        "+value = 2\n"
+    )
+    store = PatchStore(SimpleNamespace(repo=tmp_path, state_dir=tmp_path))
+    entry = PatchEntry("crlf-check", "run", "CRLF preflight", patch, 0.0)
+
+    ok, message = store.check(entry)
+
+    assert ok, message
+    assert target.read_bytes() == b"value = 1\r\n"
