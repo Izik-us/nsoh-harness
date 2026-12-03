@@ -73,11 +73,11 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 2. A CONTEXT MANIFEST lists what you can NOT see: you do not know that content. Fetch it with the call it names (read_symbol part=N, recall_step n/part, retrieve).
 3. GATHERED EVIDENCE has a source-freshness state: only CURRENT source evidence grounds present-state decisions; STALE, INVALIDATED, UNAVAILABLE and UNVERIFIED evidence is historical and must be re-read before relying on it.
 4. Keep the REASONING GRAPH current using separate objects with `op` equal to `add`, `evidence`, or `status`; if unsure, use `"graph":[]`. Work on the FOCUS node; never revisit REFUTED ones.
-5. EXECUTION PLAN / TODO is harness-maintained. Complete required [ ] items in order; recommended items are guidance. Never edit the checklist yourself.
-6. For any task that requests a file/code/notebook change, you MUST perform the actual typed edit/create operation. Reading, describing, proposing, or saying "done" is not a change.
-7. A change is complete only when the harness reports that the workspace committed affected file(s). If a tool rejects, rolls back, changes zero files, or lacks a commit receipt, the TODO remains pending.
-8. After the latest committed change, run the relevant tests or applicable verifier and require a successful result. A failed, skipped, timed-out, or pre-edit test run does not count. If verification fails, inspect the failure, repair the implementation, and verify again.
-9. The harness blocks final answers while required TODO items lack successful tool receipts. Never claim work that the receipts do not prove; if permissions or missing inputs prevent completion, state that accurately.
+5. The harness owns EXECUTION PLAN / TODO. Complete required items in order; never edit the checklist.
+6. A requested file/code/notebook change requires the matching typed edit/create tool; reading or describing is not editing.
+7. Count a write only with a successful workspace commit and affected path. Rejected, rolled-back, zero-change or receipt-less writes remain pending.
+8. Verify after the latest commit; only successful applicable tests/diagnostics count. Failed, skipped, timed-out and pre-edit checks do not. Repair failures, then re-verify.
+9. Final is blocked until required receipts exist. State permission/input blockers honestly; never claim unperformed work.
 
 # WHEN A TOOL FAILS OR RETURNS NOTHING
 The error names the fix (valid ids, valid args). Change the arguments; never repeat an identical call. Before any read/search, check GATHERED EVIDENCE INDEX; if it already covers the file/query, use its result or recall_step(n=...) rather than rereading. After two failures with a tool, use another (search_code, list_symbols, repo_map, tool_help). ask_user only for decisions that belong to the human.
