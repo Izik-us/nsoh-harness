@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -286,7 +287,8 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
 
 
 def replace_cell(path: Path, text: str, index: int | None, source: str,
-                 cell_id: str | None = None, expected_source: str | None = None) -> AdapterResult:
+                 cell_id: str | None = None, expected_source: str | None = None,
+                 expected_source_sha256: str | None = None) -> AdapterResult:
     parsed = parse_notebook(path, text)
     if not parsed.ok:
         return parsed
@@ -320,9 +322,18 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
             "a cell_id or cell_index is required; if omitted, exact expected_source must uniquely identify one cell"
         ])
     current = _cell_source(doc["cells"][target])
-    if expected_source is not None and current != expected_source:
+    if expected_source_sha256 is not None:
+        if (not isinstance(expected_source_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", expected_source_sha256)):
+            return AdapterResult(False, diagnostics=["expected_source_sha256 must be a lowercase SHA-256 digest"])
+        actual_digest = hashlib.sha256(current.encode("utf-8")).hexdigest()
+        if actual_digest != expected_source_sha256:
+            return AdapterResult(False, diagnostics=[
+                f"stale notebook cell {target}: the current cell source fingerprint does not match the read receipt; re-read this cell before editing"
+            ])
+    elif expected_source is not None and current != expected_source:
         return AdapterResult(False, diagnostics=[
-            f"cell {target} changed since it was read; re-read the notebook cell before editing"
+            f"stale notebook cell {target}: exact source no longer matches; re-read this cell before editing"
         ])
     cell = doc["cells"][target]
     cell["source"] = source
@@ -397,6 +408,14 @@ class NotebookAdapter(LanguageAdapter):
 
     def edit(self, path: Path, operation: dict) -> AdapterResult:
         try:
+            text = Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            return AdapterResult(False, diagnostics=[f"cannot read notebook for editing: {exc}"])
+        return self.edit_from_text(path, text, operation)
+
+    def edit_from_text(self, path: Path, text: str, operation: dict) -> AdapterResult:
+        """Edit the exact notebook snapshot supplied by the caller, avoiding a second disk read."""
+        try:
             raw_index = operation.get("cell_index")
             if raw_index is not None and (isinstance(raw_index, bool) or not isinstance(raw_index, int)):
                 return AdapterResult(False, diagnostics=["cell_index must be a zero-based integer"])
@@ -404,16 +423,21 @@ class NotebookAdapter(LanguageAdapter):
             cell_id = operation.get("cell_id")
             source = operation["source"]
             expected_source = operation.get("expected_source")
+            expected_source_sha256 = operation.get("expected_source_sha256")
             if not isinstance(source, str):
                 return AdapterResult(False, diagnostics=["cell source must be a string"])
             if expected_source is not None and not isinstance(expected_source, str):
                 return AdapterResult(False, diagnostics=["expected cell source must be a string"])
+            if expected_source_sha256 is not None and not isinstance(expected_source_sha256, str):
+                return AdapterResult(False, diagnostics=["expected_source_sha256 must be a string"])
+            if expected_source is not None and expected_source_sha256 is not None:
+                return AdapterResult(False, diagnostics=["provide a read receipt fingerprint, not both source guards"])
             if index is not None and cell_id:
                 return AdapterResult(False, diagnostics=["select a cell by index OR id, not both"])
-            text = Path(path).read_text(encoding="utf-8")
-        except (KeyError, TypeError, ValueError, OSError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
             return AdapterResult(False, diagnostics=[f"invalid notebook edit: {exc}"])
-        return replace_cell(Path(path), text, index, source, cell_id, expected_source)
+        return replace_cell(Path(path), text, index, source, cell_id,
+                            expected_source, expected_source_sha256)
 
     def symbols(self, path: Path, text: str) -> list[SymbolMetadata]:
         parsed = parse_notebook(path, text)
