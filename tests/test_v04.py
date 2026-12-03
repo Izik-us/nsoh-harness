@@ -454,7 +454,7 @@ def test_notebook_selector_context_drops_consumed_stale_receipt():
     receipt = "a" * 32
     read = SimpleNamespace(
         n=4, tool="read_notebook", ok=True, args={"path": "Lab.ipynb"},
-        obs="\\n".join([
+        obs="\n".join([
             "========== CELL 2 BEGIN ==========",
             "CELL_INDEX: 2",
             "CELL_ID: target",
@@ -468,6 +468,8 @@ def test_notebook_selector_context_drops_consumed_stale_receipt():
             "========== CELL 2 END ==========",
         ]),
     )
+    context = _notebook_selector_context([read])
+    assert context is not None and f"CELL_READ_RECEIPT={receipt}" in context[0]
     stale = SimpleNamespace(
         n=5, tool="edit_notebook_cell", ok=False,
         args={"path": "Lab.ipynb", "read_receipt": receipt},
