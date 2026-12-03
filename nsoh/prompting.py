@@ -124,7 +124,12 @@ def render_tools(reg, toolbook=None, with_examples: bool = True) -> str:
             if with_examples and n in CORE_EXAMPLES:
                 args = toolbook.example(n) if toolbook is not None else EXAMPLES.get(n, {})
                 ex = "  e.g. " + json.dumps(args or EXAMPLES.get(n, {}), ensure_ascii=False)[:150]
-            rows.append("  " + t.spec() + ex)
+            spec = t.spec()
+            if not with_examples:
+                # Small context windows retain exact callable signatures and
+                # phase grouping, but omit verbose prose descriptions/examples.
+                spec = spec.split(" — ", 1)[0]
+            rows.append("  " + spec + ex)
     rest = [n for n in reg.names() if n not in seen]
     if rest:
         rows.append("[OTHER]")
