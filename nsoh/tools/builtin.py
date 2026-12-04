@@ -21,7 +21,7 @@ from ..textio import read_file as read_tf, read_text
 from ..permissions import is_readonly
 from ..sensitive import is_sensitive_path
 from ..isolation import capability
-from ..input_broker import run_interactive_python
+from ..input_broker import InputBroker, run_interactive_python
 from ..util import run
 from ..verify.traceback import compress_output
 from .registry import Registry, Tool, ToolContext, ToolResult
@@ -63,6 +63,15 @@ def _noted(note: str, res: ToolResult) -> ToolResult:
         if res.display is not None:
             res.display = note + "\n" + res.display
     return res
+
+
+def _input_broker(ctx: ToolContext, code: str = "") -> InputBroker:
+    task = ""
+    session = getattr(ctx, "session", None)
+    if session is not None and getattr(session, "turns", None):
+        task = str(session.turns[-1].get("task", ""))
+    return InputBroker(ask=getattr(ctx, "ask", None), llm=getattr(ctx, "llm", None),
+                       task=task, code=code, emit=getattr(ctx, "emit", None))
 
 
 def search_code(a, ctx):
@@ -303,8 +312,14 @@ def run_tests(a, ctx):
     if not authorized:
         return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
     extra = ["-k", str(a["k"])] if a.get("k") else []
-    rc, out = run([sys.executable, "-m", "pytest", "-x", "-q", "--no-header", "-p", "no:cacheprovider", "-rfE", *extra, "--", *paths],
-                  ctx.ws.sb.path, ctx.cfg.test_timeout, env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"})
+    test_args = [sys.executable.replace("\\", "/"), "-m", "pytest", "-x", "-q", "--no-header",
+                 "-p", "no:cacheprovider", "-rfE", *extra, "--", *paths]
+    test_command = shlex.join(test_args)
+    broker = _input_broker(ctx, test_command)
+    execution = run_shell(test_command, ctx.ws.sb.path, ctx.cfg.test_timeout,
+                          env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
+                          input_handler=lambda prompt: broker.resolve(prompt, source="pytest"), isolate=False)
+    rc, out = execution.rc, execution.output
     if rc == 0:
         status = "PASSED"
     elif rc == 5:
@@ -324,18 +339,16 @@ def python_eval(a, ctx):
     authorized, reason = ctx.perms.authorize("python_eval", f"python -c {a['code']}", "sandbox")
     if not authorized:
         return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
-    task = ""
-    if ctx.session is not None and getattr(ctx.session, "turns", None):
-        task = str(ctx.session.turns[-1].get("task", ""))
-    interactive = run_interactive_python(
+    broker = _input_broker(ctx, a["code"])
+    execution = run_interactive_python(
         a["code"], ctx.ws.sb.path, timeout=60,
         env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
-        ask=ctx.ask, llm=ctx.llm, task=task, emit=ctx.emit,
+        broker=broker,
     )
-    rc, out = interactive.returncode, interactive.output
+    rc, out = execution.returncode, execution.output
     output = out.strip() or "(no output)"
-    if interactive.input_count:
-        output += f"\n[input broker] serviced {interactive.input_count} live input request(s)"
+    if execution.input_count:
+        output += f"\n[input broker] serviced {execution.input_count} live input request(s)"
     if rc != 0:
         changed = ctx.ws.sb.changed_files()
         ctx.ws.sb.reset()
@@ -359,7 +372,6 @@ def python_eval(a, ctx):
     return ToolResult(True, output + note,
                       [(f"Python created or modified {', '.join(files)}", files)],
                       display=output + note, mutated=True)
-
 
 def create_notebook_tool(a, ctx):
     """Create a new validated .ipynb file through the normal sandbox verification pipeline."""
@@ -532,7 +544,10 @@ def shell(a, ctx):
     cwd = ctx.ws.sb.path if where == "sandbox" else ctx.cfg.repo
     timeout = max(1, min(int(a.get("timeout", ctx.cfg.shell_timeout)), 1800))
     live = ctx.emit is not None
-    res = run_shell(cmd, cwd, timeout, env={"PYTHONPATH": str(cwd)}, on_line=(lambda l: ctx.emit("output", {"line": l})) if live else None)
+    broker = _input_broker(ctx, cmd)
+    res = run_shell(cmd, cwd, timeout, env={"PYTHONPATH": str(cwd)},
+                    on_line=(lambda l: ctx.emit("output", {"line": l})) if live else None,
+                    input_handler=lambda prompt: broker.resolve(prompt, source="shell command"))
     ro = is_readonly(cmd, where)
     note, ok_all = "", res.rc == 0
     if not ro and where == "sandbox":
@@ -780,7 +795,8 @@ def execute_language(a, ctx):
     root = ctx.ws.sb.path
 
     def quote(value):
-        return subprocess.list2cmdline([str(value)]) if os.name == "nt" else shlex.quote(str(value))
+        # run_shell tokenizes with POSIX shlex on every platform.
+        return shlex.quote(str(value).replace("\\", "/"))
 
     language = adapter.language
     if language == "javascript":
@@ -803,7 +819,9 @@ def execute_language(a, ctx):
             built = run_shell(compile_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
             if built.rc != 0:
                 return ToolResult(False, f"[{language}] compile failed\n{built.output}", mutated=False)
-            result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+            broker = _input_broker(ctx, read_text(path))
+            result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"},
+                               input_handler=lambda prompt: broker.resolve(prompt, source=language))
             iso = capability()
             return ToolResult(result.rc == 0,
                 f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
@@ -824,7 +842,9 @@ def execute_language(a, ctx):
     authorized, reason = ctx.perms.authorize("execute_language", f"{language} execute {rel}", "sandbox")
     if not authorized:
         return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
-    result = run_shell(command, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+    broker = _input_broker(ctx, read_text(path))
+    result = run_shell(command, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"},
+                       input_handler=lambda prompt: broker.resolve(prompt, source=language))
     iso = capability()
     return ToolResult(result.rc == 0,
         f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
@@ -850,7 +870,14 @@ def execute_notebook_tool(a, ctx):
         return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
     timeout = max(1, min(int(a.get("timeout", 600)), 3600))
     input_values = a.get("input_values")
-    result = execute_notebook(path, ctx.ws.sb.path, timeout, input_values=input_values)
+    if input_values is None:
+        broker = _input_broker(ctx, read_text(path))
+        input_handler = lambda prompt, secret=False: broker.resolve(
+            prompt, secret=secret, source="Jupyter notebook")
+        result = execute_notebook(path, ctx.ws.sb.path, timeout, input_handler=input_handler)
+    else:
+        # Explicit values remain supported for deterministic/non-interactive runs.
+        result = execute_notebook(path, ctx.ws.sb.path, timeout, input_values=input_values)
     status = "PASSED" if result.ok else ("NOT RUN" if "NOT RUN" in result.output else "FAILED")
     if result.output:
         output = (result.output if result.output.startswith(("PASSED -", "NOT RUN -", "FAILED -"))
@@ -941,9 +968,9 @@ BUILTIN = [
     T("retrieve", "structured RAG: typed retrieval plan -> symbol cards", {"symbols": (A, False, "exact identifiers"), "queries": (A, False, "keyword queries"), "expand": (A, False, "[{symbol, rel: callers|callees|tests|siblings}]")}, retrieve),
     T("list_dir", "directory tree", {"path": (S, False, "relative dir, default ."), "depth": (I, False, "levels, default 2")}, list_dir),
     T("find_files", "find files by glob or name fragment", {"pattern": (S, True, "e.g. *.yaml or evoformer")}, find_files),
-    T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
+    T("run_tests", "run pytest on paths inside the sandbox; flushed runtime prompts are brokered when unambiguous or routed to the user (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox; live input() and getpass.getpass() prompts are brokered to the agent when safe or to the user otherwise (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
-    T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission). Calls to input() are answered from input_values in order; without enough values execution stops with NOT RUN and asks for values", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600"), "input_values": (A, False, "strings supplied to successive input() prompts in notebook execution order")}, execute_notebook_tool, readonly=False, param_schemas={"input_values": {"type": "array", "maxItems": 100, "items": {"type": "string", "maxLength": 4096}}}),
+    T("execute_notebook", "execute a Jupyter notebook in a live kernel; input() uses the Jupyter stdin protocol and is brokered when safe or routed to the user. Optional input_values supports deterministic runs (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600"), "input_values": (A, False, "strings supplied to successive input() prompts in notebook execution order")}, execute_notebook_tool, readonly=False, param_schemas={"input_values": {"type": "array", "maxItems": 100, "items": {"type": "string", "maxLength": 4096}}}),
     T("create_notebook", "create a validated Python Jupyter notebook from optional initial cells; code cells start unexecuted; refuses overwrites",
       {"path": (S, True, "new relative .ipynb path"), "cells": (A, False, "array of {cell_type, source, optional metadata}")},
       create_notebook_tool, readonly=False,
@@ -957,8 +984,8 @@ BUILTIN = [
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
     T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
-    T("execute_language", "execute JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox through NSOH's permission and isolation-aware shell (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
-    T("shell", "run a shell command (like a terminal). where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
+    T("execute_language", "execute JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox; flushed runtime prompts are brokered when detectable (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
+    T("shell", "run a shell command (like a terminal) with brokered, flushed input prompts. where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
       {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 120")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),
     T("edit", "apply search/replace edits to ordinary text files only; use edit_notebook_cell for .ipynb; changes are verified and committed or rolled back",

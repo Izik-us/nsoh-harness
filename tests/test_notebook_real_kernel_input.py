@@ -79,3 +79,29 @@ def test_bootstrap_hooks_the_kernel_raw_input_not_just_builtins():
         assert builtins.input("p? ") == "1"
     finally:
         builtins.input = original
+
+
+@needs_kernel
+@pytest.mark.skipif(not _kernel_available(), reason="python3 kernelspec not installed")
+def test_live_kernel_input_is_brokered_across_cells_and_password_is_human_only(tmp_path):
+    nb = _write(
+        tmp_path,
+        'product = input("Product name? ")\nprint("PRODUCT=" + product)',
+        'version = input("Version? ")\nprint("RESULT=" + product + ":" + version)',
+        'import getpass\nsecret = getpass.getpass("Password: ")\nprint("received")',
+    )
+    prompts = []
+
+    def answer(prompt, secret=False):
+        prompts.append((prompt, secret))
+        return ["CHIMERA", "Mk5", "top-secret"][len(prompts) - 1]
+
+    res = execute_notebook(nb, tmp_path, 120, input_handler=answer)
+    assert res.ok, (res.diagnostics, res.output)
+    assert prompts == [("Product name? ", False), ("Version? ", False), ("Password: ", True)]
+    stream = _stdout(type("Result", (), {"data": res.data})())
+    assert "PRODUCT=CHIMERA" in stream
+    assert "RESULT=CHIMERA:Mk5" in stream
+    assert "top-secret" not in stream
+    original = json.loads(nb.read_text(encoding="utf-8"))
+    assert all(not cell.get("outputs") for cell in original["cells"])

@@ -415,7 +415,9 @@ def test_code_execution_tools_require_permission(toy, monkeypatch):
     from nsoh.input_broker import InteractiveResult
     monkeypatch.setattr(builtin, "run_interactive_python",
                         lambda *args, **kwargs: calls.append(args) or InteractiveResult(0, "ran"))
-    monkeypatch.setattr(builtin, "run", lambda *args, **kwargs: calls.append(args) or (0, "ran"))
+    from nsoh.shell import ShellResult
+    monkeypatch.setattr(builtin, "run_shell",
+                        lambda *args, **kwargs: calls.append(args) or ShellResult(0, "ran", 0.0))
     py = reg.call("python_eval", {"code": "print('ran')"}, ctx)
     tests = reg.call("run_tests", {"paths": ["tests"]}, ctx)
     assert not py.ok and "NOT RUN" in py.output

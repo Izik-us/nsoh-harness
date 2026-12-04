@@ -114,7 +114,9 @@ def test_pytest_exit_five_is_skipped_and_does_not_pass(toy, monkeypatch):
     test_file.write_text("# no tests collected\n", encoding="utf-8")
     ctx = VerifyContext(c, sb, idx, g, Constitution(),
                         {"tests/test_empty_collection.py": (None, "# no tests collected\n")}, {"tests/test_empty_collection.py"})
-    monkeypatch.setattr(checks, "run", lambda *args, **kwargs: (5, "no tests collected"))
+    from nsoh.shell import ShellResult
+    monkeypatch.setattr(checks, "run_shell",
+                        lambda *args, **kwargs: ShellResult(5, "no tests collected", 0.0))
     verdict = TestVerifier().run(ctx)
     assert verdict.status == "SKIPPED" and verdict.skipped
     assert not all_blocking_ok([verdict])
@@ -134,3 +136,28 @@ def test_search_ranks_by_identifier(toy):
     c, sb, idx, g = env(toy)
     top = Searcher(idx).query("compute the mean of a list", 3)
     assert top[0][0] == "pkg/core.py::Calculator.mean"
+
+
+def test_test_verifier_uses_shared_input_broker_for_runtime_prompts(toy, monkeypatch):
+    from nsoh.input_broker import InputBroker
+    from nsoh.shell import ShellResult
+
+    c, sb, idx, g = env(toy)
+    test_file = sb.path / "tests" / "test_prompt.py"
+    test_file.write_text("def test_placeholder():\n    assert True\n", encoding="utf-8")
+    prompts = []
+    broker = InputBroker(ask=lambda prompt, options: prompts.append(prompt) or "approved")
+
+    def fake_shell(command, cwd, timeout, env=None, input_handler=None, **kwargs):
+        assert input_handler is not None
+        assert input_handler("Enter test fixture value: ") == "approved"
+        return ShellResult(0, "1 passed", 0.0)
+
+    monkeypatch.setattr(checks, "run_shell", fake_shell)
+    ctx = VerifyContext(c, sb, idx, g, Constitution(),
+                        {"tests/test_prompt.py": (None, test_file.read_text())},
+                        {"tests/test_prompt.py"}, input_broker=broker)
+    verdict = TestVerifier().run(ctx)
+    assert verdict.ok and prompts == ["Enter test fixture value: "]
+    idx.close()
+    sb.cleanup()

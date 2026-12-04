@@ -42,6 +42,7 @@ class VerifyContext:
     allowed_files: set = field(default_factory=set)
     allow_removals: bool = False
     cache: dict = field(default_factory=dict)
+    input_broker: Any = None           # shared runtime input resolver; absent in headless contexts
 
     @property
     def root(self) -> Path:

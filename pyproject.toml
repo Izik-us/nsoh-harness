@@ -11,7 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
-notebook = ["jupyter>=1.0", "nbconvert>=7.0", "ipykernel>=6.0"]
+notebook = ["jupyter>=1.0", "nbconvert>=7.0", "nbclient>=0.8", "nbformat>=5.9", "jupyter_client>=8.0", "ipykernel>=6.0"]
 
 [project.scripts]
 nsoh = "nsoh.cli:main"

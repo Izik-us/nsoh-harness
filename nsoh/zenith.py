@@ -16,6 +16,7 @@ from .textio import write_patch
 from .util import run
 from .verify.base import Pipeline, VerifyContext
 from .verify.checks import default_verifiers
+from .input_broker import InputBroker
 
 
 class CodexEngine:
@@ -45,7 +46,10 @@ class CodexEngine:
             rc, out = run(["git", "-c", "core.quotepath=false", "apply", pname], sb.path)
             if rc != 0:
                 return {"approved": False, "reason": f"patch does not apply: {out[:300]}", "verdicts": []}
-            ctx = VerifyContext(self.cfg, sb, idx, g, self.con, sb.changes(), set())
+            changes = sb.changes()
+            verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
+            broker = InputBroker(llm=self.llm, task="Validate the supplied patch", code=verification_code)
+            ctx = VerifyContext(self.cfg, sb, idx, g, self.con, changes, set(), input_broker=broker)
             verdicts = Pipeline(default_verifiers()).run(ctx, fail_fast=False)
             bad = [v for v in verdicts if v.failed and v.blocking]
             return {"approved": not bad, "reason": "; ".join(f"{v.name}: {v.summary}" for v in bad) or "all blocking verifiers passed",

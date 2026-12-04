@@ -26,6 +26,7 @@ from ..textio import write_text
 from ..util import clip, sha1
 from ..verify.base import Pipeline, Verdict, VerifyContext, all_blocking_ok, score
 from ..verify.checks import default_verifiers
+from ..input_broker import InputBroker
 from .decompose import Decomposer
 from .prompts import localize_messages, propose_messages, repair_messages
 from .report import RunReport
@@ -202,8 +203,11 @@ class Orchestrator:
         else:
             changes = sb.changes()
             allowed = set(state.allowed_files) | (state.pack.files if state.widen else set())
+            verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
+            broker = InputBroker(llm=self.llm, task=state.subtask.goal, code=verification_code)
             ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, allowed,
-                                allow_removals="remov" in state.subtask.goal.lower() or "delet" in state.subtask.goal.lower())
+                                allow_removals="remov" in state.subtask.goal.lower() or "delet" in state.subtask.goal.lower(),
+                                input_broker=broker)
             verdicts = self.pipeline.run(ctx)
             diff = sb.diff()
         touched = frozenset(f"{f}::{q}" for f, (o, nw) in changes.items() if f.endswith(".py")
