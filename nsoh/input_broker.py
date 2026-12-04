@@ -223,7 +223,9 @@ def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None =
                 if answer is None:
                     proc.stdin.close()
                     proc.kill()
-                    output.append(f"\nINPUT REQUIRED but no answer was provided: {prompt}")
+                    reason = ("no interactive user channel is available" if broker.ask is None
+                              else "the input request was cancelled or unanswered")
+                    output.append(f"\nINPUT REQUIRED ({reason}): {prompt}")
                     returncode = 125
                     break
                 proc.stdin.write((answer + "\n").encode("utf-8"))
