@@ -339,18 +339,16 @@ def python_eval(a, ctx):
     authorized, reason = ctx.perms.authorize("python_eval", f"python -c {a['code']}", "sandbox")
     if not authorized:
         return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
-    task = ""
-    if ctx.session is not None and getattr(ctx.session, "turns", None):
-        task = str(ctx.session.turns[-1].get("task", ""))
-    interactive = run_interactive_python(
+    broker = _input_broker(ctx, a["code"])
+    execution = run_interactive_python(
         a["code"], ctx.ws.sb.path, timeout=60,
         env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
-        ask=ctx.ask, llm=ctx.llm, task=task, emit=ctx.emit,
+        broker=broker,
     )
-    rc, out = interactive.returncode, interactive.output
+    rc, out = execution.returncode, execution.output
     output = out.strip() or "(no output)"
-    if interactive.input_count:
-        output += f"\n[input broker] serviced {interactive.input_count} live input request(s)"
+    if execution.input_count:
+        output += f"\n[input broker] serviced {execution.input_count} live input request(s)"
     if rc != 0:
         changed = ctx.ws.sb.changed_files()
         ctx.ws.sb.reset()
@@ -374,7 +372,6 @@ def python_eval(a, ctx):
     return ToolResult(True, output + note,
                       [(f"Python created or modified {', '.join(files)}", files)],
                       display=output + note, mutated=True)
-
 
 def create_notebook_tool(a, ctx):
     """Create a new validated .ipynb file through the normal sandbox verification pipeline."""
@@ -547,7 +544,10 @@ def shell(a, ctx):
     cwd = ctx.ws.sb.path if where == "sandbox" else ctx.cfg.repo
     timeout = max(1, min(int(a.get("timeout", ctx.cfg.shell_timeout)), 1800))
     live = ctx.emit is not None
-    res = run_shell(cmd, cwd, timeout, env={"PYTHONPATH": str(cwd)}, on_line=(lambda l: ctx.emit("output", {"line": l})) if live else None)
+    broker = _input_broker(ctx, cmd)
+    res = run_shell(cmd, cwd, timeout, env={"PYTHONPATH": str(cwd)},
+                    on_line=(lambda l: ctx.emit("output", {"line": l})) if live else None,
+                    input_handler=lambda prompt: broker.resolve(prompt, source="shell command"))
     ro = is_readonly(cmd, where)
     note, ok_all = "", res.rc == 0
     if not ro and where == "sandbox":
@@ -818,7 +818,9 @@ def execute_language(a, ctx):
             built = run_shell(compile_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
             if built.rc != 0:
                 return ToolResult(False, f"[{language}] compile failed\n{built.output}", mutated=False)
-            result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+            broker = _input_broker(ctx, read_text(path))
+            result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"},
+                               input_handler=lambda prompt: broker.resolve(prompt, source=language))
             iso = capability()
             return ToolResult(result.rc == 0,
                 f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
@@ -839,7 +841,9 @@ def execute_language(a, ctx):
     authorized, reason = ctx.perms.authorize("execute_language", f"{language} execute {rel}", "sandbox")
     if not authorized:
         return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
-    result = run_shell(command, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
+    broker = _input_broker(ctx, read_text(path))
+    result = run_shell(command, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"},
+                       input_handler=lambda prompt: broker.resolve(prompt, source=language))
     iso = capability()
     return ToolResult(result.rc == 0,
         f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
@@ -865,7 +869,14 @@ def execute_notebook_tool(a, ctx):
         return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
     timeout = max(1, min(int(a.get("timeout", 600)), 3600))
     input_values = a.get("input_values")
-    result = execute_notebook(path, ctx.ws.sb.path, timeout, input_values=input_values)
+    if input_values is None:
+        broker = _input_broker(ctx, read_text(path))
+        input_handler = lambda prompt, secret=False: broker.resolve(
+            prompt, secret=secret, source="Jupyter notebook")
+        result = execute_notebook(path, ctx.ws.sb.path, timeout, input_handler=input_handler)
+    else:
+        # Explicit values remain supported for deterministic/non-interactive runs.
+        result = execute_notebook(path, ctx.ws.sb.path, timeout, input_values=input_values)
     status = "PASSED" if result.ok else ("NOT RUN" if "NOT RUN" in result.output else "FAILED")
     if result.output:
         output = (result.output if result.output.startswith(("PASSED -", "NOT RUN -", "FAILED -"))
