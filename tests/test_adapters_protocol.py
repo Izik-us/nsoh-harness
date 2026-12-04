@@ -1013,3 +1013,108 @@ def test_python_eval_adopts_successful_file_changes_and_rolls_back_failed_execut
         assert "rolled back" in failed.output
     finally:
         ws.close()
+
+
+def test_notebook_execution_supplies_input_values_to_temporary_copy(tmp_path, monkeypatch):
+    import builtins
+    notebook = tmp_path / "Class 1.ipynb"
+    original = {
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{
+            "id": "interactive", "cell_type": "code", "metadata": {},
+            "source": 'temp = int(input("what is the temp currently? "))',
+            "execution_count": None, "outputs": [],
+        }],
+    }
+    notebook.write_text(json.dumps(original), encoding="utf-8")
+    monkeypatch.setattr(
+        "nsoh.adapters.notebook.importlib.util.find_spec",
+        lambda _name: object(),
+    )
+    observed = {}
+
+    def fake_run_shell(command, cwd, timeout):
+        copied = next(Path(cwd).glob(".nsoh-notebook-*/Class 1.ipynb"))
+        prepared = json.loads(copied.read_text(encoding="utf-8"))
+        observed["document"] = prepared
+        bootstrap = prepared["cells"][0]["source"]
+        original_input = builtins.input
+        try:
+            exec(bootstrap, {})
+            observed["first"] = builtins.input("temperature? ")
+            try:
+                builtins.input("next? ")
+            except RuntimeError as exc:
+                observed["exhausted"] = str(exc)
+            else:
+                raise AssertionError("input() unexpectedly accepted a value after the supplied queue was empty")
+        finally:
+            builtins.input = original_input
+        (copied.parent / "executed.ipynb").write_text(
+            json.dumps(prepared), encoding="utf-8"
+        )
+        return SimpleNamespace(output="executed", rc=0, timed_out=False, secs=0.1)
+
+    monkeypatch.setattr("nsoh.adapters.notebook.run_shell", fake_run_shell)
+    result = execute_notebook(notebook, timeout=10, input_values=["303"])
+
+    assert result.ok
+    assert observed["first"] == "303"
+    assert "NSOH_INPUT_REQUIRED" in observed["exhausted"]
+    assert observed["document"]["cells"][1]["source"] == original["cells"][0]["source"]
+    assert json.loads(notebook.read_text(encoding="utf-8")) == original
+
+
+def test_notebook_execution_reports_missing_input_values_as_not_run(tmp_path, monkeypatch):
+    notebook = tmp_path / "interactive.ipynb"
+    notebook.write_text(json.dumps({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{
+            "id": "input-cell", "cell_type": "code", "metadata": {},
+            "source": 'name = input("Your name? ")',
+            "execution_count": None, "outputs": [],
+        }],
+    }), encoding="utf-8")
+    monkeypatch.setattr(
+        "nsoh.adapters.notebook.importlib.util.find_spec",
+        lambda _name: object(),
+    )
+    monkeypatch.setattr(
+        "nsoh.adapters.notebook.run_shell",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            output="Your name? RuntimeError: NSOH_INPUT_REQUIRED: provide one input_values entry",
+            rc=1, timed_out=False, secs=0.1,
+        ),
+    )
+
+    result = execute_notebook(notebook, timeout=10)
+
+    assert not result.ok
+    assert result.output.startswith("NOT RUN -")
+    assert any("input_values" in item for item in result.diagnostics)
+
+
+def test_execute_notebook_tool_forwards_input_values_and_exposes_schema(tmp_path, monkeypatch):
+    notebook = tmp_path / "demo.ipynb"
+    notebook.write_text("{}", encoding="utf-8")
+    observed = {}
+
+    def fake_execute(*args, **kwargs):
+        observed["args"] = args
+        observed["kwargs"] = kwargs
+        return SimpleNamespace(ok=True, output="PASSED - notebook executed", diagnostics=[])
+
+    monkeypatch.setattr("nsoh.adapters.notebook.execute_notebook", fake_execute)
+    ctx = SimpleNamespace(
+        ws=SimpleNamespace(sb=SimpleNamespace(path=tmp_path)),
+        perms=SimpleNamespace(authorize=lambda *_args: (True, "approved")),
+    )
+    result = builtin_tools.execute_notebook_tool(
+        {"path": "demo.ipynb", "input_values": ["303", "yes"]}, ctx
+    )
+
+    assert result.ok
+    assert observed["kwargs"]["input_values"] == ["303", "yes"]
+    schema = default_registry().tools["execute_notebook"].json_schema()["properties"]["input_values"]
+    assert schema["type"] == "array"
+    assert schema["items"]["type"] == "string"
