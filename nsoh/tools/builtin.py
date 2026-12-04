@@ -312,9 +312,9 @@ def run_tests(a, ctx):
     if not authorized:
         return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
     extra = ["-k", str(a["k"])] if a.get("k") else []
-    test_args = [sys.executable, "-m", "pytest", "-x", "-q", "--no-header",
+    test_args = [sys.executable.replace("\\", "/"), "-m", "pytest", "-x", "-q", "--no-header",
                  "-p", "no:cacheprovider", "-rfE", *extra, "--", *paths]
-    test_command = subprocess.list2cmdline(test_args) if os.name == "nt" else shlex.join(test_args)
+    test_command = shlex.join(test_args)
     broker = _input_broker(ctx, test_command)
     execution = run_shell(test_command, ctx.ws.sb.path, ctx.cfg.test_timeout,
                           env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
@@ -795,7 +795,8 @@ def execute_language(a, ctx):
     root = ctx.ws.sb.path
 
     def quote(value):
-        return subprocess.list2cmdline([str(value)]) if os.name == "nt" else shlex.quote(str(value))
+        # run_shell tokenizes with POSIX shlex on every platform.
+        return shlex.quote(str(value).replace("\\", "/"))
 
     language = adapter.language
     if language == "javascript":
