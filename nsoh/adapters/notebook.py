@@ -389,6 +389,82 @@ def _notebook_input_bootstrap(input_values: list[str]) -> str:
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
+def _execute_notebook_live(path: Path, cwd: Path, timeout: int, input_handler, output_limit: int) -> AdapterResult:
+    """Execute with nbclient and service real Jupyter stdin-channel requests."""
+    try:
+        import asyncio
+        import nbformat
+        from nbclient.client import NotebookClient
+        from nbclient.exceptions import CellExecutionComplete
+        from nbclient.util import ensure_async
+        from asyncio import FIRST_COMPLETED
+    except ImportError as exc:
+        return AdapterResult(False, "NOT RUN - live notebook input requires nbclient and nbformat",
+                             diagnostics=[str(exc)])
+
+    class InteractiveNotebookClient(NotebookClient):
+        async def async_start_new_kernel_client(self):
+            client = await super().async_start_new_kernel_client()
+            client.allow_stdin = True
+            return client
+
+        async def _async_poll_output_msg(self, parent_msg_id, cell, cell_index):
+            assert self.kc is not None
+            iopub_task = asyncio.create_task(ensure_async(self.kc.get_iopub_msg(timeout=None)))
+            stdin_task = asyncio.create_task(ensure_async(self.kc.get_stdin_msg(timeout=None)))
+            try:
+                while True:
+                    done, _ = await asyncio.wait((iopub_task, stdin_task), return_when=FIRST_COMPLETED)
+                    if stdin_task in done:
+                        msg = stdin_task.result()
+                        if (msg.get("msg_type") == "input_request"
+                                and msg.get("parent_header", {}).get("msg_id") == parent_msg_id):
+                            content = msg.get("content", {})
+                            prompt = str(content.get("prompt", ""))
+                            secret = bool(content.get("password", False))
+                            answer = input_handler(prompt, secret=secret)
+                            if answer is None:
+                                raise RuntimeError(f"NSOH_INPUT_CANCELLED: {prompt}")
+                            self.kc.input(str(answer))
+                        stdin_task = asyncio.create_task(ensure_async(self.kc.get_stdin_msg(timeout=None)))
+                    if iopub_task in done:
+                        msg = iopub_task.result()
+                        if msg.get("parent_header", {}).get("msg_id") == parent_msg_id:
+                            try:
+                                self.process_message(msg, cell, cell_index)
+                            except CellExecutionComplete:
+                                return
+                        iopub_task = asyncio.create_task(ensure_async(self.kc.get_iopub_msg(timeout=None)))
+            finally:
+                for task in (iopub_task, stdin_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(iopub_task, stdin_task, return_exceptions=True)
+
+    try:
+        notebook = nbformat.read(path, as_version=4)
+        client = InteractiveNotebookClient(
+            notebook, timeout=max(1, min(timeout, 3600)),
+            resources={"metadata": {"path": str(cwd)}}, allow_errors=False,
+        )
+        executed = client.execute(cwd=str(cwd))
+        rendered = nbformat.writes(executed).encode("utf-8")
+        return AdapterResult(True, "PASSED - notebook executed with live input support",
+                             data=rendered[:output_limit])
+    except Exception as exc:
+        detail = f"{type(exc).__name__}: {exc}"
+        if "NSOH_INPUT_CANCELLED:" in detail:
+            return AdapterResult(False, "NOT RUN - notebook execution cancelled while waiting for input",
+                                 diagnostics=[detail])
+        partial = b""
+        try:
+            partial = nbformat.writes(client.nb).encode("utf-8") if "client" in locals() else b""
+        except Exception:
+            pass
+        return AdapterResult(False, "FAILED - live notebook execution failed", detail[:output_limit],
+                             diagnostics=[detail], data=partial[:output_limit] or None)
+
+
 def _inject_notebook_input_handler(notebook_path: Path, input_values: list[str]) -> None:
     """Add an NSOH-only bootstrap cell to the temporary notebook copy."""
     document = json.loads(notebook_path.read_text(encoding="utf-8"))
@@ -415,12 +491,20 @@ def _inject_notebook_input_handler(notebook_path: Path, input_values: list[str])
 
 def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
                      output_limit: int = 20_000,
-                     input_values: list[str] | None = None) -> AdapterResult:
+                     input_values: list[str] | None = None, input_handler=None) -> AdapterResult:
     path = Path(path).resolve()
     cwd = (cwd or path.parent).resolve()
     if not path.is_file():
         return AdapterResult(False, "NOT RUN - notebook does not exist",
                              diagnostics=[str(path)])
+    if input_handler is not None:
+        missing_live = [name for name in ("nbclient", "nbformat", "ipykernel", "jupyter_client")
+                        if importlib.util.find_spec(name) is None]
+        if missing_live:
+            return AdapterResult(False, "NOT RUN - live Jupyter input dependencies are missing",
+                                 diagnostics=["Missing modules: " + ", ".join(missing_live),
+                                               f'Install with: "{sys.executable}" -m pip install ".[notebook]"'])
+        return _execute_notebook_live(path, cwd, timeout, input_handler, output_limit)
     if input_values is None:
         input_values = []
     if (not isinstance(input_values, list) or len(input_values) > 100
@@ -506,8 +590,10 @@ class NotebookAdapter(LanguageAdapter):
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
         return parse_notebook(path, text)
 
-    def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
-        return execute_notebook(path, cwd, timeout)
+    def execute(self, path: Path, cwd: Path, timeout: int = 120, input_handler=None,
+                input_values: list[str] | None = None) -> AdapterResult:
+        return execute_notebook(path, cwd, timeout, input_values=input_values,
+                                input_handler=input_handler)
 
     def edit(self, path: Path, operation: dict) -> AdapterResult:
         try:
