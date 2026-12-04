@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 _PREFIX = "__NSOH_INPUT_REQUEST__:"
-_SECRET = re.compile(r"\b(password|passphrase|secret|api[_ -]?key|access[_ -]?token|credit.?card|cvv)\b", re.I)
+_SECRET = re.compile(r"\b(password|passphrase|secret|pin|api[_ -]?key|access[_ -]?token|credit.?card|cvv)\b", re.I)
 _CONFIRM = re.compile(r"\b(confirm|are you sure|delete|remove|overwrite|format|drop table|proceed|continue|approve|approval|yes/no|y/n)\b", re.I)
 _REDACT = re.compile(r"(?i)(\b(?:api[_ -]?key|password|passwd|secret|access[_ -]?token|refresh[_ -]?token|credential)\b\s*[:=]\s*)([^\s,;]+)")
 _BEARER = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)\S+")
