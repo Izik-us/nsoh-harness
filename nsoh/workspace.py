@@ -17,6 +17,7 @@ from .symbolbook import SymbolBook
 from .toolbook import ToolBook
 from .verify.base import Pipeline, Verdict, VerifyContext, all_blocking_ok
 from .verify.checks import default_verifiers
+from .input_broker import InputBroker
 
 
 class Workspace:
@@ -52,7 +53,10 @@ class Workspace:
             sb.reset()
             return {"ok": False, "verdicts": [Verdict("apply", False, summary=str(e)[:700])], "diff": "", "lines": 0, "files": []}
         changes = sb.changes()
-        ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set())
+        verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
+        broker = InputBroker(llm=self.llm, task=title, code=verification_code)
+        ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set(),
+                            input_broker=broker)
         verdicts = self.pipeline.run(ctx)
         ok = all_blocking_ok(verdicts)
         diff, lines = sb.diff(), sum(changed_line_count(o, n) for o, n in changes.values())
@@ -72,7 +76,10 @@ class Workspace:
         changes = sb.changes()
         if not changes:
             return {"ok": True, "noop": True, "verdicts": [], "diff": "", "lines": 0, "files": []}
-        ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set())
+        verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
+        broker = InputBroker(llm=self.llm, task=title, code=verification_code)
+        ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set(),
+                            input_broker=broker)
         verdicts = self.pipeline.run(ctx)
         ok = all_blocking_ok(verdicts)
         diff, lines, files = sb.diff(), sum(changed_line_count(o, n) for o, n in changes.values()), list(changes)
