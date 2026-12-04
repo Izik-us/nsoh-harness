@@ -99,11 +99,14 @@ class ShellResult:
 
 
 def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_line=None,
-              max_bytes: int = 4_000_000, input_handler=None) -> ShellResult:
+              max_bytes: int = 4_000_000, input_handler=None, isolate: bool = True) -> ShellResult:
     t0 = time.time()
     e = child_env({"PYTHONDONTWRITEBYTECODE": "1", "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb", **(env or {})})
     try:
-        wrapped, isolated = wrap_command(cmd, Path(cwd))
+        if isolate:
+            wrapped, isolated = wrap_command(cmd, Path(cwd))
+        else:
+            wrapped, isolated = cmd, False
         shell_required = _requires_shell(cmd)
         tokens = shlex.split(cmd, posix=True) if not shell_required else []
         if isolated and isinstance(wrapped, list):
