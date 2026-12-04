@@ -18,7 +18,15 @@ from typing import Callable
 
 _PREFIX = "__NSOH_INPUT_REQUEST__:"
 _SECRET = re.compile(r"\b(password|passphrase|secret|api[_ -]?key|access[_ -]?token|credit.?card|cvv)\b", re.I)
-_CONFIRM = re.compile(r"\b(confirm|are you sure|delete|remove|overwrite|format|drop table|proceed)\b", re.I)
+_CONFIRM = re.compile(r"\b(confirm|are you sure|delete|remove|overwrite|format|drop table|proceed|continue|approve|approval|yes/no|y/n)\b", re.I)
+_REDACT = re.compile(r"(?i)(\b(?:api[_ -]?key|password|passwd|secret|access[_ -]?token|refresh[_ -]?token|credential)\b\s*[:=]\s*)([^\s,;]+)")
+_BEARER = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)\S+")
+_HIGH_ENTROPY = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,})\b")
+
+def _redact_context(value: str) -> str:
+    value = _REDACT.sub(r"\1<redacted>", str(value or ""))
+    value = _BEARER.sub(r"\1<redacted>", value)
+    return _HIGH_ENTROPY.sub("<redacted-token>", value)
 
 
 @dataclass
@@ -86,7 +94,7 @@ def _model_answer(llm, prompt: str, task: str, code: str) -> str | None:
             "external facts. If uncertain, choose ask_user. Return the exact input string."
         )},
         {"role": "user", "content": (
-            f"User task:\n{task[-5000:]}\n\nProgram (truncated):\n{code[:8000]}\n\n"
+            f"User task:\n{_redact_context(task[-5000:])}\n\nProgram (truncated):\n{_redact_context(code[:8000])}\n\n"
             f"Program input prompt:\n{prompt}\n\n"
             "Can this be answered safely and unambiguously from the supplied context?"
         )},
@@ -105,15 +113,45 @@ def _model_answer(llm, prompt: str, task: str, code: str) -> str | None:
     return None
 
 
+class InputBroker:
+    """Shared answer policy for Python, Jupyter and terminal execution transports."""
+
+    def __init__(self, *, ask=None, llm=None, task: str = "", code: str = "", emit=None):
+        self.ask, self.llm = ask, llm
+        self.task, self.code, self.emit = str(task or ""), str(code or ""), emit
+        self.input_count = 0
+
+    def resolve(self, prompt: str = "", *, secret: bool = False, source: str = "execution") -> str | None:
+        prompt = str(prompt or "")
+        self.input_count += 1
+        if self.emit:
+            self.emit("input_request", {"prompt": prompt, "request": self.input_count, "source": source})
+        user_only = secret or bool(_SECRET.search(prompt) or _CONFIRM.search(prompt))
+        answer = None if user_only else _model_answer(self.llm, prompt, self.task, self.code)
+        answer_source = "agent" if answer is not None else "user"
+        if answer is None:
+            if self.ask is None:
+                return None
+            try:
+                answer = self.ask(prompt or f"The {source} process needs input.", [])
+            except Exception:
+                return None
+        if answer is not None and self.emit:
+            self.emit("input_response", {"request": self.input_count,
+                                         "source": "user" if user_only else answer_source})
+        return None if answer is None else str(answer)
+
+
 def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None = None,
                            ask: Callable | None = None, llm=None, task: str = "",
-                           emit: Callable | None = None) -> InteractiveResult:
+                           emit: Callable | None = None, broker: InputBroker | None = None) -> InteractiveResult:
     """Run Python while servicing builtins.input() in the same live process.
 
     Secrets and confirmation/destructive prompts are always user-only. If no
     human callback is available, unresolved prompts fail closed instead of
     silently supplying an invented value.
     """
+    broker = broker or InputBroker(ask=ask, llm=llm, task=task, code=code, emit=emit)
     child_env = os.environ.copy()
     if env:
         child_env.update({str(k): str(v) for k, v in env.items()})
@@ -179,44 +217,17 @@ def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None =
                 except (ValueError, TypeError):
                     prompt, secret = "", False
                 input_count += 1
-                if emit:
-                    emit("input_request", {"prompt": prompt, "request": input_count})
-                answer = None
-                # Never ask the model to handle credentials or approve risky actions.
-                user_only = secret or bool(_SECRET.search(prompt) or _CONFIRM.search(prompt))
-                if not user_only:
-                    model_started = time.monotonic()
-                    answer = _model_answer(llm, prompt, task, code)
-                    task_deadline += time.monotonic() - model_started
-                answer_source = "agent" if answer is not None else "user"
-                if answer is None:
-                    if ask is None:
-                        proc.stdin.close()
-                        proc.kill()
-                        output.append(f"\nINPUT REQUIRED but no interactive user channel is available: {prompt}")
-                        returncode = 125
-                        break
-                    try:
-                        wait_started = time.monotonic()
-                        answer = ask(prompt or "The running program needs input.", [])
-                        task_deadline += time.monotonic() - wait_started
-                    except Exception as exc:
-                        proc.stdin.close()
-                        proc.kill()
-                        output.append(f"\nInput request failed: {type(exc).__name__}: {exc}")
-                        returncode = 125
-                        break
-                # Empty strings are valid answers. None means the UI cancelled.
+                wait_started = time.monotonic()
+                answer = broker.resolve(prompt, secret=secret, source="Python")
+                task_deadline += time.monotonic() - wait_started
                 if answer is None:
                     proc.stdin.close()
                     proc.kill()
-                    output.append("\nExecution cancelled while waiting for input.")
+                    output.append(f"\nINPUT REQUIRED but no answer was provided: {prompt}")
                     returncode = 125
                     break
-                proc.stdin.write((str(answer) + "\n").encode("utf-8"))
+                proc.stdin.write((answer + "\n").encode("utf-8"))
                 proc.stdin.flush()
-                if emit:
-                    emit("input_response", {"request": input_count, "source": "user" if user_only else answer_source})
             else:
                 output.append(line)
                 if emit:
