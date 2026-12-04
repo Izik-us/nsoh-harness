@@ -318,7 +318,7 @@ def run_tests(a, ctx):
     broker = _input_broker(ctx, test_command)
     execution = run_shell(test_command, ctx.ws.sb.path, ctx.cfg.test_timeout,
                           env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
-                          input_handler=lambda prompt: broker.resolve(prompt, source="pytest"))
+                          input_handler=lambda prompt: broker.resolve(prompt, source="pytest"), isolate=False)
     rc, out = execution.rc, execution.output
     if rc == 0:
         status = "PASSED"
