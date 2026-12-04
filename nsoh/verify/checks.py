@@ -173,9 +173,9 @@ class TestVerifier(Verifier):
     name, cost = "tests", 2
 
     def _pytest(self, ctx, args):
-        command_args = [sys.executable, "-m", "pytest", "-x", "-q", "--no-header",
+        command_args = [sys.executable.replace("\\", "/"), "-m", "pytest", "-x", "-q", "--no-header",
                         "-p", "no:cacheprovider", "-rfE", *args]
-        command = subprocess.list2cmdline(command_args) if os.name == "nt" else shlex.join(command_args)
+        command = shlex.join(command_args)
         broker = getattr(ctx, "input_broker", None)
         result = run_shell(
             command, ctx.root, ctx.cfg.test_timeout,
@@ -233,7 +233,7 @@ class ContractVerifier(Verifier):
             if cmd and cmd[0] == "python":
                 cmd[0] = sys.executable
             cmd = [str(ctx.cfg.state_dir / t[len(".nsoh/"):]) if t.startswith(".nsoh/") else t for t in cmd]
-            command = subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd)
+            command = shlex.join([str(part).replace("\\", "/") for part in cmd])
             broker = getattr(ctx, "input_broker", None)
             execution = run_shell(
                 command, ctx.root, c.get("timeout", ctx.cfg.contract_timeout),
