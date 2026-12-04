@@ -9,6 +9,7 @@ import shlex
 import shutil
 import threading
 import time
+import queue
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -97,7 +98,8 @@ class ShellResult:
     timed_out: bool = False
 
 
-def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_line=None, max_bytes: int = 4_000_000) -> ShellResult:
+def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_line=None,
+              max_bytes: int = 4_000_000, input_handler=None) -> ShellResult:
     t0 = time.time()
     e = child_env({"PYTHONDONTWRITEBYTECODE": "1", "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb", **(env or {})})
     try:
@@ -105,7 +107,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
         shell_required = _requires_shell(cmd)
         tokens = shlex.split(cmd, posix=True) if not shell_required else []
         if isolated and isinstance(wrapped, list):
-            p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+            p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
         elif os.name == "nt" and _requires_bash_heredoc(cmd):
@@ -174,23 +176,103 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
     timer = threading.Timer(timeout, _kill)
     timer.start()
     buf, size, stream_limit_reported = [], 0, False
+
+    def record(raw):
+        nonlocal size, stream_limit_reported
+        line = scrub(decode_line(raw.rstrip(b"\r\n")))
+        size += len(line.encode("utf-8", errors="replace")) + 1
+        if size <= max_bytes:
+            buf.append(line)
+            if on_line:
+                on_line(line)
+        elif on_line and not stream_limit_reported:
+            on_line(f"…[live output exceeded {max_bytes} bytes; further lines suppressed]")
+            stream_limit_reported = True
+
     try:
-        for raw in iter(p.stdout.readline, b""):
-            line = scrub(decode_line(raw.rstrip(b"\r\n")))
-            size += len(line.encode("utf-8", errors="replace")) + 1
-            if size <= max_bytes:
-                buf.append(line)
-                if on_line:
-                    on_line(line)
-            elif on_line and not stream_limit_reported:
-                on_line(f"…[live output exceeded {max_bytes} bytes; further lines suppressed]")
-                stream_limit_reported = True
+        if input_handler is None:
+            for raw in iter(p.stdout.readline, b""):
+                record(raw)
+        else:
+            # Bytewise reads expose flushed prompts that do not end in a newline.
+            events = queue.Queue()
+            def reader():
+                try:
+                    while True:
+                        chunk = os.read(p.stdout.fileno(), 1)
+                        if not chunk:
+                            break
+                        events.put(chunk)
+                finally:
+                    events.put(None)
+            thread = threading.Thread(target=reader, daemon=True)
+            thread.start()
+            pending = bytearray()
+            eof = False
+            while not eof or p.poll() is None:
+                try:
+                    item = events.get(timeout=0.20)
+                except queue.Empty:
+                    item = b""
+                if item is None:
+                    eof = True
+                elif item:
+                    pending.extend(item)
+                    while b"\n" in pending:
+                        line, _, rest = pending.partition(b"\n")
+                        pending = bytearray(rest)
+                        record(line)
+                    continue
+                if pending:
+                    candidate = pending.decode("utf-8", "replace").strip()
+                    promptish = bool(re.search(
+                        r"(?i)(?:enter|input|provide|type|select|choose|name|value|password|passphrase|continue|confirm|press|option|number|temperature|product).{0,100}[:?]\\s*$",
+                        candidate,
+                    ))
+                    if promptish:
+                        prompt = candidate
+                        record(bytes(pending))
+                        pending.clear()
+                        # Pause the child timeout while the agent/user decides.
+                        timer.cancel()
+                        wait_started = time.monotonic()
+                        try:
+                            answer = input_handler(prompt)
+                        except Exception as exc:
+                            answer = None
+                            record(f"[NSOH input broker error: {type(exc).__name__}: {exc}]".encode())
+                        remaining = max(0.0, timeout - (time.monotonic() - t0) + (time.monotonic() - wait_started))
+                        timer = threading.Timer(remaining, _kill)
+                        timer.start()
+                        if answer is None:
+                            p.stdin.close()
+                            _kill()
+                            record(b"[NSOH input cancelled or unavailable]")
+                            break
+                        try:
+                            p.stdin.write((str(answer) + "\n").encode("utf-8"))
+                            p.stdin.flush()
+                        except (BrokenPipeError, OSError):
+                            record(b"[process closed its input channel before the answer could be delivered]")
+                            _kill()
+                            break
+                    elif eof:
+                        record(bytes(pending))
+                        pending.clear()
+            if pending:
+                record(bytes(pending))
+            thread.join(timeout=1)
         p.wait()
     except KeyboardInterrupt:
         _kill()
         raise
     finally:
         timer.cancel()
+        if p.stdin is not None:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
     out = "\n".join(buf)
     if size > max_bytes:
         out += f"\n…[output exceeded {max_bytes} bytes; the rest was discarded]"
