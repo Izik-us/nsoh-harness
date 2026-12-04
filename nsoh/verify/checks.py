@@ -181,6 +181,7 @@ class TestVerifier(Verifier):
             command, ctx.root, ctx.cfg.test_timeout,
             env={"PYTHONPATH": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"},
             input_handler=(lambda prompt: broker.resolve(prompt, source="verification pytest")) if broker else None,
+            isolate=False,
         )
         return result.rc, result.output
 
@@ -240,6 +241,7 @@ class ContractVerifier(Verifier):
                 env={"PYTHONPATH": os.pathsep.join([str(ctx.root), nsoh_root]),
                      "NSOH_ROOT": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"},
                 input_handler=(lambda prompt: broker.resolve(prompt, source=f"contract {c['name']}")) if broker else None,
+                isolate=False,
             )
             rc, out = execution.rc, execution.output
             if rc == 77:
