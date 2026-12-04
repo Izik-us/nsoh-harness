@@ -107,7 +107,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
         shell_required = _requires_shell(cmd)
         tokens = shlex.split(cmd, posix=True) if not shell_required else []
         if isolated and isinstance(wrapped, list):
-            p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
+            p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
         elif os.name == "nt" and _requires_bash_heredoc(cmd):
@@ -121,7 +121,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                     "and ensure bash.exe is on PATH."
                 )
             p = subprocess.Popen([bash, "--noprofile", "--norc", "-c", cmd], shell=False,
-                                 cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
+                                 cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=False)
         elif shell_required and os.name == "nt" and _requires_windows_shell_expansion(cmd):
@@ -139,7 +139,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                     bindings.append(f"${name} = $env:{key}")
             powershell_command = "; ".join([*bindings, cmd])
             p = subprocess.Popen([powershell, "-NoProfile", "-Command", powershell_command], shell=False,
-                                 cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
+                                 cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=False)
         elif not shell_required and tokens:
@@ -148,19 +148,23 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                                                              "pytest", "pytest.exe", "ruff", "ruff.exe",
                                                              "mypy", "mypy.exe", "pip", "pip.exe"}
             if executable or known:
-                p = subprocess.Popen(tokens, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
+                p = subprocess.Popen(tokens, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      start_new_session=(os.name == "posix"))
             else:
-                p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
+                p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      start_new_session=(os.name == "posix"))
         else:
-            p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
+            p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
     except OSError as ex:
         return ShellResult(127, f"cannot start: {ex}", time.time() - t0)
+    child_stdin = getattr(p, "stdin", None)
+    if input_handler is None and child_stdin is not None:
+        # Closing a pipe delivers EOF without relying on /dev/null being mounted.
+        child_stdin.close()
     killed = {"v": False}
 
     def _kill():
@@ -247,13 +251,18 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                         timer = threading.Timer(remaining, _kill)
                         timer.start()
                         if answer is None:
-                            p.stdin.close()
+                            child_stdin = getattr(p, "stdin", None)
+                            if child_stdin is not None:
+                                child_stdin.close()
                             _kill()
                             record(b"[NSOH input cancelled or unavailable]")
                             break
                         try:
-                            p.stdin.write((str(answer) + "\n").encode("utf-8"))
-                            p.stdin.flush()
+                            child_stdin = getattr(p, "stdin", None)
+                            if child_stdin is None:
+                                raise BrokenPipeError("process has no open stdin channel")
+                            child_stdin.write((str(answer) + "\n").encode("utf-8"))
+                            child_stdin.flush()
                         except (BrokenPipeError, OSError):
                             record(b"[process closed its input channel before the answer could be delivered]")
                             _kill()
@@ -270,9 +279,10 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
         raise
     finally:
         timer.cancel()
-        if p.stdin is not None:
+        child_stdin = getattr(p, "stdin", None)
+        if child_stdin is not None:
             try:
-                p.stdin.close()
+                child_stdin.close()
             except OSError:
                 pass
     out = "\n".join(buf)
