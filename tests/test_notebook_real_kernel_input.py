@@ -83,34 +83,25 @@ def test_bootstrap_hooks_the_kernel_raw_input_not_just_builtins():
 
 @needs_kernel
 @pytest.mark.skipif(not _kernel_available(), reason="python3 kernelspec not installed")
-def test_live_kernel_input_is_brokered_across_cells(tmp_path):
-    nb = _write(tmp_path,
-                'product = input("Product name? ")\nprint("PRODUCT=" + product)',
-                'version = input("Version? ")\nprint("RESULT=" + product + ":" + version)')
+def test_live_kernel_input_is_brokered_across_cells_and_password_is_human_only(tmp_path):
+    nb = _write(
+        tmp_path,
+        'product = input("Product name? ")\nprint("PRODUCT=" + product)',
+        'version = input("Version? ")\nprint("RESULT=" + product + ":" + version)',
+        'import getpass\nsecret = getpass.getpass("Password: ")\nprint("received")',
+    )
     prompts = []
 
     def answer(prompt, secret=False):
         prompts.append((prompt, secret))
-        return "CHIMERA" if len(prompts) == 1 else "Mk5"
+        return ["CHIMERA", "Mk5", "top-secret"][len(prompts) - 1]
 
     res = execute_notebook(nb, tmp_path, 120, input_handler=answer)
     assert res.ok, (res.diagnostics, res.output)
-    assert prompts == [("Product name? ", False), ("Version? ", False)]
+    assert prompts == [("Product name? ", False), ("Version? ", False), ("Password: ", True)]
     stream = _stdout(type("Result", (), {"data": res.data})())
     assert "PRODUCT=CHIMERA" in stream
     assert "RESULT=CHIMERA:Mk5" in stream
+    assert "top-secret" not in stream
     original = json.loads(nb.read_text(encoding="utf-8"))
     assert all(not cell.get("outputs") for cell in original["cells"])
-
-
-@needs_kernel
-@pytest.mark.skipif(not _kernel_available(), reason="python3 kernelspec not installed")
-def test_live_kernel_password_input_is_marked_secret(tmp_path):
-    nb = _write(tmp_path,
-                'import getpass\nsecret = getpass.getpass("Password: ")\nprint("received")')
-    prompts = []
-    res = execute_notebook(nb, tmp_path, 120,
-                           input_handler=lambda prompt, secret=False: prompts.append((prompt, secret)) or "top-secret")
-    assert res.ok, (res.diagnostics, res.output)
-    assert prompts == [("Password: ", True)]
-    assert "top-secret" not in _stdout(type("Result", (), {"data": res.data})())
