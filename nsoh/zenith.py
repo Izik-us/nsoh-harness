@@ -48,7 +48,7 @@ class CodexEngine:
                 return {"approved": False, "reason": f"patch does not apply: {out[:300]}", "verdicts": []}
             changes = sb.changes()
             verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
-            broker = InputBroker(llm=self.llm, task=goal, code=verification_code)
+            broker = InputBroker(llm=self.llm, task="Validate the supplied patch", code=verification_code)
             ctx = VerifyContext(self.cfg, sb, idx, g, self.con, changes, set(), input_broker=broker)
             verdicts = Pipeline(default_verifiers()).run(ctx, fail_fast=False)
             bad = [v for v in verdicts if v.failed and v.blocking]
