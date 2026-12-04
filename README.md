@@ -92,6 +92,7 @@ See `vscode-extension/README.md`: (A) MCP server config, (B) extension with stat
   it has not been loaded into a real VS Code window. There is no webview chat panel and no mid-run cancel yet.
 * Static call resolution drops ambiguous names (e.g. a method defined in 4+ classes), so `impact`/`find_callers` can under-report.
 * `python_eval` and `run_tests` execute code in the sandbox copy (not your tree) but are not security-isolated.
+* `python_eval` brokers live Python `input()` and `getpass.getpass()` calls without restarting the process. The model may answer only when the value is unambiguous from the task and code; secrets and confirmation/destructive prompts are always routed to the human. If no interactive user channel is available, unresolved input fails closed. Direct `sys.stdin` reads and interactive Jupyter kernel input are not covered by this broker yet.
 * Not built yet: symbol-addressed edits / codemods, test-first repro + fault localization, parallel verifier-guided search,
   skill library, LoRA flywheel, `nsoh bench` (history-mined evals).
 

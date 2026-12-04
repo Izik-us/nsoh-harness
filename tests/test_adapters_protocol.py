@@ -992,21 +992,23 @@ def test_python_eval_adopts_successful_file_changes_and_rolls_back_failed_execut
         ctx = ToolContext(ws, None, cfg, perms=Permissions(None, mode="auto"))
         registry = default_registry()
 
-        def successful_run(_args, cwd, _timeout, env=None):
-            (Path(cwd) / "from_python.txt").write_text("created", encoding="utf-8")
-            return 0, "script finished"
+        from nsoh.input_broker import InteractiveResult
 
-        monkeypatch.setattr(builtin_tools, "run", successful_run)
+        def successful_run(_code, cwd, **_kwargs):
+            (Path(cwd) / "from_python.txt").write_text("created", encoding="utf-8")
+            return InteractiveResult(0, "script finished")
+
+        monkeypatch.setattr(builtin_tools, "run_interactive_python", successful_run, raising=False)
         created = registry.call("python_eval", {"code": "create file"}, ctx)
         assert created.ok and created.mutated is True
         assert (ws.sb.path / "from_python.txt").read_text(encoding="utf-8") == "created"
         assert any("from_python.txt" in item for item in created.output.splitlines())
 
-        def failing_run(_args, cwd, _timeout, env=None):
+        def failing_run(_code, cwd, **_kwargs):
             (Path(cwd) / "partial.txt").write_text("must roll back", encoding="utf-8")
-            return 1, "script failed"
+            return InteractiveResult(1, "script failed")
 
-        monkeypatch.setattr(builtin_tools, "run", failing_run)
+        monkeypatch.setattr(builtin_tools, "run_interactive_python", failing_run, raising=False)
         failed = registry.call("python_eval", {"code": "write then fail"}, ctx)
         assert not failed.ok and failed.mutated is False
         assert not (ws.sb.path / "partial.txt").exists()
