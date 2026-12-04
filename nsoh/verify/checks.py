@@ -6,12 +6,15 @@ import os
 import json
 import shutil
 import sys
+import shlex
+import subprocess
 from pathlib import Path
 
 from ..adapters import detect_adapter
 from ..index.symbols import index_source
 from ..patching.edits import changed_line_count, diff_symbols
 from ..util import run
+from ..shell import run_shell
 from .base import Verdict, Verifier
 from .traceback import compress_output, failed_ids
 
@@ -170,8 +173,16 @@ class TestVerifier(Verifier):
     name, cost = "tests", 2
 
     def _pytest(self, ctx, args):
-        return run([sys.executable, "-m", "pytest", "-x", "-q", "--no-header", "-p", "no:cacheprovider", "-rfE", *args],
-                   ctx.root, ctx.cfg.test_timeout, env={"PYTHONPATH": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"})
+        command_args = [sys.executable, "-m", "pytest", "-x", "-q", "--no-header",
+                        "-p", "no:cacheprovider", "-rfE", *args]
+        command = subprocess.list2cmdline(command_args) if os.name == "nt" else shlex.join(command_args)
+        broker = getattr(ctx, "input_broker", None)
+        result = run_shell(
+            command, ctx.root, ctx.cfg.test_timeout,
+            env={"PYTHONPATH": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"},
+            input_handler=(lambda prompt: broker.resolve(prompt, source="verification pytest")) if broker else None,
+        )
+        return result.rc, result.output
 
     def run(self, ctx):
         idx, g = ctx.index, ctx.graph
@@ -222,8 +233,15 @@ class ContractVerifier(Verifier):
             if cmd and cmd[0] == "python":
                 cmd[0] = sys.executable
             cmd = [str(ctx.cfg.state_dir / t[len(".nsoh/"):]) if t.startswith(".nsoh/") else t for t in cmd]
-            rc, out = run(cmd, ctx.root, c.get("timeout", ctx.cfg.contract_timeout),
-                          env={"PYTHONPATH": os.pathsep.join([str(ctx.root), nsoh_root]), "NSOH_ROOT": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"})
+            command = subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd)
+            broker = getattr(ctx, "input_broker", None)
+            execution = run_shell(
+                command, ctx.root, c.get("timeout", ctx.cfg.contract_timeout),
+                env={"PYTHONPATH": os.pathsep.join([str(ctx.root), nsoh_root]),
+                     "NSOH_ROOT": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"},
+                input_handler=(lambda prompt: broker.resolve(prompt, source=f"contract {c['name']}")) if broker else None,
+            )
+            rc, out = execution.rc, execution.output
             if rc == 77:
                 res.append(f"{c['name']}: skipped")
                 if c.get("blocking", True):
