@@ -839,7 +839,8 @@ def execute_notebook_tool(a, ctx):
     if not authorized:
         return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
     timeout = max(1, min(int(a.get("timeout", 600)), 3600))
-    result = execute_notebook(path, ctx.ws.sb.path, timeout)
+    input_values = a.get("input_values")
+    result = execute_notebook(path, ctx.ws.sb.path, timeout, input_values=input_values)
     status = "PASSED" if result.ok else ("NOT RUN" if "NOT RUN" in result.output else "FAILED")
     if result.output:
         output = (result.output if result.output.startswith(("PASSED -", "NOT RUN -", "FAILED -"))
@@ -932,7 +933,7 @@ BUILTIN = [
     T("find_files", "find files by glob or name fragment", {"pattern": (S, True, "e.g. *.yaml or evoformer")}, find_files),
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
     T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
-    T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission)", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600")}, execute_notebook_tool, readonly=False),
+    T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission). Calls to input() are answered from input_values in order; without enough values execution stops with NOT RUN and asks for values", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600"), "input_values": (A, False, "strings supplied to successive input() prompts in notebook execution order")}, execute_notebook_tool, readonly=False, param_schemas={"input_values": {"type": "array", "maxItems": 100, "items": {"type": "string", "maxLength": 4096}}}),
     T("create_notebook", "create a validated Python Jupyter notebook from optional initial cells; code cells start unexecuted; refuses overwrites",
       {"path": (S, True, "new relative .ipynb path"), "cells": (A, False, "array of {cell_type, source, optional metadata}")},
       create_notebook_tool, readonly=False,

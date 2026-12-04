@@ -354,13 +354,59 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
     return AdapterResult(True, data=rendered)
 
 
+def _notebook_input_bootstrap(input_values: list[str]) -> str:
+    """Install deterministic input() handling inside the disposable execution kernel."""
+    encoded = json.dumps(input_values, ensure_ascii=True)
+    return (
+        "import builtins as __nsoh_builtins\n"
+        f"__nsoh_input_values = {encoded}\n"
+        "def __nsoh_input(prompt=''):\n"
+        "    if prompt:\n"
+        "        print(prompt, end='')\n"
+        "    if not __nsoh_input_values:\n"
+        "        raise RuntimeError('NSOH_INPUT_REQUIRED: provide one input_values entry per input() call in execution order')\n"
+        "    return __nsoh_input_values.pop(0)\n"
+        "__nsoh_builtins.input = __nsoh_input\n"
+    )
+
+
+def _inject_notebook_input_handler(notebook_path: Path, input_values: list[str]) -> None:
+    """Add an NSOH-only bootstrap cell to the temporary notebook copy."""
+    document = json.loads(notebook_path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or not isinstance(document.get("cells"), list):
+        raise ValueError("notebook must contain a cells array")
+    used_ids = {
+        cell.get("id") for cell in document["cells"]
+        if isinstance(cell, dict) and isinstance(cell.get("id"), str)
+    }
+    cell_id = uuid.uuid4().hex[:12]
+    while cell_id in used_ids:
+        cell_id = uuid.uuid4().hex[:12]
+    document["cells"].insert(0, {
+        "cell_type": "code",
+        "execution_count": None,
+        "id": cell_id,
+        "metadata": {"tags": ["nsoh-internal"]},
+        "outputs": [],
+        "source": _notebook_input_bootstrap(input_values),
+    })
+    notebook_path.write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n",
+                             encoding="utf-8")
+
+
 def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
-                     output_limit: int = 20_000) -> AdapterResult:
+                     output_limit: int = 20_000,
+                     input_values: list[str] | None = None) -> AdapterResult:
     path = Path(path).resolve()
     cwd = (cwd or path.parent).resolve()
     if not path.is_file():
         return AdapterResult(False, "NOT RUN - notebook does not exist",
                              diagnostics=[str(path)])
+    if input_values is None:
+        input_values = []
+    if (not isinstance(input_values, list) or len(input_values) > 100
+            or any(not isinstance(value, str) or len(value) > 4096 for value in input_values)):
+        return AdapterResult(False, "NOT RUN - input_values must be an array of at most 100 strings (4096 characters each)")
     # Resolve Jupyter through the interpreter running NSOH. On Windows, the
     # console-script shim may be absent from PATH even when the package is
     # installed in the active virtual environment.
@@ -383,6 +429,11 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
         out = Path(td)
         copied = out / path.name
         shutil.copy2(path, copied)
+        try:
+            _inject_notebook_input_handler(copied, input_values)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return AdapterResult(False, "FAILED - cannot prepare notebook for execution",
+                                 diagnostics=[str(exc)])
         command_parts = [
             sys.executable, "-c", "from jupyter_core.command import main; main()", "nbconvert", "--to", "notebook", "--execute",
             "--output", "executed.ipynb",
@@ -397,6 +448,17 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
             return AdapterResult(False, "NOT RUN - notebook execution timed out",
                                  diagnostics=[text or "timeout"])
         if proc.rc != 0:
+            if "NSOH_INPUT_REQUIRED:" in text:
+                return AdapterResult(
+                    False,
+                    "NOT RUN - notebook needs input() values before execution can continue",
+                    text[:output_limit],
+                    diagnostics=[
+                        "Pass input_values as strings in the order the notebook asks for them.",
+                        "Example: execute_notebook(path='Class 1.ipynb', input_values=['303'])",
+                        "Input values are supplied only to the temporary execution copy; the original notebook is unchanged.",
+                    ],
+                )
             return AdapterResult(False, "NOT RUN - notebook execution failed"
                                  if "NoSuchKernel" in text or "Kernel not found" in text
                                  else f"FAILED - notebook execution exited {proc.rc}",
