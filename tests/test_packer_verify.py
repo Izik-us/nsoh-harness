@@ -148,7 +148,7 @@ def test_test_verifier_uses_shared_input_broker_for_runtime_prompts(toy, monkeyp
     prompts = []
     broker = InputBroker(ask=lambda prompt, options: prompts.append(prompt) or "approved")
 
-    def fake_shell(command, cwd, timeout, env=None, input_handler=None):
+    def fake_shell(command, cwd, timeout, env=None, input_handler=None, **kwargs):
         assert input_handler is not None
         assert input_handler("Enter test fixture value: ") == "approved"
         return ShellResult(0, "1 passed", 0.0)
