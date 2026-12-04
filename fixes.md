@@ -5,7 +5,7 @@ This file lists the defects found in an audit of `nsoh-harness` and gives step-b
 ## How to use this file
 
 - All paths are relative to the repository root, `nsoh-harness/`.
-- Line numbers refer to commit `e07af71` (main, 4 December 2026). They will drift as fixes land; the function names will not.
+- Line numbers refer to commit `e07af71` (main, 4 December 2026). They will drift as fixes land; the function names will not. See "Status against current main" below for what has moved since.
 - Work through the parts in order. Part 1 is the most urgent. Inside a part, items are ordered by severity.
 - For every item, follow the same routine:
   1. Write a test that reproduces the problem and fails.
@@ -15,6 +15,31 @@ This file lists the defects found in an audit of `nsoh-harness` and gives step-b
   - **Reproduced** means the failure was observed by running the code in a scratch repository.
   - **From reading** means it was inferred from the source. Confirm it with a failing test before changing anything.
 - The audit ran on Linux with Python 3.14, git 2.53 and Bubblewrap installed. Nothing was run against a live Ollama server, on Windows, on macOS, or on Python 3.10 to 3.12.
+
+## Status against current main
+
+The audit was written against `e07af71`. Main has since moved to `1a47b19` (32 commits, the cross-runtime input broker work). The items below were re-run against `1a47b19` on 5 December 2026.
+
+Still reproduces unchanged:
+
+- 1.1 (edits inside `.git`), 1.2 (apply reports success with no change), 1.3 and 1.4 (classifier and rule matching), 1.7 (hard-deny list).
+- 2.1 (no-op edit), 2.3 (skipped tests count as passed), 2.5 (signature guard).
+- 3.1 (pytest through the agent's shell tool still crashes under Bubblewrap), 3.2 (memory), 3.3 (sandbox leak).
+- 4.1 (graph recursion).
+- 11.2 and 11.7 (patch files, version numbers and README counts are unchanged).
+
+Changed by the new commits; read these notes before starting the item:
+
+- **3.1:** `nsoh/isolation.py` is untouched, so the argument order problem remains. Two things changed around it. The shell runner now feeds standard input through a pipe, so it no longer depends on the null device for that. The test and contract verifiers now call the shell runner with isolation turned off, so verification no longer goes through the wrapper. The agent's own shell tool still does. The shell runner already has an isolation switch; build step 3 on that parameter.
+- **3.2:** the shell runner gained a second read path, used when an input handler is attached, which reads one byte at a time into an unbounded buffer. Apply the cap to both paths.
+- **2.2 and 2.3:** the test verifier now runs pytest through the shell runner. The stop-on-first-failure option is still passed.
+- **Part 9:** notebook execution was reworked and now has a second, client-based path for live input. Items 9.1 to 9.3 were not re-run. Confirm each against the new code before fixing it.
+- **Part 12, item 20:** `nsoh/input_broker.py` was restructured. Confirm the timeout behaviour again before changing it.
+- **Line numbers** have shifted in `nsoh/shell.py`, `nsoh/verify/checks.py`, `nsoh/tools/builtin.py`, `nsoh/adapters/notebook.py`, `nsoh/adapters/python_adapter.py`, `nsoh/input_broker.py`, `nsoh/workspace.py`, `nsoh/zenith.py` and `nsoh/orchestrator/machine.py`. Find the code by function name in those files.
+
+Not re-run: everything not listed above. Those items touch files the new commits did not change, except where noted.
+
+The suite on `1a47b19` gives 255 passed and 6 skipped.
 
 ## Contents
 
@@ -1220,7 +1245,7 @@ Done when: with no setting, the harness uses the repository's configured window.
 
 - **Where:** `tests/test_session_shell_ui.py`; `tests/test_notebook_real_kernel_input.py`; `.github/workflows/ci.yml`.
 - **Evidence:** Reproduced.
-- **Problem:** One test runs a command named python, which fails where only python3 exists. The five real-kernel notebook tests are skipped everywhere because CI does not install the notebook extra. The shell tests disable the isolation wrapper. CI lints with a very small rule set and tests only up to Python 3.12.
+- **Problem:** One test runs a command named python, which fails where only python3 exists. The real-kernel notebook tests (six on current main) are skipped everywhere because CI does not install the notebook extra. The shell tests disable the isolation wrapper. CI lints with a very small rule set and tests only up to Python 3.12.
 
 Steps:
 
@@ -1237,7 +1262,7 @@ Done when: CI shows zero skipped kernel tests in the notebook job and a passing 
 
 - **Where:** `README.md`; the parent directory of the repository.
 - **Evidence:** Reproduced.
-- **Problem:** The README states 18 and 24 tools where there are 41, and 75 and 113 tests where there are 252. Several limits it describes are out of date. The parent directory is itself an empty git repository with the project untracked inside it.
+- **Problem:** The README states 18 and 24 tools where there are 41, and 75 and 113 tests where there are 261. Several limits it describes are out of date. The parent directory is itself an empty git repository with the project untracked inside it.
 
 Steps:
 
