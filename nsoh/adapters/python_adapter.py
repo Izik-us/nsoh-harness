@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import ast
-import subprocess
-import sys
 from pathlib import Path
 
+from ..input_broker import InputBroker, run_interactive_python
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 
@@ -40,12 +39,19 @@ class PythonAdapter(LanguageAdapter):
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
         return self.parse(path, text)
 
-    def execute(self, path: Path, cwd: Path, timeout: int = 120) -> AdapterResult:
+    def execute(self, path: Path, cwd: Path, timeout: int = 120,
+                input_handler=None, llm=None, task: str = "", emit=None) -> AdapterResult:
+        """Execute Python with NSOH's shared live input policy; unresolved input fails closed."""
         try:
-            proc = subprocess.run([sys.executable, str(path)], cwd=str(cwd), capture_output=True,
-                                  text=True, timeout=timeout, check=False)
-        except subprocess.TimeoutExpired:
-            return AdapterResult(False, "NOT RUN - execution timed out", diagnostics=["timeout"])
-        output = (proc.stdout or "") + (proc.stderr or "")
-        return AdapterResult(proc.returncode == 0, output[:20000],
-                             diagnostics=[] if proc.returncode == 0 else [f"exit {proc.returncode}"])
+            source = Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            return AdapterResult(False, "NOT RUN - cannot read Python source", diagnostics=[str(exc)])
+        broker = InputBroker(ask=input_handler, llm=llm, task=task, code=source, emit=emit)
+        result = run_interactive_python(source, cwd, timeout=timeout, broker=broker)
+        output = result.output or "(no output)"
+        if result.input_count:
+            output += f"\n[input broker] serviced {result.input_count} live input request(s)"
+        if result.error:
+            output += f"\n{result.error}"
+        return AdapterResult(result.returncode == 0, output[:20000],
+                             diagnostics=[] if result.returncode == 0 else [f"exit {result.returncode}"])
