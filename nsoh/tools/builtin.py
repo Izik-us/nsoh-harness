@@ -21,7 +21,7 @@ from ..textio import read_file as read_tf, read_text
 from ..permissions import is_readonly
 from ..sensitive import is_sensitive_path
 from ..isolation import capability
-from ..input_broker import run_interactive_python
+from ..input_broker import InputBroker, run_interactive_python
 from ..util import run
 from ..verify.traceback import compress_output
 from .registry import Registry, Tool, ToolContext, ToolResult
@@ -63,6 +63,15 @@ def _noted(note: str, res: ToolResult) -> ToolResult:
         if res.display is not None:
             res.display = note + "\n" + res.display
     return res
+
+
+def _input_broker(ctx: ToolContext, code: str = "") -> InputBroker:
+    task = ""
+    session = getattr(ctx, "session", None)
+    if session is not None and getattr(session, "turns", None):
+        task = str(session.turns[-1].get("task", ""))
+    return InputBroker(ask=getattr(ctx, "ask", None), llm=getattr(ctx, "llm", None),
+                       task=task, code=code, emit=getattr(ctx, "emit", None))
 
 
 def search_code(a, ctx):
@@ -303,8 +312,14 @@ def run_tests(a, ctx):
     if not authorized:
         return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
     extra = ["-k", str(a["k"])] if a.get("k") else []
-    rc, out = run([sys.executable, "-m", "pytest", "-x", "-q", "--no-header", "-p", "no:cacheprovider", "-rfE", *extra, "--", *paths],
-                  ctx.ws.sb.path, ctx.cfg.test_timeout, env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"})
+    test_args = [sys.executable, "-m", "pytest", "-x", "-q", "--no-header",
+                 "-p", "no:cacheprovider", "-rfE", *extra, "--", *paths]
+    test_command = subprocess.list2cmdline(test_args) if os.name == "nt" else shlex.join(test_args)
+    broker = _input_broker(ctx, test_command)
+    execution = run_shell(test_command, ctx.ws.sb.path, ctx.cfg.test_timeout,
+                          env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
+                          input_handler=lambda prompt: broker.resolve(prompt, source="pytest"))
+    rc, out = execution.rc, execution.output
     if rc == 0:
         status = "PASSED"
     elif rc == 5:
