@@ -121,7 +121,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                     "and ensure bash.exe is on PATH."
                 )
             p = subprocess.Popen([bash, "--noprofile", "--norc", "-c", cmd], shell=False,
-                                 cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                 cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=False)
         elif shell_required and os.name == "nt" and _requires_windows_shell_expansion(cmd):
@@ -139,7 +139,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                     bindings.append(f"${name} = $env:{key}")
             powershell_command = "; ".join([*bindings, cmd])
             p = subprocess.Popen([powershell, "-NoProfile", "-Command", powershell_command], shell=False,
-                                 cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                                 cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=False)
         elif not shell_required and tokens:
@@ -148,15 +148,15 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                                                              "pytest", "pytest.exe", "ruff", "ruff.exe",
                                                              "mypy", "mypy.exe", "pip", "pip.exe"}
             if executable or known:
-                p = subprocess.Popen(tokens, shell=False, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                p = subprocess.Popen(tokens, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      start_new_session=(os.name == "posix"))
             else:
-                p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+                p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      start_new_session=(os.name == "posix"))
         else:
-            p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.DEVNULL,
+            p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE if input_handler else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
     except OSError as ex:
@@ -173,6 +173,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
         except (OSError, ProcessLookupError):
             pass
 
+    deadline = time.monotonic() + timeout
     timer = threading.Timer(timeout, _kill)
     timer.start()
     buf, size, stream_limit_reported = [], 0, False
@@ -226,7 +227,7 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                 if pending:
                     candidate = pending.decode("utf-8", "replace").strip()
                     promptish = bool(re.search(
-                        r"(?i)(?:enter|input|provide|type|select|choose|name|value|password|passphrase|continue|confirm|press|option|number|temperature|product).{0,100}[:?]\\s*$",
+                        r"(?i)(?:enter|input|provide|type|select|choose|name|value|password|passphrase|continue|confirm|press|option|number|temperature|product).{0,100}[:?]\s*$",
                         candidate,
                     ))
                     if promptish:
@@ -241,7 +242,8 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                         except Exception as exc:
                             answer = None
                             record(f"[NSOH input broker error: {type(exc).__name__}: {exc}]".encode())
-                        remaining = max(0.0, timeout - (time.monotonic() - t0) + (time.monotonic() - wait_started))
+                        deadline += time.monotonic() - wait_started
+                        remaining = max(0.0, deadline - time.monotonic())
                         timer = threading.Timer(remaining, _kill)
                         timer.start()
                         if answer is None:
