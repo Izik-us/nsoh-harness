@@ -355,7 +355,15 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
 
 
 def _notebook_input_bootstrap(input_values: list[str]) -> str:
-    """Install deterministic input() handling inside the disposable execution kernel."""
+    """Install deterministic input() handling inside the disposable execution kernel.
+
+    Assigning ``builtins.input`` once is NOT enough under ipykernel: before every cell it re-installs
+    ``kernel.raw_input`` as ``builtins.input`` (``_forward_input``) and afterwards restores the original, so a patch made in
+    a bootstrap cell is gone by the time the next cell runs and the user's ``input()`` raises StdinNotImplementedError
+    (nbconvert has no stdin channel). The reliable hook is the kernel's own ``raw_input`` attribute, which ipykernel reads
+    on every cell; a ``pre_run_cell`` event and the plain ``builtins.input`` assignment are belt and braces for other
+    IPython front ends and for running this bootstrap outside a kernel.
+    """
     encoded = json.dumps(input_values, ensure_ascii=True)
     return (
         "import builtins as __nsoh_builtins\n"
@@ -367,7 +375,18 @@ def _notebook_input_bootstrap(input_values: list[str]) -> str:
         "        raise RuntimeError('NSOH_INPUT_REQUIRED: provide one input_values entry per input() call in execution order')\n"
         "    return __nsoh_input_values.pop(0)\n"
         "__nsoh_builtins.input = __nsoh_input\n"
+        "try:\n"
+        "    get_ipython().kernel.raw_input = lambda prompt='': __nsoh_input(prompt)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "try:\n"
+        "    get_ipython().events.register('pre_run_cell', lambda *a, **k: setattr(__nsoh_builtins, 'input', __nsoh_input))\n"
+        "except Exception:\n"
+        "    pass\n"
     )
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 def _inject_notebook_input_handler(notebook_path: Path, input_values: list[str]) -> None:
@@ -443,7 +462,7 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
         command = (subprocess.list2cmdline(command_parts) if os.name == "nt"
                    else " ".join(shlex.quote(part) for part in command_parts))
         proc = run_shell(command, cwd, timeout + 10)
-        text = (proc.output or "").strip()
+        text = _ANSI.sub("", proc.output or "").strip()
         if proc.timed_out:
             return AdapterResult(False, "NOT RUN - notebook execution timed out",
                                  diagnostics=[text or "timeout"])

@@ -58,7 +58,7 @@ class ModelManager:
                 on_progress({"status": f"error: {e}"})
             return False
 
-    def load(self, name: str, num_ctx: int = 8192, keep_alive: str = "60m") -> dict:
+    def load(self, name: str, num_ctx: int = 18192, keep_alive: str = "60m") -> dict:
         """Warm the model into memory with the exact context size we will use (avoids a reload on the first real call)."""
         t = time.time()
         try:
