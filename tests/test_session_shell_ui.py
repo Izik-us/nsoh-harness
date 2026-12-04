@@ -412,6 +412,9 @@ def test_run_tests_does_not_expand_invalid_paths_to_full_suite(toy, monkeypatch)
 def test_code_execution_tools_require_permission(toy, monkeypatch):
     ws, ctx, reg = ctx_for(toy)
     calls = []
+    from nsoh.input_broker import InteractiveResult
+    monkeypatch.setattr(builtin, "run_interactive_python",
+                        lambda *args, **kwargs: calls.append(args) or InteractiveResult(0, "ran"))
     monkeypatch.setattr(builtin, "run", lambda *args, **kwargs: calls.append(args) or (0, "ran"))
     py = reg.call("python_eval", {"code": "print('ran')"}, ctx)
     tests = reg.call("run_tests", {"paths": ["tests"]}, ctx)

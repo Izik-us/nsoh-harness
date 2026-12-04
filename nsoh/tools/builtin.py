@@ -21,6 +21,7 @@ from ..textio import read_file as read_tf, read_text
 from ..permissions import is_readonly
 from ..sensitive import is_sensitive_path
 from ..isolation import capability
+from ..input_broker import run_interactive_python
 from ..util import run
 from ..verify.traceback import compress_output
 from .registry import Registry, Tool, ToolContext, ToolResult
@@ -323,9 +324,18 @@ def python_eval(a, ctx):
     authorized, reason = ctx.perms.authorize("python_eval", f"python -c {a['code']}", "sandbox")
     if not authorized:
         return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
-    rc, out = run([sys.executable, "-c", a["code"]], ctx.ws.sb.path, 60,
-                  env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"})
+    task = ""
+    if ctx.session is not None and getattr(ctx.session, "turns", None):
+        task = str(ctx.session.turns[-1].get("task", ""))
+    interactive = run_interactive_python(
+        a["code"], ctx.ws.sb.path, timeout=60,
+        env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
+        ask=ctx.ask, llm=ctx.llm, task=task, emit=ctx.emit,
+    )
+    rc, out = interactive.returncode, interactive.output
     output = out.strip() or "(no output)"
+    if interactive.input_count:
+        output += f"\n[input broker] serviced {interactive.input_count} live input request(s)"
     if rc != 0:
         changed = ctx.ws.sb.changed_files()
         ctx.ws.sb.reset()
@@ -932,7 +942,7 @@ BUILTIN = [
     T("list_dir", "directory tree", {"path": (S, False, "relative dir, default ."), "depth": (I, False, "levels, default 2")}, list_dir),
     T("find_files", "find files by glob or name fragment", {"pattern": (S, True, "e.g. *.yaml or evoformer")}, find_files),
     T("run_tests", "run pytest on paths inside the sandbox (requires test-execution permission)", {"paths": (A, False, "test files/dirs"), "k": (S, False, "pytest -k expression")}, run_tests, readonly=False),
-    T("python_eval", "run a Python snippet in the sandbox (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
+    T("python_eval", "run a Python snippet in the sandbox; live input() and getpass.getpass() prompts are brokered to the agent when safe or to the user otherwise (requires execution permission)", {"code": (S, True, "python source")}, python_eval, readonly=False),
     T("execute_notebook", "execute a Jupyter notebook in the sandbox with an installed kernel (requires execution permission). Calls to input() are answered from input_values in order; without enough values execution stops with NOT RUN and asks for values", {"path": (S, True, "relative .ipynb path"), "timeout": (I, False, "seconds, default 600"), "input_values": (A, False, "strings supplied to successive input() prompts in notebook execution order")}, execute_notebook_tool, readonly=False, param_schemas={"input_values": {"type": "array", "maxItems": 100, "items": {"type": "string", "maxLength": 4096}}}),
     T("create_notebook", "create a validated Python Jupyter notebook from optional initial cells; code cells start unexecuted; refuses overwrites",
       {"path": (S, True, "new relative .ipynb path"), "cells": (A, False, "array of {cell_type, source, optional metadata}")},
