@@ -13,7 +13,7 @@ from . import __version__
 from .agent import AgentLoop
 from .memory.manager import MemoryManager
 from .models import ModelManager
-from .patches import PatchStore
+from .patches import PatchStore, resolve_run_reference
 from .permissions import Permissions, is_readonly
 from .session import Session
 from .shell import run_shell
@@ -171,7 +171,12 @@ class Repl:
             try:
                 self.p()
                 line = self._read()
-            except (EOFError, KeyboardInterrupt):
+            except KeyboardInterrupt:
+                # Ctrl-C at the idle prompt clears the current input line.
+                # It is not a quit signal and must not discard the workspace.
+                self.p()
+                continue
+            except EOFError:
                 self.p()
                 break
             if line:
@@ -182,6 +187,14 @@ class Repl:
         self.ui.close()
         self.mem.ledger.save()
         self.session.save()
+        if self.ws is not None:
+            agent_entry = self.store().agent()
+            if agent_entry is not None and not agent_entry.applied:
+                recovery_path = self.store().save_recovery(
+                    agent_entry.patch, f"Recovered unapplied agent edits from session {self.session.id} on shutdown"
+                )
+                self.ws.undo_all()
+                self.p(self.c("32", f"  unapplied agent edits saved to {recovery_path}"))
         pend = self.store().pending() if self.ws else []
         if pend:
             self.p(self.c("33", f"{len(pend)} verified patch(es) were NOT applied to your repo:"))
@@ -587,12 +600,9 @@ class Repl:
         self.p("sandbox reset to the original repo state (verified /run patches are untouched)")
 
     def _run_entry(self, ref: str):
-        runs = self.store().runs()
-        if not ref:
-            return runs[0] if runs else None
-        if ref.isdigit() and 1 <= int(ref) <= len(runs):
-            return runs[int(ref) - 1]
-        return next((x for x in runs if x.id == ref or x.id.startswith(ref)), None)
+        entry, error = resolve_run_reference(self.store().runs(), ref)
+        self._run_entry_error = error
+        return entry
 
     def cmd_run_history(self, a, r):
         runs = self.store().runs()
@@ -605,7 +615,7 @@ class Repl:
     def cmd_run_diff(self, a, r):
         e = self._run_entry(r)
         if not e:
-            return self.p("no such run. /run-history lists them")
+            return self.p(self._run_entry_error or "no such run. /run-history lists them")
         self.p(self.c("1", f"# {e.id} — {e.goal[:80]}"))
         self._print_diff(e.patch)
 
