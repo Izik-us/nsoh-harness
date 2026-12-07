@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from nsoh.tools.builtin import run_tests
-from nsoh.verify.checks import TestVerifier
+from nsoh.verify.checks import CoverageVerifier, GraphVerifier, ScopeVerifier, TestVerifier
 
 
 def _context(root: Path, known_failures):
@@ -163,3 +163,77 @@ def test_run_tests_tool_does_not_report_all_skipped_as_success(tmp_path, monkeyp
     result = run_tests({"paths": ["tests/test_mod.py"]}, ctx)
     assert not result.ok
     assert "SKIPPED" in result.output
+
+
+def test_scope_verifier_rejects_deleted_and_emptied_python_public_symbols(tmp_path):
+    old = "def public_api(value):\n    return value + 1\n"
+    for new in (None, ""):
+        ctx = SimpleNamespace(
+            changes={"pkg/api.py": (old, new)},
+            allowed_files={"pkg/api.py"},
+            constitution=SimpleNamespace(protected_paths=[]),
+            cfg=SimpleNamespace(max_changed_lines=500),
+            allow_removals=False,
+        )
+        verdict = ScopeVerifier().run(ctx)
+        assert not verdict.ok
+        assert "removed public symbol" in verdict.summary
+
+
+def test_deleted_module_importers_are_included_in_test_selection(tmp_path):
+    test_file = tmp_path / "tests" / "test_consumer.py"
+    test_file.parent.mkdir()
+    test_file.write_text("def test_consumer():\\n    assert True\\n", encoding="utf-8")
+    module_id = "pkg/api.py::<module>"
+    module = SimpleNamespace(file="pkg/api.py", kind="module", is_test=False)
+    index = SimpleNamespace(files={"tests/test_consumer.py"}, symbols={module_id: module})
+    observed = {}
+
+    class Graph:
+        def tests_for(self, touched):
+            observed["touched"] = list(touched)
+            return ["tests/test_consumer.py"] if module_id in touched else []
+
+    ctx = SimpleNamespace(
+        index=index,
+        graph=Graph(),
+        py_changed=["pkg/api.py"],
+        changes={"pkg/api.py": ("def public_api():\\n    return 1\\n", None)},
+        root=tmp_path,
+        constitution=SimpleNamespace(known_failures=[]),
+        cfg=SimpleNamespace(test_timeout=30),
+        input_broker=None,
+    )
+    verifier = TestVerifier()
+    verifier._pytest = lambda _ctx, args: (0, "1 passed in 0.01s")
+    verdict = verifier.run(ctx)
+
+    assert verdict.ok
+    assert module_id in observed["touched"]
+
+
+def test_unexamined_non_python_change_produces_blocking_not_run(tmp_path):
+    ctx = SimpleNamespace(
+        changes={"assets/payload.bin": (None, "new opaque payload")},
+        py_changed=[],
+        root=tmp_path,
+        cache={},
+    )
+    verdict = CoverageVerifier().run(ctx)
+    assert not verdict.ok
+    assert verdict.blocking
+    assert verdict.status == "NOT RUN"
+    assert "assets/payload.bin" in verdict.summary
+
+
+def test_scope_verifier_explicitly_rejects_compiled_bytecode(tmp_path):
+    ctx = SimpleNamespace(
+        changes={"pkg/__pycache__/api.cpython-312.pyc": (None, None)},
+        allowed_files={"pkg/__pycache__/api.cpython-312.pyc"},
+        constitution=SimpleNamespace(protected_paths=[]),
+        cfg=SimpleNamespace(max_changed_lines=500),
+        allow_removals=False,
+    )
+    verdict = ScopeVerifier().run(ctx)
+    assert not verdict.ok
+    assert "bytecode" in verdict.summary.lower()

@@ -151,3 +151,45 @@ def test_bwrap_does_not_add_masks_for_missing_credential_directories(tmp_path, m
 
     assert isolated
     assert "--tmpfs" not in command
+
+
+def test_changed_files_disable_rename_detection_and_include_bytecode(toy):
+    sb = Sandbox(toy, HarnessConfig.load(toy).state_dir, "renames-bytecode").create()
+    try:
+        old_path = sb.path / "pkg" / "old.py"
+        new_path = sb.path / "pkg" / "renamed.py"
+        old_path.rename(new_path)
+        bytecode = sb.path / "pkg" / "__pycache__" / "manual.pyc"
+        bytecode.parent.mkdir(exist_ok=True)
+        bytecode.write_bytes(b"\\x00\\x01bytecode")
+        changed = sb.changed_files()
+
+        assert "pkg/old.py" in changed
+        assert "pkg/renamed.py" in changed
+        assert "pkg/__pycache__/manual.pyc" in changed
+    finally:
+        sb.cleanup()
+
+
+def test_reset_removes_ignored_files_created_in_sandbox(toy):
+    (toy / ".gitignore").write_text("ignored-output.txt\\n", encoding="utf-8")
+    sb = Sandbox(toy, HarnessConfig.load(toy).state_dir, "ignored-reset").create()
+    try:
+        ignored = sb.path / "ignored-output.txt"
+        ignored.write_text("generated", encoding="utf-8")
+        assert not sb.changed_files()
+        sb.reset()
+        assert not ignored.exists()
+    finally:
+        sb.cleanup()
+
+
+def test_stage_force_adds_git_ignored_generated_files(toy):
+    (toy / ".gitignore").write_text("ignored-output.txt\\n", encoding="utf-8")
+    sb = Sandbox(toy, HarnessConfig.load(toy).state_dir, "ignored-stage").create()
+    try:
+        ignored = sb.path / "ignored-output.txt"
+        ignored.write_text("generated", encoding="utf-8")
+        assert "ignored-output.txt" in sb.changed_files()
+    finally:
+        sb.cleanup()
