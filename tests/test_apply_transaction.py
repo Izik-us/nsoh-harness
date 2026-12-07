@@ -138,3 +138,55 @@ def test_patch_store_preflight_accepts_lf_patch_for_crlf_target(tmp_path):
 
     assert ok, message
     assert target.read_bytes() == b"value = 1\r\n"
+
+
+def test_apply_patch_works_when_destination_is_nested_in_an_outer_git_repo(tmp_path):
+    outer = tmp_path / "outer"
+    destination = outer / "project"
+    destination.mkdir(parents=True)
+    target = destination / "app.py"
+    target.write_bytes(b"value = 1\n")
+
+    subprocess.run(["git", "init", "-q"], cwd=outer, check=True)
+    _git(outer, "config", "user.email", "nsoh-tests@example.invalid")
+    _git(outer, "config", "user.name", "NSOH tests")
+    _git(outer, "add", "-A")
+    _git(outer, "commit", "-qm", "outer baseline")
+
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 1\n"
+        "+value = 2\n"
+    )
+
+    store = PatchStore(SimpleNamespace(repo=destination, state_dir=tmp_path))
+    entry = PatchEntry("nested-check", "run", "nested repository", patch, 0.0)
+    checked, check_message = store.check(entry)
+    assert checked, check_message
+
+    ok, message = apply_patch_to_repo(destination, patch)
+
+    assert ok, message
+    assert target.read_bytes() == b"value = 2\n"
+
+
+def test_apply_patch_rejects_a_content_noop_and_preserves_target(tmp_path):
+    target = tmp_path / "app.py"
+    target.write_bytes(b"value = 1\n")
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 1\n"
+        "+value = 1\n"
+    )
+
+    ok, message = apply_patch_to_repo(tmp_path, patch)
+
+    assert not ok
+    assert "touched no files" in message.lower()
+    assert target.read_bytes() == b"value = 1\n"
