@@ -90,6 +90,26 @@ class PatchStore:
             return es[int(ref) - 1]
         return next((e for e in es if e.id == ref or e.id.startswith(ref)), None)
 
+    def save_recovery(self, patch: str, goal: str) -> Path:
+        """Persist a patch that could not be restored, making it visible in run history."""
+        import time
+        import uuid
+
+        run_id = f"recovery-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        directory = self.runs_dir / run_id
+        directory.mkdir(parents=True, exist_ok=False)
+        patch_path = directory / "patch.diff"
+        write_patch(patch_path, patch)
+        write_json(directory / "report.json", {
+            "run_id": run_id,
+            "goal": goal,
+            "ok": True,
+            "applied": False,
+            "patch": str(patch_path),
+            "recovery": True,
+        }, indent=2)
+        return patch_path
+
     # ------------------------------------------------------------ apply
     def check(self, e: PatchEntry) -> tuple[bool, str]:
         import os
