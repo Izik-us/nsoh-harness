@@ -762,7 +762,7 @@ def test_allow_rule_matches_every_safe_command_segment():
 def test_session_allow_rule_matches_the_command_shown_in_permission_prompt():
     shown = []
     permissions = Permissions(None, ask=lambda kind, command, where: shown.append(command) or "a")
-    ok, _ = permissions.authorize("shell", "git   status && git diff", "sandbox")
+    ok, _ = permissions.authorize("shell", "touch file && touch other-file", "sandbox")
 
     assert ok
     assert len(shown) == 1
