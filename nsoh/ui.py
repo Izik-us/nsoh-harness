@@ -461,7 +461,7 @@ class Ui:
             self.p(self.c("33", "  ╰─ ") + f"[y] once  [a] always for '{first}'  [A] allow everything  [n] no  [N] never for '{first}'")
             try:
                 ans = inp(self.rl(self.c("33;1", "  allow? ❯ "))).strip()
-            except (EOFError, KeyboardInterrupt):
+            except EOFError:
                 ans = "n"
         return ans if ans in ("y", "a", "A", "n", "N") else ("y" if ans.lower() == "yes" else "n")
 
@@ -476,7 +476,7 @@ class Ui:
             self.p(self.c("35", "  ╰─ ") + ("pick a number or type an answer" if options else "type your answer"))
             try:
                 ans = inp(self.rl(self.c("35;1", "  answer ❯ "))).strip()
-            except (EOFError, KeyboardInterrupt):
+            except EOFError:
                 return ""
         if ans.isdigit() and 1 <= int(ans) <= len(options):
             return options[int(ans) - 1]
@@ -488,7 +488,7 @@ class Ui:
             self.p(self.c("33", f"  ⏸ {steps} steps used and the task is not finished."))
             try:
                 ans = inp(self.rl(self.c("33;1", f"  keep going? [Enter = +{extend} steps · a number · n = stop] ❯ "))).strip().lower()
-            except (EOFError, KeyboardInterrupt):
+            except EOFError:
                 return 0
         if ans in ("n", "no", "stop", "q"):
             return 0
