@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from ..index.store import SKIP_DIRS
-from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
+from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_git_metadata_path, is_sensitive_path
 from ..textio import normalize_newlines, read_file, read_text, write_patch
 from ..util import run
 
@@ -289,6 +289,8 @@ def _patch_paths(patch: str) -> list[Path]:
         candidate = Path(value)
         if candidate.is_absolute() or ".." in candidate.parts or not candidate.parts:
             raise ValueError(f"unsafe path in patch header: {raw!r}")
+        if is_git_metadata_path(value):
+            raise ValueError(f"patches may not target Git metadata: {raw!r}")
         paths.add(candidate)
 
     for line in patch.splitlines():
@@ -296,7 +298,7 @@ def _patch_paths(patch: str) -> list[Path]:
             add(line[4:])
         elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
             add(line.split(" ", 2)[2])
-        elif line.startswith("diff --git ") and not paths:
+        elif line.startswith("diff --git "):
             payload = line[len("diff --git "):]
             try:
                 tokens = shlex.split(payload, posix=True)
@@ -321,19 +323,24 @@ def _content_snapshot(root: Path, paths: list[Path]) -> dict[str, str | None]:
 
     snapshot: dict[str, str | None] = {}
     for relative in paths:
-        target = (root / relative).resolve()
+        target = root / relative
+        parent = target.parent.resolve()
         try:
-            target.relative_to(root)
+            parent.relative_to(root)
         except ValueError:
             raise ValueError(f"patch path escapes apply destination: {relative}") from None
-        if target.exists() and not target.is_file():
-            raise ValueError(f"patch target is not a regular file: {relative}")
-        try:
-            raw = target.read_bytes()
-        except FileNotFoundError:
-            snapshot[relative.as_posix()] = None
+
+        if target.is_symlink():
+            raw = b"symlink\\0" + os.fsencode(os.readlink(target))
         else:
-            snapshot[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
+            try:
+                if target.exists() and not target.is_file():
+                    raise ValueError(f"patch target is not a regular file: {relative}")
+                raw = target.read_bytes()
+            except FileNotFoundError:
+                snapshot[relative.as_posix()] = None
+                continue
+        snapshot[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
     return snapshot
 
 
@@ -384,7 +391,10 @@ def apply_patch_to_repo(repo: Path, patch: str) -> tuple[bool, str]:
         try:
             after = _content_snapshot(root, paths)
         except (OSError, ValueError) as exc:
-            return False, f"patch post-apply content inspection failed: {exc}"
+            rollback_rc, rollback_out = run([*git, "apply", "--reverse", name], root,
+                                            env=git_env, exact=True)
+            rollback = "rollback succeeded" if rollback_rc == 0 else f"ROLLBACK FAILED: {rollback_out.strip()}"
+            return False, f"patch post-apply content inspection failed: {exc}; {rollback}"
         if before == after:
             return False, f"patch touched no files in {root}; destination contents are unchanged"
 
