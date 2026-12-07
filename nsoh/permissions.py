@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .textio import read_json, write_json
 
-HARD_DENY_COMMANDS = {"shutdown", "reboot", "halt", "poweroff"}
+HARD_DENY_COMMANDS = {"shutdown", "reboot", "halt", "poweroff", "mkfs"}
 
 SAFE = {"ls", "dir", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "grep", "egrep",
         "fgrep", "rg", "tree", "file", "stat", "du", "df", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname",
@@ -262,15 +262,16 @@ def is_readonly(cmd: str, where: str = "sandbox") -> bool:
 def _normalized_delete_target(target: str) -> str:
     """Normalize only the destructive target forms needed for root/home protection."""
     value = str(target).strip().replace("\\", "/")
-    home = str(Path.home()).replace("\\", "/").rstrip("/")
-    if value.startswith("~"):
+    home = str(os.environ.get("HOME") or Path.home()).replace("\\", "/").rstrip("/")
+    if value == "~" or value.startswith("~/"):
         value = home + value[1:]
     value = value.replace("$" + "{HOME}", home).replace("$HOME", home)
     value = value.replace("\\", "/")
+    value = value.rstrip("/")
     if value.endswith("/*"):
         value = value[:-2] or "/"
     value = value.rstrip("/") or "/"
-    return os.path.normcase(os.path.normpath(value))
+    return os.path.normcase(os.path.normpath(os.path.abspath(value)))
 
 
 def _rm_targets_root_or_home(tokens: list[str]) -> bool:
@@ -283,15 +284,17 @@ def _rm_targets_root_or_home(tokens: list[str]) -> bool:
             options = False
             continue
         if options and arg.startswith("-") and arg != "-":
-            recursive |= "r" in arg[1:] or "R" in arg[1:] or arg == "--recursive"
-            recursive |= arg == "--recursive"
+            if arg == "--recursive":
+                recursive = True
+            elif not arg.startswith("--") and ("r" in arg[1:] or "R" in arg[1:]):
+                recursive = True
             continue
         options = False
         targets.append(arg)
     if not recursive:
         return False
     root = os.path.normcase(os.path.normpath(os.path.abspath(os.sep)))
-    home = os.path.normcase(os.path.normpath(str(Path.home())))
+    home = os.path.normcase(os.path.normpath(os.path.abspath(os.environ.get("HOME") or str(Path.home()))))
     return any(_normalized_delete_target(target) in {root, home} for target in targets)
 
 
