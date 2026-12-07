@@ -35,6 +35,14 @@ DEFAULT_SENSITIVE_EXCLUDES = (
 )
 
 
+def is_git_metadata_path(path) -> bool:
+    """Return whether a workspace-relative or absolute path traverses a Git metadata directory."""
+    raw = str(path).replace("\\", "/")
+    while raw.startswith("./"):
+        raw = raw[2:]
+    return any(part.casefold() == ".git" for part in PurePosixPath(raw).parts)
+
+
 def is_sensitive_path(path, patterns=DEFAULT_SENSITIVE_EXCLUDES) -> bool:
     """Match both a path and any of its parent components, case-insensitively."""
     raw = str(path).replace("\\", "/")
