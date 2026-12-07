@@ -9,6 +9,7 @@ from .textio import setup_stdio
 
 from . import __version__
 from .agent import AgentLoop
+from .config import remote_model_approved
 from .memory.manager import MemoryManager
 from .permissions import Permissions
 from .tools.builtin import default_registry
@@ -19,6 +20,8 @@ from .workspace import Workspace
 class McpServer:
     def __init__(self, cfg, llm=None, fin=None, fout=None):
         self.cfg, self.llm = cfg, llm
+        if llm is not None and not remote_model_approved(cfg.repo, cfg.ollama_url):
+            raise PermissionError("remote model server is not approved for this repository; approve it in an interactive NSOH session first")
         if fin is None and fout is None:
             setup_stdio()                       # JSON-lines over pipes are UTF-8, never the Windows ANSI page
         self.fin, self.fout = fin or sys.stdin, fout or sys.stdout
