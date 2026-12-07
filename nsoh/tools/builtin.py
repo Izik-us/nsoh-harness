@@ -23,7 +23,7 @@ from ..sensitive import is_git_metadata_path, is_sensitive_path
 from ..isolation import capability
 from ..input_broker import InputBroker, run_interactive_python
 from ..util import run
-from ..verify.traceback import compress_output
+from ..verify.traceback import compress_output, pytest_passed_count
 from .registry import Registry, Tool, ToolContext, ToolResult
 
 TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
@@ -316,7 +316,7 @@ def run_tests(a, ctx):
     if not authorized:
         return ToolResult(False, f"NOT RUN — {reason}", mutated=False)
     extra = ["-k", str(a["k"])] if a.get("k") else []
-    test_args = [sys.executable.replace("\\", "/"), "-m", "pytest", "-x", "-q", "--no-header",
+    test_args = [sys.executable.replace("\\", "/"), "-m", "pytest", "-q", "--no-header",
                  "-p", "no:cacheprovider", "-rfE", *extra, "--", *paths]
     test_command = shlex.join(test_args)
     broker = _input_broker(ctx, test_command)
@@ -324,8 +324,10 @@ def run_tests(a, ctx):
                           env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
                           input_handler=lambda prompt: broker.resolve(prompt, source="pytest"), isolate=False)
     rc, out = execution.rc, execution.output
-    if rc == 0:
-        status = "PASSED"
+    if rc == 0 and pytest_passed_count(out) > 0:
+        status = f"PASSED — {pytest_passed_count(out)} test(s) passed"
+    elif rc == 0:
+        status = "SKIPPED — pytest exited successfully but no test passed"
     elif rc == 5:
         status = "SKIPPED — pytest collected no tests (exit 5)"
     elif rc == 124:
@@ -334,7 +336,8 @@ def run_tests(a, ctx):
         status = "NOT RUN — pytest is unavailable"
     else:
         status = f"FAILED — pytest exited {rc}"
-    return ToolResult(rc == 0, status + "\n" + compress_output(out, 2400), display=status + "\n" + out, mutated=False)
+    passed = rc == 0 and pytest_passed_count(out) > 0
+    return ToolResult(passed, status + "\n" + compress_output(out, 2400), display=status + "\n" + out, mutated=False)
 
 
 def python_eval(a, ctx):

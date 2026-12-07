@@ -16,7 +16,7 @@ from ..patching.edits import changed_line_count, diff_symbols
 from ..util import run
 from ..shell import run_shell
 from .base import Verdict, Verifier
-from .traceback import compress_output, failed_ids
+from .traceback import compress_output, failed_ids, pytest_passed_count
 
 
 class SyntaxVerifier(Verifier):
@@ -169,11 +169,48 @@ class GraphVerifier(Verifier):
         return Verdict(self.name, not problems, summary="; ".join(problems) if problems else "no breaking signature changes")
 
 
+def _known_failure_entry(entry) -> tuple[str, bool] | None:
+    """Known failures are exact node IDs by default; globbing must be explicitly declared."""
+    if isinstance(entry, str):
+        value = entry.strip()
+        return (value, False) if value else None
+    if isinstance(entry, dict):
+        value = str(entry.get("pattern") or entry.get("id") or "").strip()
+        if not value:
+            return None
+        is_glob = entry.get("match") == "glob" or entry.get("glob") is True
+        return value, is_glob
+    return None
+
+
+def _known_failure_matches(nodeid: str, entry) -> bool:
+    parsed = _known_failure_entry(entry)
+    if parsed is None:
+        return False
+    value, is_glob = parsed
+    return fnmatch.fnmatchcase(nodeid, value) if is_glob else nodeid == value
+
+
+def _collected_nodeids(output: str) -> list[str]:
+    """Extract pytest node IDs from --collect-only -q output."""
+    found = []
+    for line in output.splitlines():
+        value = line.strip()
+        if "::" not in value or value.startswith(("=", "E ", "ERROR ")):
+            continue
+        # Quiet collection prints node IDs as one item per line. Discard summary
+        # and progress text even when a plugin decorates the output.
+        candidate = value.split()[0]
+        if ".py::" in candidate and candidate not in found:
+            found.append(candidate)
+    return found
+
+
 class TestVerifier(Verifier):
     name, cost = "tests", 2
 
     def _pytest(self, ctx, args):
-        command_args = [sys.executable.replace("\\", "/"), "-m", "pytest", "-x", "-q", "--no-header",
+        command_args = [sys.executable.replace("\\", "/"), "-m", "pytest", "-q", "--no-header",
                         "-p", "no:cacheprovider", "-rfE", *args]
         command = shlex.join(command_args)
         broker = getattr(ctx, "input_broker", None)
@@ -196,16 +233,47 @@ class TestVerifier(Verifier):
         files = [f for f in ctx.py_changed if f in idx.files and idx.symbols.get(f"{f}::<module>") and idx.symbols[f"{f}::<module>"].is_test]
         files += [f for f in g.tests_for(touched) if f not in files]
         files += [f for f in ctx.py_changed if f.startswith("tests/") and f not in files]
-        files = [f for f in files if (ctx.root / f).exists()][:6]
+        files = sorted({f for f in files if (ctx.root / f).exists()})
         if not files:
             return Verdict(self.name, False, blocking=False, skipped=True, status="NOT RUN",
                            summary="no impacted tests found via call graph")
-        rc, out = self._pytest(ctx, files)
+
+        entries = [entry for entry in (getattr(ctx.constitution, "known_failures", []) or [])
+                   if _known_failure_entry(entry)]
+        exact = [value for entry in entries
+                 if (parsed := _known_failure_entry(entry)) is not None and not parsed[1]
+                 for value in [parsed[0]]]
+        patterns = [value for entry in entries
+                    if (parsed := _known_failure_entry(entry)) is not None and parsed[1]
+                    for value in [parsed[0]]]
+        deselect = list(exact)
+        if patterns:
+            collect_rc, collected = self._pytest(ctx, ["--collect-only", "-q", *files])
+            if collect_rc not in (0, 5):
+                if collect_rc == 124:
+                    return Verdict(self.name, False, summary="pytest timed out while collecting known-failure IDs",
+                                   detail=compress_output(collected, 3600), raw=collected, status="ERROR")
+                if collect_rc == 127 or "No module named pytest" in collected:
+                    return Verdict(self.name, False, summary="pytest is unavailable; tests were not run",
+                                   detail=compress_output(collected, 3600), raw=collected, status="NOT RUN")
+                return Verdict(self.name, False, summary="pytest could not collect test IDs for explicit known-failure patterns",
+                               detail=compress_output(collected, 3600), raw=collected, status="ERROR")
+            nodeids = _collected_nodeids(collected)
+            deselect.extend(nodeid for nodeid in nodeids
+                            if any(fnmatch.fnmatchcase(nodeid, pattern) for pattern in patterns))
+        deselect = list(dict.fromkeys(deselect))
+        args = [f"--deselect={nodeid}" for nodeid in deselect] + files
+        rc, out = self._pytest(ctx, args)
+        passed = pytest_passed_count(out)
         if rc == 0:
-            return Verdict(self.name, True, summary=f"{len(files)} impacted test file(s) passed", raw=out)
+            if passed < 1:
+                return Verdict(self.name, False, blocking=True, skipped=True, status="SKIPPED",
+                               summary="pytest exited successfully but no test passed; all selected tests may have been skipped or deselected",
+                               detail=compress_output(out, 3600), raw=out)
+            return Verdict(self.name, True, summary=f"{passed} test(s) passed across {len(files)} impacted file(s)", raw=out)
         if rc == 5:
-            return Verdict(self.name, False, summary="no tests collected", detail=compress_output(out, 3600),
-                           raw=out, status="SKIPPED")
+            return Verdict(self.name, False, summary="no tests collected or every selected test was deselected",
+                           detail=compress_output(out, 3600), raw=out, status="SKIPPED")
         if rc == 124:
             return Verdict(self.name, False, summary="pytest timed out", detail=compress_output(out, 3600),
                            raw=out, status="ERROR")
@@ -213,10 +281,16 @@ class TestVerifier(Verifier):
             return Verdict(self.name, False, summary="pytest is unavailable; tests were not run",
                            detail=compress_output(out, 3600), raw=out, status="NOT RUN")
         ids = failed_ids(out)
-        new = [i for i in ids if not any(fnmatch.fnmatch(i, g) for g in ctx.constitution.known_failures)]
-        if ids and not new:
-            return Verdict(self.name, True, summary=f"only known failures: {ids[:3]}", raw=out)
-        return Verdict(self.name, False, summary=f"tests failed ({len(new or ids)}): {(new or ids)[:3]}", detail=compress_output(out, 3600), raw=out)
+        new = [nodeid for nodeid in ids
+               if not any(_known_failure_matches(nodeid, entry) for entry in entries)]
+        if ids and not new and passed > 0:
+            return Verdict(self.name, True, summary=f"only known failures remained; {passed} other test(s) passed",
+                           raw=out)
+        if ids and not new and passed == 0:
+            return Verdict(self.name, False, summary="known failures were the only failures, but no other test passed",
+                           detail=compress_output(out, 3600), raw=out)
+        return Verdict(self.name, False, summary=f"tests failed ({len(new or ids)}): {(new or ids)[:3]}",
+                       detail=compress_output(out, 3600), raw=out)
 
 
 class ContractVerifier(Verifier):

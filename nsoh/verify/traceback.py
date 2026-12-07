@@ -6,7 +6,7 @@ import re
 from ..memory.episodic import error_sig  # re-export convenience
 from ..util import clip
 
-__all__ = ["compress_output", "error_sig", "failed_ids"]
+__all__ = ["compress_output", "error_sig", "failed_ids", "pytest_passed_count"]
 
 
 def failed_ids(text: str) -> list[str]:
@@ -35,3 +35,9 @@ def compress_output(text: str, max_chars: int = 12000) -> str:
             return text.strip()
         out = [l for l in lines if l.strip()][-12:]
     return clip("\n".join(out[-30:]), max_chars)
+
+
+def pytest_passed_count(text: str) -> int:
+    """Return the passed count from pytest's terminal summary, or zero if absent."""
+    matches = re.findall(r"(?<!\d)(\d+)\s+passed\b", text, flags=re.IGNORECASE)
+    return int(matches[-1]) if matches else 0

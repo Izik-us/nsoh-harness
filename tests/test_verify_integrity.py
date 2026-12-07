@@ -107,7 +107,7 @@ def test_only_known_failures_without_any_other_passed_test_are_not_accepted(tmp_
     verifier = TestVerifier()
 
     def fake_pytest(_ctx, args):
-        return 1, f"FAILED {known} - AssertionError\\n1 failed\\n"
+        return 1, f"FAILED {known} - AssertionError\n1 failed\n"
 
     verifier._pytest = fake_pytest
     verdict = verifier.run(ctx)
@@ -122,7 +122,7 @@ def test_known_failure_matching_is_exact_even_with_parameter_brackets(tmp_path):
     def fake_pytest(_ctx, args):
         return 1, (
             f"FAILED {known} - AssertionError\\n"
-            "1 passed, 1 failed in 0.10s\\n"
+            "1 passed, 1 failed in 0.10s\n"
         )
 
     verifier._pytest = fake_pytest
