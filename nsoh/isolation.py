@@ -58,7 +58,7 @@ def wrap_command(command: str, cwd: Path, mode: str = "sandbox") -> tuple[list[s
         return command, False
     cwd = cwd.resolve()
     if cap.mode == "bwrap":
-        return [
+        args = [
             cap.executable or "bwrap",
             "--die-with-parent",
             "--unshare-all",
@@ -66,9 +66,30 @@ def wrap_command(command: str, cwd: Path, mode: str = "sandbox") -> tuple[list[s
             "--dev", "/dev",
             "--ro-bind", "/", "/",
             "--bind", str(cwd), str(cwd),
+        ]
+        # Mask existing credential stores with private empty tmpfs mounts.
+        # The workspace bind comes first, so a later credential mask cannot
+        # be accidentally undone by the working-directory mount.
+        home = Path.home()
+        credential_dirs = (
+            ".ssh", ".aws", ".azure", ".kube", ".docker", ".config/gcloud",
+        )
+        for relative in credential_dirs:
+            candidate = home / relative
+            try:
+                if candidate.is_dir():
+                    target = candidate.resolve()
+                    args.extend(["--tmpfs", str(target)])
+            except OSError:
+                # Do not silently treat a path we could not inspect as masked.
+                raise RuntimeError(
+                    f"unable to inspect credential directory for sandbox masking: {candidate}"
+                )
+        args.extend([
             "--chdir", str(cwd),
             "/bin/bash", "-lc", command,
-        ], True
+        ])
+        return args, True
     if cap.mode == "firejail":
         return [
             cap.executable or "firejail",
