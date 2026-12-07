@@ -119,9 +119,16 @@ class OllamaLLM:
     """Minimal Ollama client (stdlib only): schema-constrained decoding, streaming, telemetry."""
 
     def __init__(self, model: str, url: str = "http://localhost:11434", num_ctx: int = 8192,
-                 embed_model: str = "nomic-embed-text", timeout: int = 900, telemetry=None):
+                 embed_model: str = "nomic-embed-text", timeout: int = 900, telemetry=None, repo=None):
         self.model, self.url, self.num_ctx = model, url.rstrip("/"), num_ctx
         self.embed_model, self.timeout, self.telemetry = embed_model, timeout, telemetry
+        self.repo = repo
+
+    def _remote_endpoint_approved(self) -> bool:
+        if self.repo is None:
+            return True
+        from ..config import remote_model_approved
+        return remote_model_approved(self.repo, self.url)
 
     def _post(self, path: str, payload: dict, on_token=None) -> dict:
         req = urllib.request.Request(self.url + path, data=json.dumps(payload).encode(),
@@ -151,6 +158,8 @@ class OllamaLLM:
                     "_stream_error": stream_error}
 
     def chat(self, messages, schema=None, temperature=0.2, seed=None, max_tokens=2048, purpose="", on_token=None) -> LLMResult:
+        if not self._remote_endpoint_approved():
+            return LLMResult(ok=False, error="remote model endpoint is not approved for this repository; approve it in the interactive NSOH session before sending source code")
         payload: dict = {
             "model": self.model, "messages": messages, "stream": bool(on_token),
             "options": {"temperature": temperature, "num_ctx": self.num_ctx, "num_predict": max_tokens},
@@ -201,6 +210,8 @@ class OllamaLLM:
         return res
 
     def embed(self, texts):
+        if not self._remote_endpoint_approved():
+            return None
         try:
             return self._post("/api/embed", {"model": self.embed_model, "input": texts}).get("embeddings")
         except Exception:
