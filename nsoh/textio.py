@@ -481,5 +481,13 @@ def setup_stdio() -> None:
 
 
 def child_env(extra: dict | None = None) -> dict:
-    """Environment for subprocesses: UTF-8 everywhere they honour it, plain output, no pagers."""
-    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **(extra or {})}
+    """Build a child environment without forwarding credential-bearing variables."""
+    combined = {**os.environ, **(extra or {})}
+    blocked = ("key", "token", "secret", "password")
+    clean = {
+        name: value for name, value in combined.items()
+        if not any(part in str(name).casefold() for part in blocked)
+    }
+    clean["PYTHONUTF8"] = "1"
+    clean["PYTHONIOENCODING"] = "utf-8"
+    return clean
