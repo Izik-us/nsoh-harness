@@ -41,6 +41,28 @@ class PatchEntry:
         return f"{self.id:<17} {state:<8} +{a}/-{r}  {len(f)} file(s)  {self.goal[:60]}"
 
 
+def resolve_run_reference(runs: list[PatchEntry], ref: str | None) -> tuple[PatchEntry | None, str]:
+    """Resolve run references: exact id, list number, then a unique prefix."""
+    if not runs:
+        return None, "no verified runs are available; /run-history lists them"
+    if not ref or ref == "last":
+        return runs[0], ""
+    exact = [entry for entry in runs if entry.id == ref]
+    if exact:
+        return exact[0], ""
+    if ref.isdigit():
+        index = int(ref)
+        if 1 <= index <= len(runs):
+            return runs[index - 1], ""
+    matches = [entry for entry in runs if entry.id.startswith(ref)]
+    if len(matches) == 1:
+        return matches[0], ""
+    if len(matches) > 1:
+        candidates = ", ".join(entry.id for entry in matches)
+        return None, f"ambiguous run prefix {ref!r}; choose one of: {candidates}"
+    return None, f"no such run {ref!r}; /run-history lists them"
+
+
 class PatchStore:
     def __init__(self, cfg, ws=None):
         self.cfg, self.ws = cfg, ws
