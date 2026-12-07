@@ -671,3 +671,53 @@ def test_workspace_path_rejects_symlink_alias_into_git_metadata(tmp_path):
 
     with pytest.raises(ValueError, match=r"(?i)git metadata"):
         _workspace_path(tmp_path, "metadata-alias/config")
+
+
+@pytest.mark.parametrize("command", [
+    "echo hello & touch marker",
+    "echo hello &> output.txt",
+    "echo hello >& output.txt",
+    "cat input.txt 2> errors.txt",
+    "cat input.txt 2>&1",
+    "cat < input.txt",
+    "grep needle <(touch marker)",
+    "git stash",
+    "git branch new-branch",
+    "git tag v1",
+    "git diff --output=changes.patch",
+    "git diff --output changes.patch",
+    "git grep -O less pattern",
+    "git grep --open-files-in-pager=less pattern",
+    "sed -i 's/a/b/' file.txt",
+    "sed -ie 's/a/b/' file.txt",
+    "sed -e 's/a/b/' -w output.txt file.txt",
+    "uniq input.txt output.txt",
+    "uniq -c input.txt output.txt",
+    "tree -o tree.txt",
+    "tree -otree.txt",
+    "rg --pre=cat needle .",
+    "sort --compress-program=cat input.txt",
+    "sort --compress-program cat input.txt",
+    "grep 'unfinished",
+    "echo '$HOME'",
+    "echo `id`",
+    "ls\n&& rm -rf ./target",
+])
+def test_shell_classifier_rejects_documented_readonly_bypasses(command):
+    assert not is_readonly(command, "sandbox")
+
+
+@pytest.mark.parametrize("command", [
+    "grep 'a>b' file.txt",
+    "grep 'a&b' file.txt",
+    "grep '>' file.txt",
+    "grep '&' file.txt",
+    "git status && git diff",
+    "cat input.txt | grep 'x>y'",
+    "rg 'a&b' src/",
+    "sort input.txt",
+    "uniq -c input.txt",
+    "tree -L 2",
+])
+def test_shell_classifier_keeps_quoted_literals_and_safe_commands(command):
+    assert is_readonly(command, "sandbox")
