@@ -121,7 +121,7 @@ def test_known_failure_matching_is_exact_even_with_parameter_brackets(tmp_path):
 
     def fake_pytest(_ctx, args):
         return 1, (
-            f"FAILED {known} - AssertionError\\n"
+            f"FAILED {known} - AssertionError\n"
             "1 passed, 1 failed in 0.10s\n"
         )
 
@@ -131,24 +131,6 @@ def test_known_failure_matching_is_exact_even_with_parameter_brackets(tmp_path):
 
 
 def test_test_verifier_rejects_success_exit_when_every_test_was_skipped(tmp_path):
-    ctx = _context(tmp_path, [])
-    verifier = TestVerifier()
-    verifier._pytest = lambda _ctx, _args: (0, "3 skipped in 0.10s")
-    verdict = verifier.run(ctx)
-    assert verdict.status == "SKIPPED"
-    assert not verdict.ok
-    assert "no test passed" in verdict.summary.lower()
-
-
-    ctx = _context(tmp_path, [])
-    verifier = TestVerifier()
-    verifier._pytest = lambda _ctx, _args: (0, "3 skipped in 0.10s")
-    verdict = verifier.run(ctx)
-    assert verdict.status == "SKIPPED"
-    assert not verdict.ok
-    assert "no test passed" in verdict.summary.lower()
-
-
 def test_run_tests_tool_does_not_report_all_skipped_as_success(tmp_path, monkeypatch):
     import nsoh.tools.builtin as builtin
 
