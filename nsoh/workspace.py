@@ -53,13 +53,19 @@ class Workspace:
             sb.reset()
             return {"ok": False, "verdicts": [Verdict("apply", False, summary=str(e)[:700])], "diff": "", "lines": 0, "files": []}
         changes = sb.changes()
+        diff = sb.diff()
+        if not changes or not diff.strip():
+            sb.reset()
+            return {"ok": False, "noop": True,
+                    "verdicts": [Verdict("apply", False, summary="no-op: edit produced no changed files or diff")],
+                    "diff": "", "lines": 0, "files": []}
         verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
         broker = InputBroker(llm=self.llm, task=title, code=verification_code)
         ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set(),
                             input_broker=broker)
         verdicts = self.pipeline.run(ctx)
         ok = all_blocking_ok(verdicts)
-        diff, lines = sb.diff(), sum(changed_line_count(o, n) for o, n in changes.values())
+        lines = sum(changed_line_count(o, n) for o, n in changes.values())
         files = list(changes)
         sb.reset()
         if ok and commit:
@@ -84,12 +90,14 @@ class Workspace:
             return {"ok": False, "verdicts": [Verdict("apply", False, summary=message[:700])],
                     "diff": "", "lines": 0, "files": []}
         changes = sb.changes()
-        if not changes:
+        diff = sb.diff()
+        if not changes or not diff.strip():
             sb.reset()
-            return {"ok": False, "verdicts": [Verdict("apply", False, summary="patch made no workspace changes")],
+            return {"ok": False, "noop": True,
+                    "verdicts": [Verdict("apply", False, summary="no-op: patch made no workspace diff")],
                     "diff": "", "lines": 0, "files": []}
 
-        verification_code = "\\n\\n".join(f"# {name}\\n{new or ''}" for name, (_old, new) in changes.items())
+        verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
         broker = InputBroker(llm=self.llm, task=title, code=verification_code)
         ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set(),
                             input_broker=broker)
@@ -112,8 +120,12 @@ class Workspace:
         rolled back — so nothing unverified can ride along into /apply."""
         sb = self.sb
         changes = sb.changes()
-        if not changes:
-            return {"ok": True, "noop": True, "verdicts": [], "diff": "", "lines": 0, "files": []}
+        diff = sb.diff()
+        if not changes or not diff.strip():
+            sb.reset()
+            return {"ok": False, "noop": True,
+                    "verdicts": [Verdict("apply", False, summary="no-op: command produced no changed files or diff")],
+                    "diff": "", "lines": 0, "files": []}
         verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
         broker = InputBroker(llm=self.llm, task=title, code=verification_code)
         ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set(),
