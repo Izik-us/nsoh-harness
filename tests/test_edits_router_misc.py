@@ -124,6 +124,7 @@ def test_workspace_rejects_noop_edit_and_reports_noop_adoption(toy):
     from nsoh.config import HarnessConfig
     from nsoh.llm.client import ScriptedLLM
     from nsoh.workspace import Workspace
+from nsoh.verify.checks import ScopeVerifier
 
     ws = Workspace(HarnessConfig.load(toy), ScriptedLLM([{}]))
     try:
@@ -146,11 +147,17 @@ def test_resolving_needed_test_file_adds_context_without_authorizing_edits(toy):
     from nsoh.orchestrator.machine import Orchestrator
     from nsoh.orchestrator.state import Subtask, TaskState
 
-    index = Index(toy)
     harness = object.__new__(Orchestrator)
-    harness.index = index
-    state = TaskState(Subtask("T1", "fix behavior", "fix the API"))
-    state.needs_log = ["tests/test_core.py"]
+    harness.index = types.SimpleNamespace(
+        find=lambda _name: [types.SimpleNamespace(id="tests/test_core.py::<module>")],
+        files={"tests/test_core.py"},
+    )
+    state = types.SimpleNamespace(
+        needs_log=["tests/test_core.py"],
+        targets=set(),
+        extra_ids=[],
+        allowed_files=set(),
+    )
 
     assert harness._resolve_needs(state)
     assert state.extra_ids
