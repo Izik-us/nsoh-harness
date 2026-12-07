@@ -721,3 +721,59 @@ def test_shell_classifier_rejects_documented_readonly_bypasses(command):
 ])
 def test_shell_classifier_keeps_quoted_literals_and_safe_commands(command):
     assert is_readonly(command, "sandbox")
+
+
+def test_deny_rule_matches_any_chained_command_segment():
+    permissions = Permissions(None, mode="auto", deny=["shell(rm)"])
+    assert permissions.decide("shell", "ls && rm -rf ./build")[0] == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "/usr/bin/rm -rf ./build",
+    "env rm -rf ./build",
+    "command rm -rf ./build",
+    "nohup rm -rf ./build",
+    "time rm -rf ./build",
+    "xargs rm -rf ./build",
+])
+def test_deny_rule_matches_absolute_and_wrapped_commands(command):
+    permissions = Permissions(None, mode="auto", deny=["shell(rm)"])
+    assert permissions.decide("shell", command)[0] == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "ls > output.txt",
+    "ls 2>&1",
+    "ls & touch marker",
+    "ls $(touch marker)",
+    "ls `touch marker`",
+])
+def test_allow_rule_does_not_cover_shell_operators_or_expansion(command):
+    permissions = Permissions(None, mode="ask", allow=["shell(ls)"])
+    assert permissions.decide("shell", command)[0] == "ask"
+
+
+def test_allow_rule_matches_every_safe_command_segment():
+    permissions = Permissions(None, mode="ask", allow=["shell(ls)"])
+    assert permissions.decide("shell", "ls && ls -la")[0] == "allow"
+    assert permissions.decide("shell", "ls && touch marker")[0] == "ask"
+
+
+def test_session_allow_rule_matches_the_command_shown_in_permission_prompt():
+    shown = []
+    permissions = Permissions(None, ask=lambda kind, command, where: shown.append(command) or "a")
+    ok, _ = permissions.authorize("shell", "git   status && git diff", "sandbox")
+
+    assert ok
+    assert len(shown) == 1
+    assert permissions.session_allow == [f"shell({shown[0]})"]
+    assert permissions.decide("shell", shown[0], "sandbox")[0] == "allow"
+
+
+def test_unsafe_command_approved_with_allow_choice_is_only_approved_once():
+    permissions = Permissions(None, ask=lambda kind, command, where: "a")
+    ok, message = permissions.authorize("shell", "ls > output.txt", "sandbox")
+
+    assert ok
+    assert "once" in message
+    assert permissions.session_allow == []
