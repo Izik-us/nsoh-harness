@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 
+from .config import permission_store_path, remote_model_approved
 from .textio import setup_stdio
 
 from .agent import AgentLoop
