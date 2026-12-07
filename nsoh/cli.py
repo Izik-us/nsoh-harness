@@ -206,14 +206,12 @@ def cmd_runs(a):
 
 
 def cmd_apply_run(a):
-    from .patches import PatchStore
+    from .patches import PatchStore, resolve_run_reference
     st = PatchStore(HarnessConfig.load(a.repo))
-    runs = st.runs()
-    ref = a.id
-    e = (runs[0] if not ref and runs else None) or next((x for x in runs if ref and (x.id == ref or x.id.startswith(ref))), None) \
-        or (runs[int(ref) - 1] if ref and ref.isdigit() and 1 <= int(ref) <= len(runs) else None)
+    e, error = resolve_run_reference(st.runs(), a.id)
     if not e:
-        return print("no such run; `nsoh runs` lists them") or sys.exit(1)
+        print(error or "no such run; nsoh runs lists them")
+        sys.exit(1)
     if a.diff:
         return print(e.patch)
     if e.applied:
