@@ -140,7 +140,6 @@ def test_test_verifier_rejects_success_exit_when_every_test_was_skipped(tmp_path
     assert "no test passed" in verdict.summary.lower()
 
 
-def test_test_verifier_rejects_success_exit_when_every_test_was_skipped(tmp_path):
     ctx = _context(tmp_path, [])
     verifier = TestVerifier()
     verifier._pytest = lambda _ctx, _args: (0, "3 skipped in 0.10s")
