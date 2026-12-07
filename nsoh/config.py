@@ -1,9 +1,87 @@
 from __future__ import annotations
 
+import hashlib
+import ipaddress
+import os
+import socket
+import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .textio import read_json
+from .textio import read_json, write_json
+
+
+
+
+def user_config_dir() -> Path:
+    """Return NSOH's per-user configuration directory, outside project checkouts."""
+    if sys.platform == "win32":
+        root = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        return root / "NSOH"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "NSOH"
+    root = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return root / "nsoh"
+
+
+def permission_store_path(repo: Path) -> Path:
+    """Stable user-level permission file for one resolved repository."""
+    resolved = str(Path(repo).expanduser().resolve())
+    digest = hashlib.sha256(resolved.encode("utf-8", errors="surrogatepass")).hexdigest()
+    return user_config_dir() / "permissions" / f"{digest}.json"
+
+
+def is_local_model_url(url: str) -> bool:
+    """Recognize only explicit loopback/local hostnames as local model endpoints."""
+    try:
+        host = (urlsplit(str(url)).hostname or "").casefold().rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in {"localhost", "ip6-localhost"} or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        pass
+    local_names = {
+        socket.gethostname().casefold().rstrip("."),
+        socket.getfqdn().casefold().rstrip("."),
+    }
+    return host in local_names
+
+
+def remote_model_approved(repo: Path, url: str) -> bool:
+    """Whether this exact repository has approved this exact non-local model URL."""
+    if is_local_model_url(url):
+        return True
+    path = user_config_dir() / "approved-model-servers.json"
+    data = read_json(path, {})
+    if not isinstance(data, dict):
+        return False
+    resolved = str(Path(repo).expanduser().resolve())
+    approved = data.get(resolved)
+    return approved == str(url).rstrip("/")
+
+
+def remember_remote_model(repo: Path, url: str) -> Path:
+    """Persist consent for an exact URL and resolved repository, outside the checkout."""
+    resolved = str(Path(repo).expanduser().resolve())
+    path = user_config_dir() / "approved-model-servers.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = read_json(path, {})
+    if not isinstance(data, dict):
+        data = {}
+    data[resolved] = str(url).rstrip("/")
+    write_json(path, data, indent=2)
+    try:
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
 
 
 @dataclass
