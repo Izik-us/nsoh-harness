@@ -60,7 +60,7 @@ def test_remote_model_consent_is_exact_url_and_repository_scoped(tmp_path, monke
 
 
 def test_repository_permissions_file_is_ignored_in_favour_of_user_store(toy, tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "user-config"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path.parent / (tmp_path.name + "-user-config")))
     config_dir = toy / ".nsoh"
     config_dir.mkdir(exist_ok=True)
     (config_dir / "permissions.json").write_text(
