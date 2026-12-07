@@ -11,7 +11,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .textio import SafeOut
+from .textio import SafeOut, sanitize_terminal_text
 
 FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 VERBS = ["Pondering", "Reading the call graph", "Consulting the AST", "Cross-referencing symbols", "Sharpening the verifier",
@@ -138,6 +138,7 @@ class Ui:
         return self._w or (shutil.get_terminal_size((100, 24)).columns if self.live else 100)
 
     def c(self, code: str, text: str) -> str:
+        text = sanitize_terminal_text(text, preserve_sgr=True)
         return f"\x1b[{code}m{text}\x1b[0m" if self.color else text
 
     def _clear(self):
@@ -434,14 +435,14 @@ class Ui:
 
     # ------------------------------------------------------------------ interactive prompts
     def permission(self, kind: str, cmd: str, where: str, inp) -> str:
-        first = (cmd.split() or ["?"])[0]
+        display_cmd = sanitize_terminal_text(cmd, escape_controls=True)
+        first = (display_cmd.split() or ["?"])[0]
         where_txt = "in your REAL repo" if where == "repo" else "in the sandbox copy"
         with self.paused():
             self.p()
             self.p(self.c("33", "  ╭─ permission ────────────────────────────────────────"))
             self.p(self.c("33", "  │ ") + self.c("1", f"⚠ the agent wants to run a {kind} command {where_txt}:"))
-            for ln in cmd.split("\n"):
-                self.p(self.c("33", "  │   ") + self.c("1", ln))
+            self.p(self.c("33", "  │   ") + self.c("1", display_cmd))
             self.p(self.c("33", "  ╰─ ") + f"[y] once  [a] always for '{first}'  [A] allow everything  [n] no  [N] never for '{first}'")
             try:
                 ans = inp(self.rl(self.c("33;1", "  allow? ❯ "))).strip()
@@ -453,9 +454,10 @@ class Ui:
         with self.paused():
             self.p()
             self.p(self.c("35", "  ╭─ the agent asks ────────────────────────────────────"))
-            self.p(self.c("35", "  │ ") + self.c("1", q))
+            self.p(self.c("35", "  │ ") + self.c("1", sanitize_terminal_text(q, escape_controls=True)))
             for i, o in enumerate(options, 1):
-                self.p(self.c("35", "  │ ") + f"{i}. {o}")
+                safe_option = sanitize_terminal_text(o, escape_controls=True)
+                self.p(self.c("35", "  │ ") + f"{i}. {safe_option}")
             self.p(self.c("35", "  ╰─ ") + ("pick a number or type an answer" if options else "type your answer"))
             try:
                 ans = inp(self.rl(self.c("35;1", "  answer ❯ "))).strip()
