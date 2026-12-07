@@ -8,17 +8,15 @@ Patterns: `shell` (all commands) · `shell(git)` / `shell(git push)` (command pr
 Catastrophic commands (rm -rf /, mkfs, fork bombs ...) are refused in every mode."""
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .textio import read_json, write_json
 
-HARD_DENY = [
-    r"\brm\s+(-\w*\s+)*-\w*[rR]\w*\s+(-\w+\s+)*(/|/\*|~|~/|\$HOME|\$\{HOME\})(\s|$)",
-    r"\bmkfs(\.\w+)?\b", r"\bdd\b[^|;&]*\bof=/dev/", r":\(\)\s*\{\s*:\|:&\s*\};:", r">\s*/dev/(sd|nvme|hd)\w*",
-    r"\bchmod\s+-R\s+0?777\s+/(\s|$)", r"\b(shutdown|reboot|halt|poweroff)\b", r"\bgit\s+push\b.*--force(?!-with-lease)\s+\S*\s*(origin\s+)?(main|master)\b",
-]
+HARD_DENY_COMMANDS = {"shutdown", "reboot", "halt", "poweroff"}
+
 SAFE = {"ls", "dir", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "grep", "egrep",
         "fgrep", "rg", "tree", "file", "stat", "du", "df", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname",
         "realpath", "readlink", "id", "hostname", "true", "false", "test", "[", "nproc", "free", "ps", "jq", "column", "nl", "less", "more", "md5sum", "sha1sum", "sha256sum"}
@@ -261,6 +259,76 @@ def is_readonly(cmd: str, where: str = "sandbox") -> bool:
         return False
     return True
 
+def _normalized_delete_target(target: str) -> str:
+    """Normalize only the destructive target forms needed for root/home protection."""
+    value = str(target).strip().replace("\\", "/")
+    home = str(Path.home()).replace("\\", "/").rstrip("/")
+    if value.startswith("~"):
+        value = home + value[1:]
+    value = value.replace("$" + "{HOME}", home).replace("$HOME", home)
+    value = value.replace("\\", "/")
+    if value.endswith("/*"):
+        value = value[:-2] or "/"
+    value = value.rstrip("/") or "/"
+    return os.path.normcase(os.path.normpath(value))
+
+
+def _rm_targets_root_or_home(tokens: list[str]) -> bool:
+    args = tokens[1:]
+    recursive = False
+    targets: list[str] = []
+    options = True
+    for arg in args:
+        if options and arg == "--":
+            options = False
+            continue
+        if options and arg.startswith("-") and arg != "-":
+            recursive |= "r" in arg[1:] or "R" in arg[1:] or arg == "--recursive"
+            recursive |= arg == "--recursive"
+            continue
+        options = False
+        targets.append(arg)
+    if not recursive:
+        return False
+    root = os.path.normcase(os.path.normpath(os.path.abspath(os.sep)))
+    home = os.path.normcase(os.path.normpath(str(Path.home())))
+    return any(_normalized_delete_target(target) in {root, home} for target in targets)
+
+
+def _hard_deny_segment(tokens: list[str]) -> bool:
+    if not tokens:
+        return False
+    executable = _command_name(tokens[0])
+    args = tokens[1:]
+    if executable in HARD_DENY_COMMANDS or executable.startswith("mkfs."):
+        return True
+    if executable == "rm" and _rm_targets_root_or_home(tokens):
+        return True
+    if executable == "dd" and any(arg.startswith("of=/dev/") for arg in args):
+        return True
+    if executable == "chmod":
+        recursive = any(arg in {"-R", "--recursive"} or (arg.startswith("-") and "R" in arg[1:])
+                        for arg in args)
+        if recursive and any(arg.lstrip("0") == "777" for arg in args):
+            targets = [arg for arg in args if not arg.startswith("-") and arg.lstrip("0") != "777"]
+            if any(_normalized_delete_target(target) == os.path.normcase(os.path.normpath(os.path.abspath(os.sep)))
+                   for target in targets):
+                return True
+    if executable == "git" and len(args) >= 2 and args[0] == "push":
+        forced = "--force" in args or "-f" in args
+        safe_force = any(arg.startswith("--force-with-lease") for arg in args)
+        if forced and not safe_force and any(arg in {"main", "master"} for arg in args[1:]):
+            return True
+    for index, arg in enumerate(tokens[:-1]):
+        if arg == ">" and re.fullmatch(r"/dev/(?:sd|nvme|hd)[\w-]+", tokens[index + 1]):
+            return True
+    # Keep the classic fork-bomb spelling on the hard-deny path even though
+    # it is shell syntax rather than a conventional executable invocation.
+    if any(token in {":(){", "(){", ":()"} for token in tokens):
+        return True
+    return False
+
+
 def _prefix_match(actual: list[str], wanted: list[str], normalize_command: bool = False) -> bool:
     if len(actual) < len(wanted) or not wanted:
         return False
@@ -455,11 +523,16 @@ class Permissions:
     def decide(self, kind: str, cmd: str = "", where: str = "sandbox") -> tuple[str, str]:
         """-> ('allow'|'deny'|'ask', reason)"""
         if kind == "shell":
-            for rx in HARD_DENY:
-                if re.search(rx, cmd):
-                    return "deny", "blocked: this command is destructive enough to be refused in every mode"
-            if re.search(r"(^|[\s;&|])sudo\b", cmd) and not any(_spec_match(s, "shell", "sudo") for s in self.allow + self.session_allow):
-                return "deny", "sudo is refused unless you explicitly /allow shell(sudo)"
+            parsed = _parse_command(cmd)
+            if parsed is not None:
+                command_segments = _deny_command_segments(parsed[0])
+                for segment in command_segments:
+                    effective = _unwrap_command(segment)
+                    if _hard_deny_segment(effective):
+                        return "deny", "blocked: this command is destructive enough to be refused in every mode"
+                    if effective and _command_name(effective[0]) == "sudo":
+                        if not any(_spec_match(rule, "shell", "sudo") for rule in self.allow + self.session_allow):
+                            return "deny", "sudo is refused unless you explicitly /allow shell(sudo)"
         for spec in self.deny:
             if _deny_spec_match(spec, kind, cmd):
                 return "deny", f"denied by rule {spec}"
