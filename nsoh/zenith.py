@@ -22,7 +22,7 @@ from .input_broker import InputBroker
 class CodexEngine:
     def __init__(self, repo, llm: LLM | None = None, **overrides):
         self.cfg = HarnessConfig.load(repo, **overrides)
-        self.llm = llm or OllamaLLM(self.cfg.model, self.cfg.ollama_url, self.cfg.num_ctx, self.cfg.embed_model)
+        self.llm = llm or OllamaLLM(self.cfg.model, self.cfg.ollama_url, self.cfg.num_ctx, self.cfg.embed_model, repo=self.cfg.repo)
         self.con = Constitution.load(self.cfg.repo)
 
     def submit(self, goal: str, apply: bool = False) -> dict:
