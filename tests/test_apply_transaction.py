@@ -190,3 +190,30 @@ def test_apply_patch_rejects_a_content_noop_and_preserves_target(tmp_path):
     assert not ok
     assert "touched no files" in message.lower()
     assert target.read_bytes() == b"value = 1\n"
+
+
+def test_noop_run_patch_does_not_mark_run_applied_or_drop_agent_commits(tmp_path):
+    target = tmp_path / "app.py"
+    target.write_bytes(b"value = 1\n")
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 1\n"
+        "+value = 1\n"
+    )
+    workspace = SimpleNamespace(commits=["verified agent edit"], applied_hash=None)
+    store = PatchStore(
+        SimpleNamespace(repo=tmp_path, state_dir=tmp_path),
+        ws=workspace,
+    )
+    entry = PatchEntry("noop-run", "run", "no-op run", patch, 0.0)
+
+    ok, message = store.apply(entry)
+
+    assert not ok and "touched no files" in message.lower()
+    assert workspace.commits == ["verified agent edit"]
+    assert workspace.applied_hash is None
+    assert not entry.applied
+    assert target.read_bytes() == b"value = 1\n"
