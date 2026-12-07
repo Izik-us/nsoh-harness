@@ -19,7 +19,7 @@ from ..patching.edits import Edit
 from ..shell import run_shell
 from ..textio import read_file as read_tf, read_text
 from ..permissions import is_readonly
-from ..sensitive import is_sensitive_path
+from ..sensitive import is_git_metadata_path, is_sensitive_path
 from ..isolation import capability
 from ..input_broker import InputBroker, run_interactive_python
 from ..util import run
@@ -47,6 +47,8 @@ def _workspace_path(root: Path, raw: str) -> tuple[str, Path]:
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("path must be a non-empty string")
     raw = raw.strip().replace("\\", "/")
+    if is_git_metadata_path(raw):
+        raise ValueError(f"Git metadata paths are not accessible: {raw}")
     base = root.resolve()
     candidate = Path(raw)
     try:
@@ -54,6 +56,8 @@ def _workspace_path(root: Path, raw: str) -> tuple[str, Path]:
         rel = resolved.relative_to(base).as_posix()
     except (OSError, ValueError):
         raise ValueError(f"{raw!r} is outside the workspace") from None
+    if is_git_metadata_path(rel):
+        raise ValueError(f"Git metadata paths are not accessible: {raw}")
     return rel or ".", resolved
 
 
@@ -493,11 +497,13 @@ def write_file(a, ctx):
 
 
 def list_dir(a, ctx):
-    root = ctx.ws.sb.path
-    base = (root / str(a.get("path", "."))).resolve()
-    if root.resolve() not in base.parents and base != root.resolve() or not base.is_dir():
+    root = ctx.ws.sb.path.resolve()
+    try:
+        base_rel, base = _workspace_path(root, str(a.get("path", ".")))
+    except ValueError as exc:
+        return ToolResult(False, f"invalid directory path: {exc}", mutated=False)
+    if not base.is_dir():
         return ToolResult(False, f"{a.get('path', '.')} is not a directory inside the repository")
-    base_rel = base.relative_to(root.resolve()).as_posix()
     if is_sensitive_path(base_rel, ctx.ws.con.sensitive_excludes):
         return ToolResult(False, f"blocked sensitive path: {base_rel}", mutated=False)
     depth, lines = max(1, min(int(a.get("depth", 2)), 6)), []
