@@ -162,4 +162,4 @@ def test_run_tests_tool_does_not_report_all_skipped_as_success(tmp_path, monkeyp
     )
     result = run_tests({"paths": ["tests/test_mod.py"]}, ctx)
     assert not result.ok
-    assert "SKIPPED" in result.text
+    assert "SKIPPED" in result.output
