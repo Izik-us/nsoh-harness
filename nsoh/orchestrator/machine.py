@@ -86,6 +86,9 @@ class Orchestrator:
                     report.ok = False
                     break   # later subtasks may depend on this one
             report.patch = self.sb.patch_since_base() if report.ok else ""
+            if report.ok and not report.patch.strip():
+                report.ok = False
+                report.notes.append("no-op: run produced no patch; an empty patch cannot be accepted")
             if report.ok and apply:
                 ok, msg = apply_patch_to_repo(self.cfg.repo, report.patch)
                 report.applied = ok
@@ -202,22 +205,27 @@ class Orchestrator:
             verdicts, diff = [Verdict("apply", False, summary=str(e)[:700])], ""
         else:
             changes = sb.changes()
-            allowed = set(state.allowed_files) | (state.pack.files if state.widen else set())
-            verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
-            broker = InputBroker(llm=self.llm, task=state.subtask.goal, code=verification_code)
-            ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, allowed,
-                                allow_removals="remov" in state.subtask.goal.lower() or "delet" in state.subtask.goal.lower(),
-                                input_broker=broker)
-            verdicts = self.pipeline.run(ctx)
             diff = sb.diff()
+            if not changes or not diff.strip():
+                verdicts = [Verdict("apply", False, summary="no-op: proposed edits produced no changed files or diff")]
+            else:
+                allowed = set(state.allowed_files) | (state.pack.files if state.widen else set())
+                verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
+                broker = InputBroker(llm=self.llm, task=state.subtask.goal, code=verification_code)
+                ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, allowed,
+                                    allow_removals="remov" in state.subtask.goal.lower() or "delet" in state.subtask.goal.lower(),
+                                    input_broker=broker)
+                verdicts = self.pipeline.run(ctx)
         touched = frozenset(f"{f}::{q}" for f, (o, nw) in changes.items() if f.endswith(".py")
                             for q in (lambda d: d["modified"] + d["added"] + d["removed"])(diff_symbols(f, o, nw)))
         lines = sum(changed_line_count(o, nw) for o, nw in changes.values())
         sb.reset()
         failing = next((v for v in verdicts if v.failed and v.blocking), None)
-        ok = all_blocking_ok(verdicts) and bool(prop.edits)
+        noop = any(v.name == "apply" and "no-op" in v.summary.lower() for v in verdicts)
+        ok = all_blocking_ok(verdicts) and bool(prop.edits) and bool(changes) and bool(diff.strip())
+        failure_kind = "noop" if noop else failing.name if failing else ""
         a = Attempt(n, prop, verdicts, score(verdicts, len(self.pipeline.verifiers) + (1 if verdicts and verdicts[0].name == "apply" else 0)),
-                    ok, diff, failing.name if failing else "", error_sig(failing.summary) if failing else "", lines,
+                    ok, diff, failure_kind, error_sig(failing.summary) if failing else "", lines,
                     [v.name for v in verdicts if not v.skipped], touched)
         self.episodes.record(state.subtask.goal, state.targets, prop.ehash, a.failure_kind or "pass", a.error_sig, ok,
                              prop.analysis or f"edit {', '.join(sorted({e.file for e in prop.edits}))}")
@@ -229,8 +237,16 @@ class Orchestrator:
         state.attempts += attempts
         state.pending = []
         passing = [a for a in attempts if a.ok]
-        if passing:   # best-of-N with the verifier as reward; ties -> smallest diff, then model confidence
-            return self._accept(state, min(passing, key=lambda a: (a.changed_lines, -a.proposal.confidence)))
+        if passing:
+            # Only tests/contracts that actually PASSED contribute to verification
+            # strength. Skipped, not-run and failed checks cannot outrank evidence.
+            def strength(attempt):
+                return sum(1 for verdict in attempt.verdicts
+                           if verdict.name in {"tests", "contracts"} and verdict.status == "PASSED")
+            return self._accept(state, min(
+                passing,
+                key=lambda a: (-strength(a), a.changed_lines, -a.proposal.confidence),
+            ))
         best = max(attempts, key=lambda a: (a.score, -a.changed_lines))
         state.last_failed = best
         pairs = list(combinations(attempts, 2))
@@ -241,10 +257,15 @@ class Orchestrator:
 
     def _accept(self, state: TaskState, a: Attempt):
         self.sb.reset()
-        apply_edits(self.sb.path, a.proposal.edits)
+        changed = apply_edits(self.sb.path, a.proposal.edits)
+        final_diff = self.sb.diff()
+        if not changed or not final_diff.strip():
+            self.sb.reset()
+            state.last_failed = a
+            return self._go(state, Phase.ESCALATE, "no-op: final acceptance produced an empty diff")
         self.sb.commit(f"nsoh: {state.subtask.title}")
-        state.result_diff = a.diff
-        weak = not ({"tests", "contracts"} & set(a.ran))
+        state.result_diff = final_diff
+        weak = not any(v.name in {"tests", "contracts"} and v.status == "PASSED" for v in a.verdicts)
         self._reindex()
         self._go(state, Phase.DONE, "verified" + (" (WEAK: no tests/contracts ran)" if weak else ""))
 
