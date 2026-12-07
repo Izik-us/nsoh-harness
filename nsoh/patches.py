@@ -99,7 +99,8 @@ class PatchStore:
         try:
             root = Path(self.cfg.repo).expanduser().resolve()
             write_patch(name, adapt_patch_line_endings(root, e.patch))
-            rc, out = run(["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "apply", "--check", name], root, exact=True)
+            env = {"GIT_CEILING_DIRECTORIES": str(root.parent.resolve())}
+            rc, out = run(["git", "-c", "core.quotepath=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "apply", "--check", name], root, env=env, exact=True)
             return rc == 0, out.strip()
         finally:
             try:
