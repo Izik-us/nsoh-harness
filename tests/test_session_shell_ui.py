@@ -639,3 +639,20 @@ def test_clipped_state_is_not_shown_to_the_user_but_prompt_stays_bounded(toy):
     assert len(res.steps[0].text) > 19000                         # the user (and session) get all of it
     assert len(llm.calls[1]["messages"][1]["content"]) < 9000     # the 8k-token window still gets a bounded view
     ws.close()
+
+
+@pytest.mark.parametrize("rel", [".git/config", ".git/hooks/pre-commit", ".GIT/config"])
+def test_git_metadata_paths_are_blocked_for_edit_and_file_tools(tmp_path, rel):
+    from nsoh.patching.edits import EditError, apply_edits
+    from nsoh.sensitive import is_sensitive_path
+
+    root = tmp_path
+    target = root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("protected\n", encoding="utf-8")
+
+    assert is_sensitive_path(rel)
+    with pytest.raises(EditError, match=r"(?i)git"):
+        apply_edits(root, [Edit(rel, "protected", "modified")])
+    with pytest.raises(ValueError, match=r"(?i)git"):
+        builtin._workspace_path(root, rel)
