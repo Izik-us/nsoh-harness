@@ -118,7 +118,7 @@ def cmd_spec(a):
 def cmd_summarize(a):
     from .index.summaries import Summarizer
     cfg, _, idx, _, _ = _load(a)
-    n = Summarizer(idx, OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx), cfg.state_dir / "summaries.db").build(a.limit)
+    n = Summarizer(idx, OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx, repo=cfg.repo), cfg.state_dir / "summaries.db").build(a.limit)
     print(f"summarized {n} files")
 
 
