@@ -104,7 +104,7 @@ class Sandbox:
         for k, v in (("core.quotepath", "false"), ("core.autocrlf", "false"), ("core.safecrlf", "false"),
                      ("core.precomposeunicode", "false"), ("i18n.commitEncoding", "utf-8")):
             self._git("config", k, v, check=False)      # unicode filenames stay readable; CRLF files are not rewritten
-        self._git("add", "-A")
+        self._git("add", "-A", "--force")
         self._git("commit", "-qm", "base", "--no-gpg-sign", "--allow-empty")
         self.base = self.head()
         return self
@@ -114,7 +114,7 @@ class Sandbox:
 
     def reset(self):
         self._git("reset", "-q", "--hard", "HEAD")
-        self._git("clean", "-fdq")
+        self._git("clean", "-fdqx")
 
     def stage(self):
         self._git("add", "-A")
@@ -126,8 +126,8 @@ class Sandbox:
 
     def changed_files(self) -> list[str]:
         self.stage()
-        return [l for l in self._git("diff", "--cached", "--name-only", "HEAD").split("\n")
-                if l and "__pycache__/" not in l and not l.endswith(".pyc")]
+        return [l for l in self._git("diff", "--cached", "--no-renames", "--name-only", "HEAD").split("\n")
+                if l]
 
     def changes(self) -> dict[str, tuple[str | None, str | None]]:
         """file -> (old, new) for every changed file vs HEAD."""
@@ -135,6 +135,10 @@ class Sandbox:
         for f in self.changed_files():
             rc, old = run(["git", "show", f"HEAD:{f}"], self.path)
             p = self.path / f
+            if f.casefold().endswith(".pyc") or "__pycache__" in Path(f).parts:
+                out[f] = (None if rc != 0 else "<compiled bytecode>",
+                          None if not p.exists() else "<compiled bytecode>")
+                continue
             out[f] = (normalize_newlines(old) if rc == 0 else None, read_text(p) if p.exists() else None)
         return out
 

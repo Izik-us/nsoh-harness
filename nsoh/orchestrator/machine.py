@@ -85,6 +85,11 @@ class Orchestrator:
                 if state.phase != Phase.DONE:
                     report.ok = False
                     break   # later subtasks may depend on this one
+            report.changed_tests = sorted(
+                f for f in self.sb.changed_files()
+                if f.startswith(("tests/", "test/")) or Path(f).name.startswith("test_")
+                or Path(f).name in {"conftest.py", "pytest.ini", "tox.ini", "noxfile.py"}
+            )
             report.patch = self.sb.patch_since_base() if report.ok else ""
             if report.ok and not report.patch.strip():
                 report.ok = False
@@ -153,9 +158,7 @@ class Orchestrator:
                 if h.id not in state.targets and h.id not in state.extra_ids:
                     state.extra_ids.append(h.id)
                     added = True
-            if name in self.index.files:
-                state.allowed_files.add(name)
-                added = True
+            # Needed context never grants permission to edit the referenced file.
         state.needs_log = []
         return added
 

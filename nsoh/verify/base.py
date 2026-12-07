@@ -41,6 +41,7 @@ class VerifyContext:
     changes: dict                    # file -> (old, new)
     allowed_files: set = field(default_factory=set)
     allow_removals: bool = False
+    allow_test_edits: bool = False
     cache: dict = field(default_factory=dict)
     input_broker: Any = None           # shared runtime input resolver; absent in headless contexts
 
@@ -50,7 +51,16 @@ class VerifyContext:
 
     @property
     def py_changed(self) -> list[str]:
-        return [f for f in self.changes if f.endswith(".py") and self.changes[f][1] is not None]
+        return [f for f in self.changes if f.casefold().endswith(".py")]
+
+    @property
+    def changed_tests(self) -> list[str]:
+        return sorted(
+            f for f in self.changes
+            if Path(f).name.startswith("test_")
+            or Path(f).name in {"conftest.py", "pytest.ini", "tox.ini", "noxfile.py"}
+            or Path(f).parts[:1] in {("tests",), ("test",)}
+        )
 
 
 class Verifier:

@@ -17,6 +17,7 @@ class RunReport:
     patch_path: str = ""
     applied: bool = False
     notes: list = field(default_factory=list)
+    changed_tests: list[str] = field(default_factory=list)
 
     def _task_md(self, t: TaskState, depth: int = 0) -> list[str]:
         pad = "  " * depth
@@ -35,6 +36,9 @@ class RunReport:
     def to_markdown(self) -> str:
         lines = [f"# NSOH run {self.run_id}", f"**Goal:** {self.goal}", f"**Result:** {'VERIFIED PATCH' if self.ok else 'NOT COMPLETED'}"
                  + (" (applied to repo)" if self.applied else ""), ""]
+        if self.changed_tests:
+            lines += ["", "**Changed test/configuration files:**"]
+            lines += [f"- `{path}`" for path in self.changed_tests]
         for t in self.tasks:
             lines += self._task_md(t)
         lines += [""] + [f"- note: {n}" for n in self.notes]
@@ -50,4 +54,5 @@ class RunReport:
             write_patch(d / "patch.diff", self.patch)
             self.patch_path = str(d / "patch.diff")
         write_json(d / "report.json", {"run_id": self.run_id, "goal": self.goal, "ok": self.ok,
-                                       "applied": self.applied, "patch": self.patch_path}, indent=2)
+                                       "applied": self.applied, "patch": self.patch_path,
+                                       "changed_tests": self.changed_tests}, indent=2)
