@@ -96,3 +96,57 @@ def test_sandbox_git_ignores_workspace_fsmonitor_and_hooks(toy, tmp_path):
         assert not hook_marker.exists(), "workspace-controlled Git hook was executed"
     finally:
         sb.cleanup()
+
+
+def test_bwrap_hides_existing_home_credential_directories(tmp_path, monkeypatch):
+    import nsoh.isolation as isolation
+
+    home = tmp_path / "home"
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+    hidden = [
+        home / ".ssh",
+        home / ".aws",
+        home / ".azure",
+        home / ".kube",
+        home / ".docker",
+        home / ".config" / "gcloud",
+    ]
+    for directory in hidden:
+        directory.mkdir(parents=True)
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        isolation,
+        "capability",
+        lambda: isolation.IsolationCapability("bwrap", True, "test bubblewrap", "/usr/bin/bwrap"),
+    )
+
+    command, isolated = isolation.wrap_command("printf safe", cwd)
+
+    assert isolated
+    assert isinstance(command, list)
+    masks = [command[i + 1] for i, arg in enumerate(command[:-1])
+             if arg == "--tmpfs"]
+    assert set(map(str, hidden)) <= set(masks)
+    assert command.index("--tmpfs") < command.index("/bin/bash")
+
+
+def test_bwrap_does_not_add_masks_for_missing_credential_directories(tmp_path, monkeypatch):
+    import nsoh.isolation as isolation
+
+    home = tmp_path / "home"
+    cwd = tmp_path / "project"
+    home.mkdir()
+    cwd.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        isolation,
+        "capability",
+        lambda: isolation.IsolationCapability("bwrap", True, "test bubblewrap", "/usr/bin/bwrap"),
+    )
+
+    command, isolated = isolation.wrap_command("printf safe", cwd)
+
+    assert isolated
+    assert "--tmpfs" not in command
