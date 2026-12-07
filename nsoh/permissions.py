@@ -77,6 +77,15 @@ def _mask_quoted_punctuation(command: str) -> str:
     return "".join(out)
 
 
+class _ShellToken(str):
+    """String token retaining whether punctuation originated inside quotes/escapes."""
+
+    def __new__(cls, value: str, literal: bool = False):
+        instance = super().__new__(cls, value)
+        instance.literal = literal
+        return instance
+
+
 def _parse_command(cmd: str) -> tuple[list[list[str]], list[str], bool] | None:
     """Tokenize shell syntax without evaluating it.
 
@@ -113,7 +122,7 @@ def _parse_command(cmd: str) -> tuple[list[list[str]], list[str], bool] | None:
         else:
             if not literal and any(char in token for char in _SHELL_PUNCTUATION):
                 unsafe = True
-            current.append(token)
+            current.append(_ShellToken(token, literal))
     if not current:
         return None
     parsed.append(current)
@@ -230,17 +239,168 @@ def is_readonly(cmd: str, where: str = "sandbox") -> bool:
         return False
     return True
 
-def _spec_match(spec: str, kind: str, cmd: str) -> bool:
-    m = re.fullmatch(r"(\w+)(?:\((.*)\))?", spec.strip())
-    if not m or m.group(1) != kind:
+def _prefix_match(actual: list[str], wanted: list[str], normalize_command: bool = False) -> bool:
+    if len(actual) < len(wanted) or not wanted:
         return False
-    pat = (m.group(2) or "").strip()
-    if not pat or pat == "*":
+    left, right = list(actual), list(wanted)
+    if normalize_command:
+        left[0] = _command_name(left[0])
+        right[0] = _command_name(right[0])
+    return left[:len(right)] == right
+
+
+def _deny_command_segments(command_segments: list[list[str]]) -> list[list[str]]:
+    """Expose commands nested after backgrounding and inside subshell/process-substitution syntax."""
+    out: list[list[str]] = []
+    for segment in command_segments:
+        current: list[str] = []
+        for token in segment:
+            if not getattr(token, "literal", False) and token in {"&", "(", ")"}:
+                if current:
+                    out.append(current)
+                current = []
+            else:
+                current.append(token)
+        if current:
+            out.append(current)
+    return out
+
+
+def _unwrap_command(tokens: list[str]) -> list[str]:
+    """Peel common shell utility wrappers to identify the executable they launch."""
+    current = list(tokens)
+    while current:
+        head = _command_name(current[0])
+        if head == "env":
+            i = 1
+            while i < len(current):
+                item = current[i]
+                if item == "--":
+                    i += 1
+                    break
+                if item in {"-i", "--ignore-environment", "-0", "--null", "-v", "--debug"}:
+                    i += 1
+                elif item in {"-u", "--unset", "-C", "--chdir"}:
+                    i += 2
+                elif item.startswith(("--unset=", "--chdir=")) or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", item):
+                    i += 1
+                else:
+                    break
+            current = current[i:]
+            continue
+        if head == "command":
+            i = 1
+            while i < len(current) and current[i] in {"-p", "-v", "-V"}:
+                i += 1
+            if i < len(current) and current[i] == "--":
+                i += 1
+            current = current[i:]
+            continue
+        if head == "nohup":
+            current = current[1:]
+            continue
+        if head == "time":
+            i = 1
+            while i < len(current):
+                item = current[i]
+                if item in {"-p", "--portability"}:
+                    i += 1
+                elif item in {"-o", "--output", "-f", "--format"}:
+                    i += 2
+                elif item.startswith(("-o", "-f")) and item not in {"-o", "-f"}:
+                    i += 1
+                else:
+                    break
+            current = current[i:]
+            continue
+        if head == "xargs":
+            i = 1
+            takes_value = {"-E", "-I", "-L", "-n", "-P", "-s", "-d", "-a",
+                           "--eof", "--replace", "--max-lines", "--max-args",
+                           "--max-procs", "--max-chars", "--delimiter", "--arg-file"}
+            while i < len(current):
+                item = current[i]
+                if item == "--":
+                    i += 1
+                    break
+                if item in takes_value:
+                    i += 2
+                elif any(item.startswith(option) and item != option
+                         for option in {"-E", "-I", "-L", "-n", "-P", "-s", "-d", "-a"}):
+                    i += 1
+                elif item.startswith("--") and "=" in item:
+                    i += 1
+                elif item.startswith("-") and item != "-":
+                    i += 1
+                else:
+                    break
+            current = current[i:]
+            continue
+        break
+    return current
+
+
+def _format_command(parsed: tuple[list[list[str]], list[str], bool]) -> str:
+    command_segments, operators, _unsafe = parsed
+    pieces = []
+    for index, segment in enumerate(command_segments):
+        pieces.append(shlex.join(segment))
+        if index < len(operators):
+            pieces.append(operators[index])
+    return " ".join(pieces)
+
+
+def _spec_match(spec: str, kind: str, cmd: str) -> bool:
+    match = re.fullmatch(r"(\w+)(?:\((.*)\))?", spec.strip())
+    if not match or match.group(1) != kind:
+        return False
+    pattern = (match.group(2) or "").strip()
+    if kind != "shell":
+        if not pattern or pattern == "*":
+            return True
+        wanted = (pattern[:-2] if pattern.endswith(":*") else pattern).split()
+        command_parts = segments(cmd) or [cmd]
+        return all(_tokens(part)[:len(wanted)] == wanted for part in command_parts)
+
+    parsed = _parse_command(cmd)
+    if parsed is None or parsed[2]:
+        return False
+    command_segments, command_operators, _ = parsed
+    if not pattern or pattern == "*":
         return True
-    pat = pat[:-2] if pat.endswith(":*") else pat
-    want = pat.split()
-    segs = segments(cmd) or [cmd]
-    return all(_strip_env(_tokens(s))[:len(want)] == want for s in segs)
+
+    pattern = pattern[:-2] if pattern.endswith(":*") else pattern
+    wanted_parsed = _parse_command(pattern)
+    if wanted_parsed is None or wanted_parsed[2]:
+        return False
+    wanted_segments, wanted_operators, _ = wanted_parsed
+    if len(wanted_segments) == 1:
+        return all(_prefix_match(segment, wanted_segments[0]) for segment in command_segments)
+    if command_operators != wanted_operators or len(command_segments) != len(wanted_segments):
+        return False
+    return all(_prefix_match(segment, wanted) for segment, wanted in zip(command_segments, wanted_segments))
+
+
+def _deny_spec_match(spec: str, kind: str, cmd: str) -> bool:
+    match = re.fullmatch(r"(\w+)(?:\((.*)\))?", spec.strip())
+    if not match or match.group(1) != kind:
+        return False
+    pattern = (match.group(2) or "").strip()
+    if not pattern or pattern == "*":
+        return True
+
+    pattern = pattern[:-2] if pattern.endswith(":*") else pattern
+    parsed = _parse_command(cmd)
+    wanted_parsed = _parse_command(pattern)
+    if parsed is None or wanted_parsed is None or wanted_parsed[2]:
+        return False
+    wanted_segments = [_unwrap_command(segment) for segment in wanted_parsed[0]]
+    candidates = [_unwrap_command(segment) for segment in _deny_command_segments(parsed[0])]
+    return any(
+        _prefix_match(candidate, wanted, normalize_command=True)
+        for candidate in candidates
+        for wanted in wanted_segments
+    )
 
 
 class Permissions:
@@ -279,7 +439,7 @@ class Permissions:
             if re.search(r"(^|[\s;&|])sudo\b", cmd) and not any(_spec_match(s, "shell", "sudo") for s in self.allow + self.session_allow):
                 return "deny", "sudo is refused unless you explicitly /allow shell(sudo)"
         for spec in self.deny:
-            if _spec_match(spec, kind, cmd):
+            if _deny_spec_match(spec, kind, cmd):
                 return "deny", f"denied by rule {spec}"
         ro = kind == "shell" and where == "sandbox" and is_readonly(cmd, where)
         if self.mode == "plan" and not ro:
@@ -299,19 +459,30 @@ class Permissions:
         if self.ask is None:
             hint = "/allow shell(<cmd>)" if kind == "shell" else "/mode auto"
             return False, f"needs approval and no interactive user is attached (start nsoh with --allow-all-tools, or {hint})"
-        ans = self.ask(kind, cmd, where)             # y | a | A | n | N
-        first = (_strip_env(_tokens(segments(cmd)[0])) or [cmd])[0] if segments(cmd) else cmd
+        parsed = _parse_command(cmd) if kind == "shell" else None
+        display_cmd = _format_command(parsed) if parsed is not None and not parsed[2] else cmd
+        ans = self.ask(kind, display_cmd, where)       # y | a | A | n | N
         if ans == "y":
             return True, "approved once"
         if ans == "a":
-            rule = f"shell({first})" if kind == "shell" else kind
-            self.session_allow.append(rule)
-            return True, f"approved; {rule} allowed for this session"
+            if kind != "shell":
+                self.session_allow.append(kind)
+                return True, f"approved; {kind} allowed for this session"
+            if parsed is not None and not parsed[2]:
+                rule = f"shell({display_cmd})"
+                self.session_allow.append(rule)
+                return True, f"approved; {rule} allowed for this session"
+            return True, "approved once; unsafe shell syntax was not saved as a session-wide allow rule"
         if ans == "A":
             self.mode = "auto"
             return True, "auto mode on for the rest of the session"
         if ans == "N":
-            rule = f"shell({first})" if kind == "shell" else kind
-            self.add(rule, deny=True, persist=False)
-            return False, f"refused; {rule} denied for this session"
+            if kind != "shell":
+                self.add(kind, deny=True, persist=False)
+                return False, f"refused; {kind} denied for this session"
+            if parsed is not None and not parsed[2]:
+                rule = f"shell({display_cmd})"
+                self.add(rule, deny=True, persist=False)
+                return False, f"refused; {rule} denied for this session"
+            return False, "refused once; unsafe shell syntax was not saved as a rule"
         return False, "refused by the user"
