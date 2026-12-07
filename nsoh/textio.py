@@ -33,7 +33,7 @@ from pathlib import Path
 
 __all__ = ["decode_exact", "encode_exact", "write_patch", "read_patch", "TextFile", "decode_bytes", "decode_line", "read_file", "read_text", "write_text", "write_file", "scrub",
            "detect_newline", "setup_stdio", "child_env", "SafeOut", "safe_print", "can_encode", "ASCII_FALLBACK",
-           "normalize_newlines", "json_dumps", "read_json", "write_json", "append_text"]
+           "normalize_newlines", "sanitize_terminal_text", "json_dumps", "read_json", "write_json", "append_text"]
 
 # (BOM bytes, codec that consumes the BOM, explicit codec we record so the byte order survives a write-back)
 _BOMS = ((codecs.BOM_UTF32_LE, "utf-32", "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32", "utf-32-be"),
@@ -210,7 +210,7 @@ def sanitize_terminal_text(value, *, escape_controls: bool = False, preserve_sgr
                     continue
             # OSC strings end at BEL or ST; DCS/PM/APC/SOS use ST.
             if i + 1 < size and text[i + 1] in ("]", "P", "^", "_", "X"):
-                terminators = ("\\x07", "\\x1b\\\\") if text[i + 1] == "]" else ("\\x1b\\\\",)
+                terminators = ("\x07", "\x1b\\") if text[i + 1] == "]" else ("\x1b\\",)
                 j = i + 2
                 while j < size:
                     if text.startswith(terminators[0], j) or (len(terminators) > 1 and text.startswith(terminators[1], j)):
@@ -259,9 +259,9 @@ def sanitize_terminal_text(value, *, escape_controls: bool = False, preserve_sgr
             continue
         if ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F:
             if escape_controls:
-                escapes = {"\\n": "\\n", "\\r": "\\r", "\\t": "\\t"}
+                escapes = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
                 out.append(escapes.get(char, f"\\x{ord(char):02x}"))
-            elif char in ("\\n", "\\t"):
+            elif char in ("\n", "\t"):
                 out.append(char)
             i += 1
             continue
