@@ -170,3 +170,21 @@ def test_windows_like_environment_end_to_end(tmp_path):
     sess = next((repo / ".nsoh" / "sessions").glob("*.json"))
     assert "≈" in json.loads(sess.read_text(encoding="utf-8"))["steps"][0]["obs"]
     assert "≈" in (repo / "share.md").read_text(encoding="utf-8")
+
+
+def test_child_env_removes_credential_variables_from_environment_and_overrides(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "host-key")
+    monkeypatch.setenv("GITHUB_TOKEN", "host-token")
+    monkeypatch.setenv("APP_SECRET_VALUE", "host-secret")
+    monkeypatch.setenv("DB_PASSWORD", "host-password")
+    monkeypatch.setenv("NORMAL_SETTING", "visible")
+    result = T.child_env({
+        "CUSTOM_ACCESS_KEY": "override-key",
+        "CUSTOM_TOKEN": "override-token",
+        "CUSTOM_PASSWORD": "override-password",
+        "SAFE_CHILD_VALUE": "visible-child",
+    })
+    assert not any(any(part in name.casefold() for part in ("key", "token", "secret", "password"))
+                   for name in result)
+    assert result["NORMAL_SETTING"] == "visible"
+    assert result["SAFE_CHILD_VALUE"] == "visible-child"
