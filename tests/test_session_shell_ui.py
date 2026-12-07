@@ -823,3 +823,54 @@ def test_ui_sanitizes_model_tool_and_shell_output_before_rendering():
     assert "clipboard" not in rendered and "title" not in rendered
     assert "\x1b]52" not in rendered and "\x1b]0" not in rendered
     assert "\x1b[2J" not in rendered
+
+
+@pytest.mark.parametrize("command", [
+    "echo shutdown",
+    "echo sudo",
+    "grep reboot README.md",
+    "printf 'poweroff\\n'",
+    "grep 'shutdown now' file.txt",
+])
+def test_hard_deny_does_not_block_dangerous_words_in_arguments(command):
+    permissions = Permissions(None, mode="auto")
+    assert permissions.decide("shell", command)[0] != "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "shutdown now",
+    "reboot",
+    "halt",
+    "poweroff",
+    "mkfs.ext4 /dev/sda",
+    "dd if=image of=/dev/sda",
+    "chmod -R 777 /",
+    "echo x > /dev/sda",
+    "rm -rf /",
+    "rm -rf /*",
+    "rm -rf /home/alice/",
+    "rm -rf /home/alice/*",
+    "rm -rf ~/",
+    "rm -rf ~/*",
+    'rm -rf "$HOME"/',
+    'rm -rf "' + chr(36) + '{HOME}"/*',
+])
+def test_hard_deny_blocks_dangerous_command_names_and_normalized_targets(command, monkeypatch):
+    monkeypatch.setenv("HOME", "/home/alice")
+    permissions = Permissions(None, mode="auto")
+    assert permissions.decide("shell", command)[0] == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "sudo ls",
+    "ls && sudo cat secret.txt",
+    "grep sudo README.md",
+    "echo 'sudo rm -rf /'",
+])
+def test_sudo_policy_only_triggers_when_sudo_is_a_command(command):
+    permissions = Permissions(None, mode="auto")
+    decision = permissions.decide("shell", command)[0]
+    if command.startswith("sudo ") or "&& sudo " in command:
+        assert decision == "deny"
+    else:
+        assert decision != "deny"
