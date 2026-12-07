@@ -1,7 +1,9 @@
 """Verifier stack, cheap -> expensive: syntax, scope, lint, graph (signature-break), tests, contracts."""
 from __future__ import annotations
 
+import ast
 import fnmatch
+import inspect
 import os
 import json
 import shutil
@@ -32,65 +34,57 @@ class SyntaxVerifier(Verifier):
 
 
 class ScopeVerifier(Verifier):
-    name, cost = "scope", 0
+    name, cost = "scope", 1
+
+    @staticmethod
+    def _test_or_config(path: str) -> bool:
+        from pathlib import PurePosixPath
+        p = PurePosixPath(path.replace("\\", "/"))
+        return p.parts[:1] in {("tests",), ("test",)} or p.name.startswith("test_") or p.name in {
+            "conftest.py", "pytest.ini", "tox.ini", "noxfile.py"
+        }
 
     def run(self, ctx):
-        errs = []
-        total = 0
-        for f, (old, new) in ctx.changes.items():
-            if ctx.allowed_files and f not in ctx.allowed_files and not (f.startswith("tests/") and old is None):
-                errs.append(f"edited {f}, outside allowed files {sorted(ctx.allowed_files)[:6]}")
-            if any(fnmatch.fnmatch(f, g) for g in ctx.constitution.protected_paths):
-                errs.append(f"{f} is a protected path")
-            total += changed_line_count(old, new)
-            if f.endswith(".py") and old and new and not ctx.allow_removals:
-                gone = [q for q in diff_symbols(f, old, new)["removed"]
-                        if not q.split(".")[-1].startswith("_") and "." not in q]
-                if gone:
-                    errs.append(f"{f}: removed public symbol(s) {gone}")
-        if total > ctx.cfg.max_changed_lines:
-            errs.append(f"patch changes {total} lines (limit {ctx.cfg.max_changed_lines}); make it smaller")
-        return Verdict(self.name, not errs, summary="; ".join(errs) if errs else f"{total} changed lines, in scope")
-
-
-
-
-class AdapterDiagnosticsVerifier(Verifier):
-    """Run language-adapter diagnostics on proposed source before accepting an edit."""
-    name, cost = "adapter-diagnostics", 1
-
-    def run(self, ctx):
-        passed, failed, not_run = [], [], []
-        for filename, (_, proposed) in ctx.changes.items():
-            if proposed is None or filename.endswith(".py"):
+        issues, changed = [], 0
+        files = sorted(ctx.changes)
+        if len(files) > getattr(ctx.cfg, "max_changed_files", 40):
+            issues.append(f"too many changed files ({len(files)})")
+        for path, (old, new) in ctx.changes.items():
+            from pathlib import PurePosixPath
+            p = PurePosixPath(path.replace("\\", "/"))
+            if p.suffix.casefold() == ".pyc" or "__pycache__" in p.parts:
+                issues.append(f"{path}: compiled bytecode is not an editable source file")
                 continue
-            adapter = detect_adapter(filename)
-            if adapter is None:
-                continue
-            if not adapter.capabilities().get("diagnostics", False):
-                not_run.append(f"{filename}: {adapter.language} diagnostics unavailable")
-                continue
-            result = adapter.diagnostics(ctx.root / filename, proposed)
-            if result.unsupported:
-                not_run.append(f"{filename}: {'; '.join(result.diagnostics) or 'diagnostics unsupported'}")
-            elif result.ok:
-                passed.append(filename)
-            else:
-                detail = "; ".join(result.diagnostics) or result.output or "diagnostics failed"
-                failed.append(f"{filename}: {detail}")
+            existed = old is not None
+            new_test = self._test_or_config(path) and not existed and p.name not in {
+                "conftest.py", "pytest.ini", "tox.ini", "noxfile.py"
+            }
+            if self._test_or_config(path) and existed and not getattr(ctx, "allow_test_edits", False):
+                issues.append(f"{path}: editing an existing test/configuration file requires explicit test-edit allowance")
+            elif path not in ctx.allowed_files and not new_test:
+                issues.append(f"{path}: outside authorised edit scope")
+            for protected in getattr(ctx.constitution, "protected_paths", []) or []:
+                if fnmatch.fnmatch(path, protected):
+                    issues.append(f"{path}: protected path")
+                    break
+            changed += changed_line_count(old, new)
+            if existed and path.casefold().endswith(".py"):
+                old_symbols = index_source(path, old or "").symbols
+                new_symbols = index_source(path, new or "").symbols
+                remaining = {sym.qualname for sym in new_symbols}
+                removed = [sym.qualname for sym in old_symbols
+                           if sym.qualname not in remaining
+                           and sym.kind in {"function", "class", "method"}
+                           and all(part and not part.startswith("_") for part in sym.qualname.split("."))]
+                if removed and not getattr(ctx, "allow_removals", False):
+                    issues.append(f"{path}: removed public symbol(s): {removed[:8]}")
+        max_lines = getattr(ctx.cfg, "max_changed_lines", 500)
+        if changed > max_lines:
+            issues.append(f"too many changed lines ({changed} > {max_lines})")
+        return Verdict(self.name, not issues,
+                       summary="; ".join(issues[:12]) if issues else f"scope clear: {len(files)} file(s), {changed} changed line(s)")
 
-        if failed:
-            return Verdict(self.name, False, summary="; ".join(failed[:6]),
-                           detail="\\n".join(failed), raw="\\n".join(failed))
-        if not passed and not_run:
-            return Verdict(self.name, False, blocking=False, skipped=True, status="NOT RUN",
-                           summary="; ".join(not_run[:6]))
-        if not passed:
-            return Verdict(self.name, False, blocking=False, skipped=True, status="SKIPPED",
-                           summary="no changed files have adapter diagnostics")
-        suffix = f"; not run: {'; '.join(not_run[:3])}" if not_run else ""
-        return Verdict(self.name, True,
-                       summary=f"adapter diagnostics passed for {len(passed)} file(s){suffix}")
+
 
 
 class LintVerifier(Verifier):
@@ -142,68 +136,115 @@ def _breaking(old_params: list[dict], new_params: list[dict]) -> str | None:
     return None
 
 
+def _call_signature_issues(source: str, names: set[str], signature: inspect.Signature, path: str) -> list[str]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return [f"{path}: cannot inspect callers: {exc.msg}"]
+    issues = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        called = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        if called not in names:
+            continue
+        if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
+            issues.append(f"{path}:{node.lineno}: dynamic call arguments cannot be proven compatible")
+            continue
+        try:
+            signature.bind(*[object() for _ in node.args],
+                           **{k.arg: object() for k in node.keywords if k.arg is not None})
+        except TypeError as exc:
+            issues.append(f"{path}:{node.lineno}: call no longer binds: {exc}")
+    return issues
+
+
 class GraphVerifier(Verifier):
-    """Symbolic guard: a signature change must not strand callers that were not updated."""
-    name, cost = "graph", 1
+    name, cost = "graph", 2
+
+    @staticmethod
+    def _init(symbols, cls):
+        q = cls.qualname + ".__init__"
+        return next((s for s in symbols if s.qualname == q and s.kind in {"method", "function"}), None)
 
     def run(self, ctx):
-        problems = []
-        idx, g = ctx.index, ctx.graph
-        for f in ctx.py_changed:
-            old, new = ctx.changes[f]
-            if old is None:
+        issues = []
+        for path in ctx.py_changed:
+            old, new = ctx.changes.get(path, (None, None))
+            before = index_source(path, old or "").symbols
+            after = index_source(path, new or "").symbols
+            new_by_q = {s.qualname: s for s in after}
+            for old_symbol in before:
+                if old_symbol.kind not in {"function", "method", "class"}:
+                    continue
+                current = new_by_q.get(old_symbol.qualname)
+                if current is None:
+                    continue
+                if old_symbol.kind == "class":
+                    old_init, new_init = self._init(before, old_symbol), self._init(after, current)
+                    old_params = old_init.params if old_init else []
+                    new_params = new_init.params if new_init else []
+                    if not _breaking(old_params, new_params):
+                        continue
+                    signature = _signature(new_params)
+                    names = {old_symbol.name}
+                else:
+                    if not _breaking(old_symbol.params, current.params):
+                        continue
+                    signature = _signature(current.params)
+                    names = {old_symbol.name, old_symbol.qualname.split(".")[-1]}
+                sid = f"{path}::{old_symbol.qualname}"
+                try:
+                    callers = set(ctx.graph.callers(sid))
+                except Exception:
+                    callers = set()
+                files = {path}
+                for caller_id in callers:
+                    caller = getattr(ctx.index, "symbols", {}).get(caller_id)
+                    if caller is not None:
+                        files.add(caller.file)
+                for caller_path in sorted(f for f in files if f and f.endswith(".py")):
+                    if caller_path in ctx.changes:
+                        source = ctx.changes[caller_path][1] or ""
+                    else:
+                        try:
+                            source = (ctx.root / caller_path).read_text(encoding="utf-8")
+                        except (OSError, UnicodeError):
+                            issues.append(f"{caller_path}: caller source unavailable for {old_symbol.qualname}")
+                            continue
+                    issues.extend(_call_signature_issues(source, names, signature, caller_path))
+        return Verdict(self.name, not issues,
+                       summary="; ".join(issues[:10]) if issues else "changed signatures and callers are compatible")
+
+
+
+
+class CoverageVerifier(Verifier):
+    name, cost = "coverage", 4
+    TEXT_FORMATS = {".md", ".rst", ".txt", ".json", ".jsonl", ".toml", ".yaml", ".yml",
+                    ".ini", ".cfg", ".csv", ".tsv", ".sh", ".ps1", ".bat", ".patch", ".diff"}
+    SPECIAL_NAMES = {".gitignore", ".gitattributes", ".editorconfig", "license", "makefile"}
+
+    def run(self, ctx):
+        unknown = []
+        for path in sorted(ctx.changes):
+            from pathlib import PurePosixPath
+            p = PurePosixPath(path.replace("\\", "/"))
+            if p.suffix.casefold() in {".py", ".pyc"} or "__pycache__" in p.parts:
                 continue
-            o = {s.qualname: s for s in index_source(f, old).symbols if s.kind in ("function", "method", "class")}
-            n = {s.qualname: s for s in index_source(f, new).symbols if s.kind in ("function", "method", "class")}
-            for q, so in o.items():
-                sn = n.get(q)
-                if sn is None or so.kind == "class":
-                    continue
-                why = _breaking(so.params, sn.params)
-                if not why:
-                    continue
-                sid = f"{f}::{q}"
-                callers = [c for c in g.callers(sid) if idx.symbols[c].file not in ctx.changes and idx.symbols[c].kind != "module"]
-                if callers:
-                    problems.append(f"{q}: {why}; callers not updated: {sorted(callers)[:4]}")
-        return Verdict(self.name, not problems, summary="; ".join(problems) if problems else "no breaking signature changes")
-
-
-def _known_failure_entry(entry) -> tuple[str, bool] | None:
-    """Known failures are exact node IDs by default; globbing must be explicitly declared."""
-    if isinstance(entry, str):
-        value = entry.strip()
-        return (value, False) if value else None
-    if isinstance(entry, dict):
-        value = str(entry.get("pattern") or entry.get("id") or "").strip()
-        if not value:
-            return None
-        is_glob = entry.get("match") == "glob" or entry.get("glob") is True
-        return value, is_glob
-    return None
-
-
-def _known_failure_matches(nodeid: str, entry) -> bool:
-    parsed = _known_failure_entry(entry)
-    if parsed is None:
-        return False
-    value, is_glob = parsed
-    return fnmatch.fnmatchcase(nodeid, value) if is_glob else nodeid == value
-
-
-def _collected_nodeids(output: str) -> list[str]:
-    """Extract pytest node IDs from --collect-only -q output."""
-    found = []
-    for line in output.splitlines():
-        value = line.strip()
-        if "::" not in value or value.startswith(("=", "E ", "ERROR ")):
-            continue
-        # Quiet collection prints node IDs as one item per line. Discard summary
-        # and progress text even when a plugin decorates the output.
-        candidate = value.split()[0]
-        if ".py::" in candidate and candidate not in found:
-            found.append(candidate)
-    return found
+            if p.suffix.casefold() in self.TEXT_FORMATS or p.name.casefold() in self.SPECIAL_NAMES:
+                continue
+            try:
+                from ..adapters.polyglot import detect_adapter
+                adapter = detect_adapter(path)
+            except Exception:
+                adapter = None
+            if adapter is None:
+                unknown.append(path)
+        if unknown:
+            return Verdict(self.name, False, blocking=True, skipped=True, status="NOT RUN",
+                           summary=f"no verifier examined changed file(s): {unknown[:8]}")
+        return Verdict(self.name, True, summary=f"verification coverage recognised all {len(ctx.changes)} changed file(s)")
 
 
 class TestVerifier(Verifier):
