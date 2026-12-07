@@ -9,6 +9,7 @@ Catastrophic commands (rm -rf /, mkfs, fork bombs ...) are refused in every mode
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shlex
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -260,18 +261,21 @@ def is_readonly(cmd: str, where: str = "sandbox") -> bool:
     return True
 
 def _normalized_delete_target(target: str) -> str:
-    """Normalize only the destructive target forms needed for root/home protection."""
+    """Normalize a delete target independent of the host path flavour.
+
+    The shell classifier runs on Windows too, but the model can still request
+    POSIX paths such as / or /home/user. Preserve those semantics rather than
+    letting ntpath reinterpret them relative to the current drive.
+    """
     value = str(target).strip().replace("\\", "/")
     home = str(os.environ.get("HOME") or Path.home()).replace("\\", "/").rstrip("/")
     if value == "~" or value.startswith("~/"):
         value = home + value[1:]
     value = value.replace("$" + "{HOME}", home).replace("$HOME", home)
-    value = value.replace("\\", "/")
-    value = value.rstrip("/")
     if value.endswith("/*"):
         value = value[:-2] or "/"
     value = value.rstrip("/") or "/"
-    return os.path.normcase(os.path.normpath(os.path.abspath(value)))
+    return posixpath.normpath(value)
 
 
 def _rm_targets_root_or_home(tokens: list[str]) -> bool:
@@ -293,8 +297,8 @@ def _rm_targets_root_or_home(tokens: list[str]) -> bool:
         targets.append(arg)
     if not recursive:
         return False
-    root = os.path.normcase(os.path.normpath(os.path.abspath(os.sep)))
-    home = os.path.normcase(os.path.normpath(os.path.abspath(os.environ.get("HOME") or str(Path.home()))))
+    root = _normalized_delete_target("/")
+    home = _normalized_delete_target(os.environ.get("HOME") or str(Path.home()))
     return any(_normalized_delete_target(target) in {root, home} for target in targets)
 
 
@@ -314,7 +318,7 @@ def _hard_deny_segment(tokens: list[str]) -> bool:
                         for arg in args)
         if recursive and any(arg.lstrip("0") == "777" for arg in args):
             targets = [arg for arg in args if not arg.startswith("-") and arg.lstrip("0") != "777"]
-            if any(_normalized_delete_target(target) == os.path.normcase(os.path.normpath(os.path.abspath(os.sep)))
+            if any(_normalized_delete_target(target) == _normalized_delete_target("/")
                    for target in targets):
                 return True
     if executable == "git" and len(args) >= 2 and args[0] == "push":
