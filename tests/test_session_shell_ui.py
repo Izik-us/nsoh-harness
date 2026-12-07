@@ -874,3 +874,83 @@ def test_sudo_policy_only_triggers_when_sudo_is_a_command(command):
         assert decision == "deny"
     else:
         assert decision != "deny"
+
+
+def test_run_patch_preserves_pending_agent_edit_after_resync_and_reverification(toy):
+    rep = run_orchestrator(toy)
+    cfg = HarnessConfig.load(toy)
+    llm = ScriptedLLM([{}])
+    ws = Workspace(cfg, llm)
+    edit = Edit("pkg/util.py", "return add(x, x)", "return add(x, 0) + x")
+    result = ws.try_edits([edit], title="pending agent edit")
+    assert result["ok"]
+    assert ws.commits and "return add(x, 0) + x" in ws.patch()
+
+    out = io.StringIO()
+    repl = Repl(cfg, llm, Telemetry(), out, color=False, workspace=ws)
+    repl.cmd_run_apply([], rep.run_id)
+
+    assert "return a + b" in (toy / "pkg/core.py").read_text()
+    assert "return add(x, x)" in (toy / "pkg/util.py").read_text()
+    assert "return add(x, 0) + x" in (ws.sb.path / "pkg/util.py").read_text()
+    pending_agent = PatchStore(cfg, ws).agent()
+    assert pending_agent is not None and not pending_agent.applied
+    assert "preserved" in out.getvalue() and "NOT been applied to your repo" in out.getvalue()
+    assert "represented in the destination" not in out.getvalue()
+    ws.close()
+
+
+def test_idle_prompt_ctrl_c_clears_line_and_keeps_repl_running(toy):
+    cfg = HarnessConfig.load(toy)
+    calls = 0
+
+    def interrupt_once(_prompt=""):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise KeyboardInterrupt
+        return "/quit"
+
+    out = io.StringIO()
+    repl = Repl(cfg, ScriptedLLM([{}]), Telemetry(), out, interrupt_once, color=False)
+    repl.start(warm=False)
+
+    assert calls == 2
+    assert "bye. session" in out.getvalue()
+
+
+def test_clean_exit_persists_unapplied_agent_patch_as_recovery_run(toy):
+    cfg = HarnessConfig.load(toy)
+    llm = ScriptedLLM([{}])
+    ws = Workspace(cfg, llm)
+    result = ws.try_edits(
+        [Edit("pkg/util.py", "return add(x, x)", "return add(x, 0) + x")],
+        title="pending shutdown edit",
+    )
+    assert result["ok"] and ws.commits
+    expected_patch = ws.patch()
+
+    out = io.StringIO()
+    repl = Repl(cfg, llm, Telemetry(), out, lambda _prompt="": "/quit", color=False, workspace=ws)
+    repl.start(warm=False)
+
+    recovered = PatchStore(cfg).runs()
+    assert len(recovered) == 1
+    assert recovered[0].kind == "run" and not recovered[0].applied
+    assert recovered[0].patch == expected_patch
+    assert "unapplied agent edits saved" in out.getvalue()
+    assert "return add(x, x)" in (toy / "pkg/util.py").read_text()
+
+
+def test_ui_prompt_keyboard_interrupt_propagates_to_cancel_turn():
+    ui = Ui(io.StringIO(), color=False, live=False)
+
+    def interrupt(_prompt):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        ui.permission("shell", "touch file", "sandbox", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        ui.question("Continue?", [], interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        ui.keep_going(10, 5, interrupt)
