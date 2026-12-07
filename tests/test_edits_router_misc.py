@@ -140,3 +140,53 @@ def test_workspace_rejects_noop_edit_and_reports_noop_adoption(toy):
         assert adopted["noop"]
     finally:
         ws.close()
+
+
+def test_resolving_needed_test_file_adds_context_without_authorizing_edits(toy):
+    from nsoh.orchestrator.machine import Orchestrator
+    from nsoh.orchestrator.state import Subtask, TaskState
+
+    index = Index(toy)
+    harness = object.__new__(Orchestrator)
+    harness.index = index
+    state = TaskState(Subtask("T1", "fix behavior", "fix the API"))
+    state.needs_log = ["tests/test_core.py"]
+
+    assert harness._resolve_needs(state)
+    assert state.extra_ids
+    assert "tests/test_core.py" not in state.allowed_files
+
+
+def test_existing_test_modifications_require_explicit_allowance(tmp_path):
+    old = "def test_contract():\\n    assert True\\n"
+    new = "def test_contract():\\n    assert False\\n"
+    base = dict(
+        changes={"tests/test_contract.py": (old, new)},
+        allowed_files={"tests/test_contract.py"},
+        constitution=types.SimpleNamespace(protected_paths=[]),
+        cfg=types.SimpleNamespace(max_changed_lines=500),
+        allow_removals=False,
+    )
+    denied = ScopeVerifier().run(types.SimpleNamespace(**base, allow_test_edits=False))
+    assert not denied.ok
+    assert "test file" in denied.summary.lower()
+    allowed = ScopeVerifier().run(types.SimpleNamespace(**base, allow_test_edits=True))
+    assert allowed.ok
+
+
+def test_new_test_file_is_allowed_but_pytest_configuration_is_not_exempt(tmp_path):
+    base = dict(
+        allowed_files=set(),
+        constitution=types.SimpleNamespace(protected_paths=[]),
+        cfg=types.SimpleNamespace(max_changed_lines=500),
+        allow_removals=False,
+        allow_test_edits=False,
+    )
+    new_test = ScopeVerifier().run(types.SimpleNamespace(
+        **base, changes={"tests/test_new.py": (None, "def test_new(): pass\\n")}
+    ))
+    assert new_test.ok
+    conftest = ScopeVerifier().run(types.SimpleNamespace(
+        **base, changes={"tests/conftest.py": (None, "VALUE = 1\\n")}
+    ))
+    assert not conftest.ok

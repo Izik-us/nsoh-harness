@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from nsoh.tools.builtin import run_tests
-from nsoh.verify.checks import CoverageVerifier, GraphVerifier, ScopeVerifier, TestVerifier
+from nsoh.verify.checks import CoverageVerifier, GraphVerifier, ScopeVerifier, TestVerifier, _breaking
 
 
 def _context(root: Path, known_failures):
@@ -237,3 +237,114 @@ def test_scope_verifier_explicitly_rejects_compiled_bytecode(tmp_path):
     verdict = ScopeVerifier().run(ctx)
     assert not verdict.ok
     assert "bytecode" in verdict.summary.lower()
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ([{"name": "a", "kind": "pos", "default": False},
+      {"name": "b", "kind": "pos", "default": True}],
+     [{"name": "a", "kind": "pos", "default": False},
+      {"name": "rest", "kind": "vararg", "default": True}]),
+    ([{"name": "a", "kind": "pos", "default": False}],
+     [{"name": "a", "kind": "pos", "default": False},
+      {"name": "required", "kind": "kwonly", "default": False}]),
+    ([{"name": "a", "kind": "pos", "default": False},
+      {"name": "rest", "kind": "vararg", "default": True}],
+     [{"name": "a", "kind": "pos", "default": False}]),
+    ([{"name": "a", "kind": "pos", "default": False},
+      {"name": "b", "kind": "pos", "default": False}],
+     [{"name": "inserted", "kind": "pos", "default": True},
+      {"name": "a", "kind": "pos", "default": False},
+      {"name": "b", "kind": "pos", "default": False}]),
+    ([{"name": "a", "kind": "pos", "default": True}],
+     [{"name": "a", "kind": "pos", "default": False}]),
+])
+def test_signature_guard_detects_previously_valid_call_shapes_that_no_longer_bind(old, new):
+    assert _breaking(old, new)
+
+
+def test_graph_verifier_checks_constructor_changes_and_same_file_callers(tmp_path):
+    old = (
+        "class API:\\n"
+        "    def __init__(self, value, mode='safe'):\\n"
+        "        self.value = value\\n"
+        "\\n"
+        "def build():\\n"
+        "    return API(1)\\n"
+    )
+    new = (
+        "class API:\\n"
+        "    def __init__(self, value, mode):\\n"
+        "        self.value = value\\n"
+        "\\n"
+        "def build():\\n"
+        "    return API(1)\\n"
+    )
+    caller_id = "pkg/api.py::build"
+    class Graph:
+        def callers(self, _sid):
+            return {caller_id}
+
+    index = SimpleNamespace(symbols={
+        caller_id: SimpleNamespace(file="pkg/api.py", kind="function")
+    })
+    ctx = SimpleNamespace(
+        py_changed=["pkg/api.py"],
+        changes={"pkg/api.py": (old, new)},
+        index=index,
+        graph=Graph(),
+        root=tmp_path,
+    )
+    verdict = GraphVerifier().run(ctx)
+    assert not verdict.ok
+    assert "constructor" in verdict.summary.lower() or "api" in verdict.summary.lower()
+
+
+def test_graph_verifier_accepts_changed_callers_when_the_new_call_shape_is_valid(tmp_path):
+    old = (
+        "class API:\\n"
+        "    def __init__(self, value, mode='safe'):\\n"
+        "        self.value = value\\n"
+        "\\n"
+        "def build():\\n"
+        "    return API(1)\\n"
+    )
+    new = (
+        "class API:\\n"
+        "    def __init__(self, value, mode):\\n"
+        "        self.value = value\\n"
+        "\\n"
+        "def build():\\n"
+        "    return API(1, 'fast')\\n"
+    )
+    caller_id = "pkg/api.py::build"
+    class Graph:
+        def callers(self, _sid):
+            return {caller_id}
+
+    index = SimpleNamespace(symbols={
+        caller_id: SimpleNamespace(file="pkg/api.py", kind="function")
+    })
+    ctx = SimpleNamespace(
+        py_changed=["pkg/api.py"],
+        changes={"pkg/api.py": (old, new)},
+        index=index,
+        graph=Graph(),
+        root=tmp_path,
+    )
+    verdict = GraphVerifier().run(ctx)
+    assert verdict.ok
+
+
+def test_scope_verifier_rejects_removed_public_method(tmp_path):
+    old = "class API:\\n    def public_method(self, value):\\n        return value\\n"
+    new = "class API:\\n    pass\\n"
+    ctx = SimpleNamespace(
+        changes={"pkg/api.py": (old, new)},
+        allowed_files={"pkg/api.py"},
+        constitution=SimpleNamespace(protected_paths=[]),
+        cfg=SimpleNamespace(max_changed_lines=500),
+        allow_removals=False,
+    )
+    verdict = ScopeVerifier().run(ctx)
+    assert not verdict.ok
+    assert "public_method" in verdict.summary
