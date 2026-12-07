@@ -954,3 +954,46 @@ def test_ui_prompt_keyboard_interrupt_propagates_to_cancel_turn():
         ui.question("Continue?", [], interrupt)
     with pytest.raises(KeyboardInterrupt):
         ui.keep_going(10, 5, interrupt)
+
+
+def test_run_reference_resolver_orders_exact_id_list_number_then_unique_prefix():
+    from nsoh.patches import PatchEntry, resolve_run_reference
+
+    runs = [
+        PatchEntry("202612070001", "run", "first", "", 1.0),
+        PatchEntry("202612070002", "run", "second", "", 2.0),
+        PatchEntry("202612070003", "run", "third", "", 3.0),
+    ]
+    exact, error = resolve_run_reference(runs, "202612070002")
+    assert exact is runs[1] and not error
+
+    # "2" is a list number and also a prefix shared by all three timestamp ids.
+    second, error = resolve_run_reference(runs, "2")
+    assert second is runs[1] and not error
+
+    ambiguous, error = resolve_run_reference(runs, "20261207")
+    assert ambiguous is None and "ambiguous" in error
+    assert all(entry.id in error for entry in runs)
+
+    unique, error = resolve_run_reference(runs, "202612070003")
+    assert unique is runs[2] and not error
+
+
+def test_repl_apply_run_uses_list_number_before_prefix_matching(toy):
+    cfg = HarnessConfig.load(toy, n_samples=1)
+    rep1 = run_orchestrator(toy)
+    # Restore the target file so a second independent verified run can be produced.
+    core = toy / "pkg/core.py"
+    core.write_text(core.read_text().replace("return a + b", "return a - b"))
+    rep2 = run_orchestrator(toy)
+    assert rep1.run_id != rep2.run_id
+
+    store = PatchStore(cfg)
+    runs = store.runs()
+    assert len(runs) >= 2
+    # Select the second displayed run, not the newest run by its shared year prefix.
+    expected = runs[1]
+    out = io.StringIO()
+    repl = Repl(cfg, ScriptedLLM([{}]), Telemetry(), out, color=False)
+    resolved = repl._run_entry("2")
+    assert resolved is not None and resolved.id == expected.id
