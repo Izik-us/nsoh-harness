@@ -69,6 +69,44 @@ class Workspace:
             self.refresh()
         return {"ok": ok, "verdicts": verdicts, "diff": diff, "lines": lines, "files": files}
 
+    def try_patch(self, patch: str, title: str = "restored verified patch", commit: bool = True) -> dict:
+        """Apply a saved unified patch in the sandbox, run the normal verifier pipeline, then commit it.
+
+        This is used when an external run patch is applied to the real repository while
+        agent edits are pending. The pending agent patch is rebased onto the refreshed
+        repository and must pass verification again before it is kept in the workspace.
+        """
+        sb = self.sb
+        sb.reset()
+        ok, message = apply_patch_to_repo(sb.path, patch)
+        if not ok:
+            sb.reset()
+            return {"ok": False, "verdicts": [Verdict("apply", False, summary=message[:700])],
+                    "diff": "", "lines": 0, "files": []}
+        changes = sb.changes()
+        if not changes:
+            sb.reset()
+            return {"ok": False, "verdicts": [Verdict("apply", False, summary="patch made no workspace changes")],
+                    "diff": "", "lines": 0, "files": []}
+
+        verification_code = "\\n\\n".join(f"# {name}\\n{new or ''}" for name, (_old, new) in changes.items())
+        broker = InputBroker(llm=self.llm, task=title, code=verification_code)
+        ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set(),
+                            input_broker=broker)
+        verdicts = self.pipeline.run(ctx)
+        accepted = all_blocking_ok(verdicts)
+        diff = sb.diff()
+        lines = sum(changed_line_count(old, new) for old, new in changes.values())
+        files = list(changes)
+        if accepted and commit:
+            sb.commit(f"nsoh: {title}")
+            self.commits.append(title)
+            self.refresh()
+        else:
+            sb.reset()
+        return {"ok": accepted, "verdicts": verdicts, "diff": diff if accepted else "",
+                "lines": lines, "files": files}
+
     def adopt_changes(self, title: str) -> dict:
         """Changes made to the sandbox by a shell command get the same treatment as an edit: verified, then committed or
         rolled back — so nothing unverified can ride along into /apply."""
