@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .agent import AgentLoop
+from .config import permission_store_path, remote_model_approved, remember_remote_model
 from .memory.manager import MemoryManager
 from .models import ModelManager
 from .patches import PatchStore, resolve_run_reference
@@ -55,7 +56,7 @@ class Repl:
         self.ws, self.mem, self.reg = workspace, MemoryManager(cfg), default_registry()
         self.session = session or Session.new(cfg.state_dir)
         self.tel.bind_session(self.session)
-        self.perms = perms or Permissions(cfg.state_dir / "permissions.json")
+        self.perms = perms or Permissions(permission_store_path(cfg.repo))
         self.perms.ask = self._confirm
         self.agent: AgentLoop | None = None
         self.editor = ""
@@ -154,7 +155,26 @@ class Repl:
             line = line[:-1].rstrip() + "\n" + self.inp(self.ui.rl(self.c("90", "  … "))).rstrip()
         return line.strip()
 
+    def _confirm_remote_model(self) -> bool:
+        if remote_model_approved(self.cfg.repo, self.cfg.ollama_url):
+            return True
+        self.p(self.c("33", "  ⚠ This repository configures a non-local model server."))
+        self.p(self.c("33", f"  {self.cfg.ollama_url} may receive source code and prompts from this repository."))
+        try:
+            answer = self.inp("  Send repository context to this server? [y/N] ").strip().casefold()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer not in {"y", "yes"}:
+            self.p(self.c("31", "  remote model server not approved; no repository context was sent"))
+            self.running = False
+            return False
+        path = remember_remote_model(self.cfg.repo, self.cfg.ollama_url)
+        self.p(self.c("90", f"  approval saved per repository in user config: {path}"))
+        return True
+
     def start(self, warm: bool = True):
+        if not self._confirm_remote_model():
+            return
         self.ensure_ws()
         if warm and hasattr(self.llm, "url"):
             r = self.models.ensure(self.llm.model, self.cfg.num_ctx)
