@@ -47,6 +47,7 @@ nsoh run "…" --apply            # apply the verified patch to the working tree
 4. The verifier is the reward: N samples are executed in the sandbox; the smallest passing diff wins.
 5. Repeated identical failure means missing context ⇒ WIDEN, not "try harder".
 6. A patch accepted without a passing test or contract is labeled WEAK; a skipped required check cannot satisfy the verification gate.
+7. Constitution contract commands are executable code. Review every contracts[].cmd entry in .nsoh/constitution.json before running NSOH on an unfamiliar repository; those commands run during verification and may execute project code.
 
 ## Honest limits (Mk1 core)
 * Python remains the full reference index. JavaScript/TypeScript/C/C++/MATLAB adapters provide lightweight syntax, symbol, diagnostics, and runtime capabilities; call resolution and cross-language semantics are heuristic or unavailable.
@@ -172,3 +173,7 @@ New config keys: `gen_reserve`, `require_read_before_edit`, `strict_schema`, `us
 * Common credential and local-data paths (`.env*`, `.aws/`, private keys, local databases, etc.) are excluded from sandbox copies, indexing, and file tools. Add patterns in `.nsoh/constitution.json` under `sensitive_excludes`; defaults remain enabled. On Linux, Bubblewrap/Firejail can provide OS-level mount/network isolation when installed. macOS can use `sandbox-exec`; Windows and systems without an isolation backend use explicit policy-only mode. Approved shell commands can access real repositories only when `where=repo` is allowed, and auto mode allows code execution.
 * `python_eval` and `run_tests` require execution permission at the tool boundary. In ask mode they need approval; auto mode intentionally allows them. This does not isolate code from the host.
 * Not built: on-the-fly tool creation (Live-SWE-agent style), test-first fault localisation, parallel verifier-guided search, LoRA flywheel.
+
+### Repository trust and remote models
+
+Project-level .nsoh/config.json is untrusted configuration, not a trusted permissions file. Persistent shell allow/deny rules live in the current user's NSOH configuration directory and are keyed by the resolved repository path. A non-loopback model URL requires explicit approval in an interactive session; approval is tied to that repository and exact URL. RPC/MCP and non-interactive model calls fail closed until that approval exists.
