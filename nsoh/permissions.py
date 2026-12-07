@@ -22,24 +22,116 @@ HARD_DENY = [
 SAFE = {"ls", "dir", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "printenv", "grep", "egrep",
         "fgrep", "rg", "tree", "file", "stat", "du", "df", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname",
         "realpath", "readlink", "id", "hostname", "true", "false", "test", "[", "nproc", "free", "ps", "jq", "column", "nl", "less", "more", "md5sum", "sha1sum", "sha256sum"}
-SAFE_GIT = {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "blame", "remote", "describe", "shortlog",
-            "grep", "ls-tree", "cat-file", "tag", "config", "stash"}          # `stash`/`branch`/`tag` only when listing (see below)
-GIT_MUTATING_FLAGS = {"-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--set-upstream-to", "push", "pop", "drop", "apply", "clear", "save", "set"}
+SAFE_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog",
+            "grep", "ls-tree", "cat-file"}
 SANDBOX_RUNNERS = [("pytest",), ("python", "-m", "pytest"), ("python3", "-m", "pytest"), ("ruff", "check"), ("ruff", "format", "--check"),
                    ("python", "--version"), ("python3", "--version"), ("pip", "list"), ("pip", "show"), ("pip", "freeze"),
                    ("python", "-m", "ruff", "check"), ("mypy",), ("python", "-m", "mypy")]
-_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
+
+_SHELL_SEPARATORS = {"|", "&&", "||", ";"}
+_SHELL_PUNCTUATION = set("();<>|&")
+_LITERAL_MASK = {char: chr(0xE000 + i) for i, char in enumerate("();<>|&")}
+_MASK_LITERAL = {value: key for key, value in _LITERAL_MASK.items()}
+
+
+def _mask_quoted_punctuation(command: str) -> str:
+    """Protect quoted/escaped shell punctuation before shlex exposes punctuation tokens."""
+    out = []
+    quote = None
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if quote == "'":
+            if char == "'":
+                quote = None
+                out.append(char)
+            else:
+                out.append(_LITERAL_MASK.get(char, char))
+            i += 1
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = None
+                out.append(char)
+                i += 1
+                continue
+            if char == "\\" and i + 1 < len(command):
+                nxt = command[i + 1]
+                out.extend((char, _LITERAL_MASK.get(nxt, nxt)))
+                i += 2
+                continue
+            out.append(_LITERAL_MASK.get(char, char))
+            i += 1
+            continue
+        if char == "\\" and i + 1 < len(command):
+            nxt = command[i + 1]
+            out.extend((char, _LITERAL_MASK.get(nxt, nxt)))
+            i += 2
+            continue
+        if char in ("'", '"'):
+            quote = char
+        out.append(char)
+        i += 1
+    if quote is not None:
+        raise ValueError("unclosed shell quote")
+    return "".join(out)
+
+
+def _parse_command(cmd: str) -> tuple[list[list[str]], list[str], bool] | None:
+    """Tokenize shell syntax without evaluating it.
+
+    The result is (command segments, accepted separators, unsafe syntax). This is
+    deliberately not a shell parser: any operator outside the supported separator
+    set is retained as unsafe and therefore cannot receive read-only approval.
+    """
+    if not isinstance(cmd, str):
+        return None
+    unsafe = any(char in cmd for char in ("$", chr(96), "\n", "\r"))
+    if any(mask in cmd for mask in _MASK_LITERAL):
+        unsafe = True
+    try:
+        masked = _mask_quoted_punctuation(cmd)
+        lexer = shlex.shlex(masked, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        raw_tokens = list(lexer)
+    except ValueError:
+        return None
+
+    parsed = []
+    operators = []
+    current = []
+    for raw in raw_tokens:
+        literal = any(mask in raw for mask in _MASK_LITERAL)
+        token = "".join(_MASK_LITERAL.get(char, char) for char in raw)
+        if not literal and token in _SHELL_SEPARATORS:
+            if not current:
+                return None
+            parsed.append(current)
+            operators.append(token)
+            current = []
+        else:
+            if not literal and any(char in token for char in _SHELL_PUNCTUATION):
+                unsafe = True
+            current.append(token)
+    if not current:
+        return None
+    parsed.append(current)
+    return parsed, operators, unsafe
 
 
 def segments(cmd: str) -> list[str]:
-    return [s for s in _SPLIT.split(cmd.strip()) if s.strip()]
+    parsed = _parse_command(cmd)
+    if parsed is None:
+        return []
+    return [shlex.join(segment) for segment in parsed[0]]
 
 
 def _tokens(seg: str) -> list[str]:
     try:
-        return shlex.split(seg)
+        return shlex.split(seg, posix=True)
     except ValueError:
-        return seg.split()
+        return []
 
 
 def _strip_env(toks: list[str]) -> list[str]:
@@ -48,47 +140,95 @@ def _strip_env(toks: list[str]) -> list[str]:
     return toks
 
 
-def is_readonly(cmd: str, where: str = "sandbox") -> bool:
-    """Conservative: unknown means NOT read-only."""
-    if re.search(r"[`]|\$\(|(?<![<>0-9&])>(?!&)|>>|\btee\b|<<", cmd):
+def _command_name(token: str) -> str:
+    return token.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+
+
+def _has_option(args: list[str], exact: set[str], prefixes: tuple[str, ...] = ()) -> bool:
+    return any(arg in exact or any(arg.startswith(prefix) for prefix in prefixes) for arg in args)
+
+
+def _uniq_writes_output(args: list[str]) -> bool:
+    takes_value = {"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"}
+    positional = []
+    skip_next = False
+    for index, arg in enumerate(args):
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in takes_value:
+            skip_next = True
+        elif arg == "--":
+            positional.extend(args[index + 1:])
+            break
+        elif arg.startswith("-") and arg != "-":
+            continue
+        else:
+            positional.append(arg)
+    return len(positional) > 1
+
+
+def _readonly_git(args: list[str]) -> bool:
+    if not args or args[0] not in SAFE_GIT:
         return False
-    for seg in segments(cmd):
-        t = _strip_env(_tokens(seg))
-        if not t:
-            continue
-        head = t[0]
-        # Environment expansion can inject options into otherwise-safe commands.
-        # It therefore requires approval instead of receiving read-only auto-approval.
-        if re.search(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]+\})", seg):
-            return False
-        if head == "env":
-            # Bare env only prints the environment. Arguments may launch another program.
-            if len(t) == 1:
-                continue
-            return False
-        if head == "sort":
-            # sort output flags mutate files despite an otherwise read-only verb.
-            if any(arg == "-o" or (arg.startswith("-o") and arg != "-o")
-                   or arg == "--output" or arg.startswith("--output=")
-                   for arg in t[1:]):
-                return False
-            continue
-        if head in SAFE:
-            continue
-        if head == "sed" and "-i" not in " ".join(t) and "--in-place" not in t:
-            continue
-        if head == "find" and not re.search(r"-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b", seg):
-            continue
-        if head == "git":
-            sub = next((x for x in t[1:] if not x.startswith("-")), "")
-            if sub in SAFE_GIT and not (set(t[1:]) & GIT_MUTATING_FLAGS) and not (sub in ("config", "stash", "tag", "remote") and len(t) > 3):
-                continue
-            return False
-        if where == "sandbox" and any(tuple(t[:len(r)]) == r for r in SANDBOX_RUNNERS):
-            continue
+    options = args[1:]
+    if _has_option(options, {"--output", "-o"}, ("--output=", "-o")):
+        return False
+    if _has_option(options, {"--open-files-in-pager", "-O"}, ("--open-files-in-pager=", "-O")):
+        return False
+    if _has_option(options, {"--ext-diff"}, ("--ext-diff=",)):
         return False
     return True
 
+
+def is_readonly(cmd: str, where: str = "sandbox") -> bool:
+    """Conservative: unknown syntax or commands never receive read-only approval."""
+    parsed = _parse_command(cmd)
+    if parsed is None:
+        return False
+    command_segments, _operators, unsafe = parsed
+    if unsafe:
+        return False
+
+    for raw_tokens in command_segments:
+        tokens = _strip_env(raw_tokens)
+        if not tokens:
+            return False
+        head = _command_name(tokens[0])
+        args = tokens[1:]
+        if head == "rg":
+            if _has_option(args, {"--pre"}, ("--pre=",)):
+                return False
+            continue
+        if head == "sort":
+            if _has_option(args, {"-o", "--output"}, ("-o", "--output=",
+                                                       "--compress-program", "--compress-program=")):
+                return False
+            continue
+        if head == "tree":
+            if _has_option(args, {"-o", "--output", "--output-file"}, ("-o", "--output=",
+                                                                         "--output-file=")):
+                return False
+            continue
+        if head == "uniq":
+            if _uniq_writes_output(args):
+                return False
+            continue
+        if head == "git":
+            if _readonly_git(args):
+                continue
+            return False
+        if head == "find":
+            if not any(arg in {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fls"}
+                       or arg.startswith("-fprint") for arg in args):
+                continue
+            return False
+        if head in SAFE:
+            continue
+        if where == "sandbox" and any(tuple(tokens[:len(runner)]) == runner for runner in SANDBOX_RUNNERS):
+            continue
+        return False
+    return True
 
 def _spec_match(spec: str, kind: str, cmd: str) -> bool:
     m = re.fullmatch(r"(\w+)(?:\((.*)\))?", spec.strip())
