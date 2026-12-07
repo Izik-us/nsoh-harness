@@ -641,7 +641,7 @@ def test_clipped_state_is_not_shown_to_the_user_but_prompt_stays_bounded(toy):
     ws.close()
 
 
-@pytest.mark.parametrize("rel", [".git/config", ".git/hooks/pre-commit", ".GIT/config"])
+@pytest.mark.parametrize("rel", [".git/config", ".git/hooks/pre-commit", ".GIT/config", "nested/../.git/config"])
 def test_git_metadata_paths_are_blocked_for_edit_and_file_tools(tmp_path, rel):
     from nsoh.patching.edits import EditError, apply_edits
     from nsoh.sensitive import is_sensitive_path
@@ -656,3 +656,18 @@ def test_git_metadata_paths_are_blocked_for_edit_and_file_tools(tmp_path, rel):
         apply_edits(root, [Edit(rel, "protected", "modified")])
     with pytest.raises(ValueError, match=r"(?i)git"):
         builtin._workspace_path(root, rel)
+
+
+def test_workspace_path_rejects_symlink_alias_into_git_metadata(tmp_path):
+    from nsoh.tools.builtin import _workspace_path
+
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    alias = tmp_path / "metadata-alias"
+    try:
+        alias.symlink_to(git_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlink creation is not supported")
+
+    with pytest.raises(ValueError, match=r"(?i)git metadata"):
+        _workspace_path(tmp_path, "metadata-alias/config")
