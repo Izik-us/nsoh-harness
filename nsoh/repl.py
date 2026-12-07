@@ -534,22 +534,52 @@ class Repl:
         ok, msg = st.check(e)
         if not ok:
             return self.p(self.c("31", f"cannot apply {e.id} cleanly: {msg[:300]}") + "\n" + self.c("90", "your repo changed since this patch was made; review it with /diff and apply by hand"))
+        # A run patch targets the real repository, not the interactive agent's
+        # pending patch. Preserve that patch before resync destroys the old sandbox.
+        pending_agent_patch = ""
+        if e.kind == "run" and self.ws is not None and self.ws.commits:
+            pending_agent_patch = self.ws.patch()
         ok, msg = st.apply(e)
         if not ok:
             return self.p(self.c("31", f"could not apply: {msg[:500]}"))
         self.p(self.c("32", f"✔ {msg}"))
-        # The destination has changed. Rebuild the sandbox from that exact
-        # destination so subsequent reads/edits cannot continue from a stale
-        # pre-apply snapshot. This works for Git and non-Git destination folders.
         if self.ws is not None:
             try:
                 dropped = self.ws.resync()
                 self.agent = None
-                self.ensure_ws()
-                self.p(self.c("90", f"  sandbox refreshed from {Path(self.cfg.repo).expanduser().resolve()}"))
-                if dropped:
-                    self.p(self.c("90", f"  {dropped} sandbox commit(s) are now represented in the destination"))
+                if pending_agent_patch:
+                    title = f"restored agent edits after applying run {e.id}"
+                    try:
+                        restored = self.ws.try_patch(pending_agent_patch, title=title)
+                    except Exception as exc:
+                        restored = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                    if restored.get("ok"):
+                        self.ensure_ws()
+                        self.p(self.c("90", f"  sandbox refreshed from {Path(self.cfg.repo).expanduser().resolve()}"))
+                        self.p(self.c("32", f"  preserved {len(self.ws.commits)} pending agent edit commit(s) in the sandbox; they have NOT been applied to your repo"))
+                    else:
+                        recovery_goal = f"Recovered pending agent edits after applying run patch {e.id}"
+                        recovery_path = st.save_recovery(pending_agent_patch, recovery_goal)
+                        self.ensure_ws()
+                        reason = restored.get("error") or "; ".join(
+                            v.summary for v in restored.get("verdicts", []) if getattr(v, "failed", False)
+                        ) or "the patch did not pass verification against the updated repository"
+                        self.p(self.c("33", f"  agent edits could not be safely restored: {str(reason)[:300]}"))
+                        self.p(self.c("33", f"  recovery patch saved to {recovery_path}; it remains unapplied and is available in /patches"))
+                else:
+                    self.ensure_ws()
+                    self.p(self.c("90", f"  sandbox refreshed from {Path(self.cfg.repo).expanduser().resolve()}"))
+                    if e.kind == "agent" and dropped:
+                        self.p(self.c("90", f"  {dropped} agent commit(s) are represented in the destination"))
             except Exception as exc:
+                if pending_agent_patch:
+                    try:
+                        recovery_path = st.save_recovery(
+                            pending_agent_patch, f"Recovered pending agent edits after applying run patch {e.id}"
+                        )
+                        self.p(self.c("33", f"  sandbox refresh failed; pending agent edits saved to {recovery_path}"))
+                    except Exception as save_exc:
+                        self.p(self.c("31", f"  destination updated, but sandbox refresh and patch recovery failed: {type(save_exc).__name__}: {save_exc}"))
                 self.p(self.c("33", f"  destination was updated, but sandbox refresh failed: {type(exc).__name__}: {exc}"))
 
     def cmd_undo(self, a, r):
