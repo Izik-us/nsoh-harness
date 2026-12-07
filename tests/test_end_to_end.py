@@ -65,3 +65,58 @@ def test_orchestrator_cleans_sandbox_when_setup_fails(toy, monkeypatch):
     with pytest.raises(RuntimeError, match="index failed"):
         orch.run(ST.goal, subtasks=[ST])
     assert not sandbox_path.exists()
+
+
+def test_best_of_n_never_accepts_only_noop_samples(toy):
+    noop = {
+        "edits": [{"file": "pkg/core.py", "search": "    return a - b",
+                   "replace": "    return a - b"}],
+        "title": "no-op",
+        "confidence": 0.99,
+    }
+    rep, _ = run(toy, [noop], n=1)
+    attempt = rep.tasks[0].attempts[0]
+    assert not rep.ok
+    assert rep.tasks[0].phase == Phase.FAILED
+    assert not rep.patch
+    assert not attempt.ok
+    assert attempt.failure_kind == "noop"
+    assert "no-op" in attempt.verdicts[0].summary.lower()
+
+
+def test_best_of_n_prefers_passed_tests_over_higher_confidence_weak_edit(toy):
+    from nsoh.verify.base import Verdict
+
+    class StrengthVerifier:
+        name = "tests"
+        cost = 1
+
+        def run(self, ctx):
+            proposed = "\n".join(new or "" for _old, new in ctx.changes.values())
+            if "return a + b" in proposed:
+                return Verdict("tests", True, summary="targeted tests passed")
+            return Verdict("tests", False, blocking=False, skipped=True, status="SKIPPED",
+                           summary="no tests executed for cosmetic edit")
+
+    weak = {
+        "edits": [{"file": "pkg/core.py", "search": "    return a - b",
+                   "replace": "    return a - b  # cosmetic"}],
+        "title": "cosmetic change",
+        "confidence": 0.99,
+    }
+    strong = {
+        "edits": [{"file": "pkg/core.py", "search": "    return a - b",
+                   "replace": "    return a + b"}],
+        "title": "actual fix",
+        "confidence": 0.10,
+    }
+    cfg = HarnessConfig.load(toy, n_samples=2)
+    rep = Orchestrator(cfg, ScriptedLLM([weak, strong]), log=lambda *_: None,
+                       verifiers=[StrengthVerifier()]).run(ST.goal, subtasks=[ST])
+    task = rep.tasks[0]
+    assert rep.ok and task.phase == Phase.DONE
+    assert [attempt.ok for attempt in task.attempts] == [True, True]
+    assert task.attempts[0].ran == []
+    assert task.attempts[1].ran == ["tests"]
+    assert "return a + b" in rep.patch
+    assert "cosmetic" not in rep.patch

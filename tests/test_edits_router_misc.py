@@ -118,3 +118,25 @@ def test_extract_json_does_not_salvage_inner_object_from_malformed_outer():
     raw = '{"wrapper": {"thought":"not an agent response"}, broken {"action":{}}'
     with pytest.raises(ValueError, match="malformed JSON object"):
         extract_json(raw)
+
+
+def test_workspace_rejects_noop_edit_and_reports_noop_adoption(toy):
+    from nsoh.config import HarnessConfig
+    from nsoh.llm.client import ScriptedLLM
+    from nsoh.workspace import Workspace
+
+    ws = Workspace(HarnessConfig.load(toy), ScriptedLLM([{}]))
+    try:
+        result = ws.try_edits(
+            [Edit("pkg/core.py", "    return a - b", "    return a - b")],
+            title="no-op edit",
+        )
+        assert not result["ok"]
+        assert "no-op" in result["verdicts"][0].summary.lower()
+        assert not ws.commits
+
+        adopted = ws.adopt_changes("empty adoption")
+        assert not adopted["ok"]
+        assert adopted["noop"]
+    finally:
+        ws.close()
