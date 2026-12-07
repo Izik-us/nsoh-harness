@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from nsoh.tools.builtin import run_tests
-from nsoh.verify.checks import TestVerifier, _known_failure_matches, pytest_passed_count
+from nsoh.verify.checks import TestVerifier
 
 
 def _context(root: Path, known_failures):
@@ -85,8 +85,10 @@ def test_explicit_glob_known_failure_is_expanded_to_exact_collected_nodeids(tmp_
 def test_new_failure_is_not_hidden_by_a_known_failure(tmp_path):
     ctx = _context(tmp_path, ["tests/test_mod.py::test_known[param]"])
     verifier = TestVerifier()
+    captured = {}
 
     def fake_pytest(_ctx, args):
+        captured["args"] = args
         return 1, (
             "FAILED tests/test_mod.py::test_new - AssertionError: regression\n"
             "1 passed, 1 failed, 1 deselected in 0.10s\n"
@@ -96,32 +98,46 @@ def test_new_failure_is_not_hidden_by_a_known_failure(tmp_path):
     verdict = verifier.run(ctx)
     assert verdict.status == "FAILED"
     assert "test_new" in verdict.summary
+    assert "--deselect=tests/test_mod.py::test_known[param]" in captured["args"]
 
 
 def test_only_known_failures_without_any_other_passed_test_are_not_accepted(tmp_path):
-    ctx = _context(tmp_path, ["tests/test_mod.py::test_known[param]"])
+    known = "tests/test_mod.py::test_known"
+    ctx = _context(tmp_path, [known])
     verifier = TestVerifier()
 
     def fake_pytest(_ctx, args):
-        return 1, "FAILED tests/test_mod.py::test_known[param] - AssertionError\n1 failed\n"
+        return 1, f"FAILED {known} - AssertionError\\n1 failed\\n"
 
     verifier._pytest = fake_pytest
     verdict = verifier.run(ctx)
     assert verdict.status == "FAILED"
 
 
-def test_known_failure_matching_is_exact_unless_glob_is_explicit():
-    nodeid = "tests/test_mod.py::test_param[case-1]"
-    assert _known_failure_matches(nodeid, nodeid)
-    assert not _known_failure_matches(nodeid, "tests/test_mod.py::test_param*")
-    assert _known_failure_matches(
-        nodeid, {"pattern": "tests/test_mod.py::test_param[*]", "match": "glob"}
-    )
+def test_known_failure_matching_is_exact_even_with_parameter_brackets(tmp_path):
+    known = "tests/test_mod.py::test_known[param]"
+    ctx = _context(tmp_path, [known])
+    verifier = TestVerifier()
+
+    def fake_pytest(_ctx, args):
+        return 1, (
+            f"FAILED {known} - AssertionError\\n"
+            "1 passed, 1 failed in 0.10s\\n"
+        )
+
+    verifier._pytest = fake_pytest
+    verdict = verifier.run(ctx)
+    assert verdict.status == "PASSED"
 
 
-def test_zero_passed_pytest_summary_is_not_a_pass():
-    assert pytest_passed_count("3 skipped in 0.10s") == 0
-    assert pytest_passed_count("2 passed, 3 skipped in 0.10s") == 2
+def test_test_verifier_rejects_success_exit_when_every_test_was_skipped(tmp_path):
+    ctx = _context(tmp_path, [])
+    verifier = TestVerifier()
+    verifier._pytest = lambda _ctx, _args: (0, "3 skipped in 0.10s")
+    verdict = verifier.run(ctx)
+    assert verdict.status == "SKIPPED"
+    assert not verdict.ok
+    assert "no test passed" in verdict.summary.lower()
 
 
 def test_test_verifier_rejects_success_exit_when_every_test_was_skipped(tmp_path):
