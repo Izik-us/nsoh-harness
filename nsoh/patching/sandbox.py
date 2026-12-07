@@ -330,17 +330,20 @@ def _content_snapshot(root: Path, paths: list[Path]) -> dict[str, str | None]:
         except ValueError:
             raise ValueError(f"patch path escapes apply destination: {relative}") from None
 
-        if target.is_symlink():
-            raw = b"symlink\\0" + os.fsencode(os.readlink(target))
+        try:
+            metadata = target.lstat()
+        except FileNotFoundError:
+            snapshot[relative.as_posix()] = None
+            continue
+        if stat.S_ISLNK(metadata.st_mode):
+            raw = b"symlink:" + os.fsencode(os.readlink(target))
+        elif stat.S_ISREG(metadata.st_mode):
+            raw = target.read_bytes()
         else:
-            try:
-                if target.exists() and not target.is_file():
-                    raise ValueError(f"patch target is not a regular file: {relative}")
-                raw = target.read_bytes()
-            except FileNotFoundError:
-                snapshot[relative.as_posix()] = None
-                continue
-        snapshot[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
+            raise ValueError(f"patch target is not a regular file: {relative}")
+        # Include mode bits so a mode-only Git patch is not mistaken for a no-op.
+        payload = f"{metadata.st_mode & 0o7777:o}:".encode("ascii") + raw
+        snapshot[relative.as_posix()] = hashlib.sha256(payload).hexdigest()
     return snapshot
 
 
