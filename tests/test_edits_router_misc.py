@@ -1,12 +1,14 @@
 from pathlib import Path
 
 import pytest
+import types
 
 from nsoh.llm.client import extract_json, validate
 from nsoh.orchestrator.router import Action, Signals, decide
 from nsoh.patching import edits as edit_module
 from nsoh.patching.edits import Edit, EditError, apply_edits, diff_symbols
 from nsoh.schemas import EDIT_SCHEMA
+from nsoh.verify.checks import ScopeVerifier
 from nsoh.verify.traceback import compress_output, error_sig
 
 
@@ -124,8 +126,6 @@ def test_workspace_rejects_noop_edit_and_reports_noop_adoption(toy):
     from nsoh.config import HarnessConfig
     from nsoh.llm.client import ScriptedLLM
     from nsoh.workspace import Workspace
-from nsoh.verify.checks import ScopeVerifier
-
     ws = Workspace(HarnessConfig.load(toy), ScriptedLLM([{}]))
     try:
         result = ws.try_edits(
