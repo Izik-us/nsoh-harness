@@ -267,6 +267,76 @@ def adapt_patch_line_endings(repo: Path, patch: str) -> str:
     return "".join(prepared)
 
 
+def _patch_paths(patch: str) -> list[Path]:
+    """Extract all old/new file paths from unified and Git extended diff headers."""
+    import ast
+    import shlex
+
+    paths: set[Path] = set()
+
+    def add(raw: str):
+        value = raw.strip().split("\t", 1)[0]
+        if not value or value == "/dev/null":
+            return
+        if value.startswith('"'):
+            try:
+                value = ast.literal_eval(value)
+            except (SyntaxError, ValueError):
+                raise ValueError(f"cannot decode quoted patch path: {raw!r}") from None
+        if value.startswith(("a/", "b/")):
+            value = value[2:]
+        value = str(value).replace("\\", "/")
+        candidate = Path(value)
+        if candidate.is_absolute() or ".." in candidate.parts or not candidate.parts:
+            raise ValueError(f"unsafe path in patch header: {raw!r}")
+        paths.add(candidate)
+
+    for line in patch.splitlines():
+        if line.startswith(("--- ", "+++ ")):
+            add(line[4:])
+        elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            add(line.split(" ", 2)[2])
+        elif line.startswith("diff --git ") and not paths:
+            payload = line[len("diff --git "):]
+            try:
+                tokens = shlex.split(payload, posix=True)
+            except ValueError:
+                tokens = []
+            if len(tokens) == 2:
+                add(tokens[0])
+                add(tokens[1])
+            elif len(tokens) > 2:
+                split_at = next((i for i, token in enumerate(tokens[1:], 1)
+                                 if token.startswith("b/")), None)
+                if split_at is not None:
+                    add(" ".join(tokens[:split_at]))
+                    add(" ".join(tokens[split_at:]))
+    if not paths:
+        raise ValueError("could not identify any target file paths in the patch headers")
+    return sorted(paths, key=lambda path: path.as_posix())
+
+
+def _content_snapshot(root: Path, paths: list[Path]) -> dict[str, str | None]:
+    import hashlib
+
+    snapshot: dict[str, str | None] = {}
+    for relative in paths:
+        target = (root / relative).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise ValueError(f"patch path escapes apply destination: {relative}") from None
+        if target.exists() and not target.is_file():
+            raise ValueError(f"patch target is not a regular file: {relative}")
+        try:
+            raw = target.read_bytes()
+        except FileNotFoundError:
+            snapshot[relative.as_posix()] = None
+        else:
+            snapshot[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
+    return snapshot
+
+
 def apply_patch_to_repo(repo: Path, patch: str) -> tuple[bool, str]:
     """Apply a verified unified diff to any directory, Git checkout or not.
 
@@ -291,29 +361,46 @@ def apply_patch_to_repo(repo: Path, patch: str) -> tuple[bool, str]:
     os.close(fd)
     try:
         write_patch(name, adapt_patch_line_endings(root, patch))
+        try:
+            paths = _patch_paths(patch)
+            before = _content_snapshot(root, paths)
+        except (OSError, ValueError) as exc:
+            return False, f"patch target inspection failed: {exc}"
         git = [
             "git", "-c", "core.quotepath=false",
             "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
         ]
-        rc, out = run([*git, "apply", "--check", name], root, exact=True)
+        # Prevent Git from discovering an enclosing repository above this
+        # destination. Git apply otherwise ignores paths outside that repo root.
+        git_env = {"GIT_CEILING_DIRECTORIES": str(root.parent.resolve())}
+        rc, out = run([*git, "apply", "--check", name], root, env=git_env, exact=True)
         if rc != 0:
             return False, f"patch preflight failed in {root}: {out.strip()}"
 
-        rc, out = run([*git, "apply", name], root, exact=True)
+        rc, out = run([*git, "apply", name], root, env=git_env, exact=True)
         if rc != 0:
             return False, f"patch application failed in {root}: {out.strip()}"
 
-        # A reverse --check succeeds only when the complete patch is present.
-        rc, verify = run([*git, "apply", "--reverse", "--check", name], root, exact=True)
+        try:
+            after = _content_snapshot(root, paths)
+        except (OSError, ValueError) as exc:
+            return False, f"patch post-apply content inspection failed: {exc}"
+        if before == after:
+            return False, f"patch touched no files in {root}; destination contents are unchanged"
+
+        # A reverse --check is a secondary check, not proof that the destination changed.
+        rc, verify = run([*git, "apply", "--reverse", "--check", name], root,
+                         env=git_env, exact=True)
         if rc != 0:
-            rollback_rc, rollback_out = run([*git, "apply", "--reverse", name], root, exact=True)
+            rollback_rc, rollback_out = run([*git, "apply", "--reverse", name], root,
+                                            env=git_env, exact=True)
             rollback = "rollback succeeded" if rollback_rc == 0 else f"ROLLBACK FAILED: {rollback_out.strip()}"
             return False, (
                 f"post-apply verification failed in {root}; {rollback}. "
                 f"verification: {verify.strip()}"
             )
 
-        return True, f"applied to {root}; reverse-check verified the complete patch"
+        return True, f"applied to {root}; destination content changed and reverse-check passed"
     finally:
         try:
             os.unlink(name)
