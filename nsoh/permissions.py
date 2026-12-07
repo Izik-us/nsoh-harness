@@ -518,6 +518,11 @@ class Permissions:
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             write_json(self.path, {"allow": self.allow, "deny": self.deny}, indent=2)
+            try:
+                if os.name != "nt":
+                    os.chmod(self.path, 0o600)
+            except OSError:
+                pass
 
     def add(self, spec: str, deny: bool = False, persist: bool = True):
         lst = self.deny if deny else self.allow
