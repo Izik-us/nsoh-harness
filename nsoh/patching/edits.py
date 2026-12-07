@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..index.symbols import index_source
+from ..sensitive import is_git_metadata_path
 from ..textio import TextFile, decode_bytes, detect_newline, normalize_newlines, read_file, scrub, write_file
 
 
@@ -53,9 +54,15 @@ def _closest(lines: list[str], s_lines: list[str]) -> str:
 
 
 def _safe_path(root: Path, rel: str) -> Path:
+    base = root.resolve()
+    if is_git_metadata_path(rel):
+        raise EditError(f"Git metadata paths are not editable: {rel}")
     p = (root / rel).resolve()
-    if root.resolve() not in p.parents and p != root.resolve():
+    if base not in p.parents and p != base:
         raise EditError(f"path escapes repository: {rel}")
+    resolved_rel = p.relative_to(base).as_posix()
+    if is_git_metadata_path(resolved_rel):
+        raise EditError(f"Git metadata paths are not editable: {rel}")
     return p
 
 
