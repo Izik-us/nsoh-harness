@@ -311,9 +311,24 @@ class Ui:
     def _block(label: str, text: str, ind: str = "        ") -> list[str]:
         return [f"{ind}┆ {label}"] + [f"{ind}┆ {ln}" for ln in text.split("\n")]
 
+    @staticmethod
+    def _sanitize_display_value(value):
+        if isinstance(value, str):
+            return sanitize_terminal_text(value)
+        if isinstance(value, list):
+            return [Ui._sanitize_display_value(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(Ui._sanitize_display_value(item) for item in value)
+        if isinstance(value, dict):
+            return {sanitize_terminal_text(str(key)): Ui._sanitize_display_value(item)
+                    for key, item in value.items()}
+        return value
+
     def fmt_args(self, tool: str, args: dict) -> tuple[str, list[str]]:
         inline, blocks = [], []
-        for k, v in args.items():
+        for raw_key, raw_value in args.items():
+            k = sanitize_terminal_text(str(raw_key))
+            v = self._sanitize_display_value(raw_value)
             if k == "edits" and isinstance(v, list) and all(isinstance(e, dict) for e in v):
                 for i, e in enumerate(v, 1):
                     blocks.append(self.c("1", f"        ┆ edit {i}: {e.get('file', '?')}"))
