@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 from pathlib import Path
 
 from ..index.store import SKIP_DIRS
@@ -36,9 +37,20 @@ class Sandbox:
         self.skipped_symlinks: list[str] = []
         self.skipped_sensitive: list[str] = []
         self.base = ""
+        self._empty_hooks_path: Path | None = None
 
     def _git(self, *args, check=True, exact=False) -> str:
-        rc, out = run(["git", *args], self.path, timeout=120, exact=exact)
+        # Never let repository-controlled .git/config execute an fsmonitor program
+        # or redirect hooks to scripts inside the disposable workspace.
+        if self._empty_hooks_path is None:
+            self._empty_hooks_path = Path(tempfile.mkdtemp(prefix="nsoh-empty-git-hooks-"))
+        command = [
+            "git",
+            "-c", "core.fsmonitor=false",
+            "-c", f"core.hooksPath={self._empty_hooks_path}",
+            *args,
+        ]
+        rc, out = run(command, self.path, timeout=120, exact=exact)
         if check and rc != 0:
             raise SandboxError(f"git {' '.join(args)} failed: {out[:300]}")
         return out
@@ -156,13 +168,18 @@ class Sandbox:
         return self._git("diff", self.base, "HEAD", exact=True)
 
     def cleanup(self):
-        if self.path.is_symlink():
-            raise SandboxError(f"refusing to remove sandbox symlink: {self.path}")
-        if self.path.exists():
-            try:
-                shutil.rmtree(self.path, onerror=_remove_readonly)
-            except OSError as e:
-                raise SandboxError(f"unable to remove sandbox {self.path}: {e}") from e
+        try:
+            if self.path.is_symlink():
+                raise SandboxError(f"refusing to remove sandbox symlink: {self.path}")
+            if self.path.exists():
+                try:
+                    shutil.rmtree(self.path, onerror=_remove_readonly)
+                except OSError as e:
+                    raise SandboxError(f"unable to remove sandbox {self.path}: {e}") from e
+        finally:
+            if self._empty_hooks_path is not None:
+                shutil.rmtree(self._empty_hooks_path, ignore_errors=True)
+                self._empty_hooks_path = None
 
 
 def adapt_patch_line_endings(repo: Path, patch: str) -> str:
