@@ -622,7 +622,7 @@ class Repl:
     def cmd_run_apply(self, a, r):
         e = self._run_entry(r)
         if not e:
-            return self.p("no such run. /run-history lists them")
+            return self.p(self._run_entry_error or "no such run. /run-history lists them")
         self.cmd_apply([e.id], e.id)
 
     def cmd_sync(self, a, r):
