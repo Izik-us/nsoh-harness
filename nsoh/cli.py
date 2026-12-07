@@ -8,7 +8,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from .config import HarnessConfig
+from .config import HarnessConfig, permission_store_path, remote_model_approved
 from .index.graph import CodeGraph
 from .index.repomap import render_repo_map
 from .index.spec import check_readme
@@ -157,7 +157,7 @@ def cmd_baseline(a):
 
 
 def _llm(cfg, tel=None):
-    return OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx, cfg.embed_model, telemetry=tel)
+    return OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx, cfg.embed_model, telemetry=tel, repo=cfg.repo)
 
 
 def cmd_run(a):
@@ -189,7 +189,7 @@ def cmd_chat(a):
     if (getattr(a, "cont", False) or getattr(a, "resume", None)) and sess is None:
         print("no saved session to resume; starting a new one")
     mode = "auto" if getattr(a, "allow_all_tools", False) else "plan" if getattr(a, "plan", False) else "ask"
-    perms = Permissions(cfg.state_dir / "permissions.json", mode=mode, allow=[_spec(x) for x in (getattr(a, "allow_tool", None) or [])],
+    perms = Permissions(permission_store_path(cfg.repo), mode=mode, allow=[_spec(x) for x in (getattr(a, "allow_tool", None) or [])],
                         deny=[_spec(x) for x in (getattr(a, "deny_tool", None) or [])])
     color = False if (getattr(a, "no_color", False) or os.environ.get("NO_COLOR")) else None
     Repl(cfg, _llm(cfg, tel), tel, session=sess, perms=perms, color=color).start(warm=not getattr(a, "no_warm", False))
@@ -260,6 +260,9 @@ def cmd_mcp(a):
 def cmd_models(a):
     from .models import ModelManager
     cfg = HarnessConfig.load(a.repo, model=a.model)
+    if not remote_model_approved(cfg.repo, cfg.ollama_url):
+        print("remote model server is not approved for this repository; run nsoh chat and approve the endpoint first")
+        sys.exit(1)
     mm = ModelManager(cfg.ollama_url)
     if a.action == "list":
         for m in mm.tags():
