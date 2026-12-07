@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from nsoh.tools.builtin import run_tests
+from nsoh.verify.checks import TestVerifier, _known_failure_matches, pytest_passed_count
+
+
+def _context(root: Path, known_failures):
+    (root / "tests").mkdir(exist_ok=True)
+    (root / "tests" / "test_mod.py").write_text("def test_placeholder():\n    assert True\n", encoding="utf-8")
+    old = "def calculate(value):\n    return value + 1\n"
+    new = "def calculate(value):\n    return value + 2\n"
+    return SimpleNamespace(
+        cfg=SimpleNamespace(test_timeout=30),
+        root=root,
+        py_changed=["src/mod.py"],
+        changes={"src/mod.py": (old, new)},
+        index=SimpleNamespace(files=set(), symbols={}),
+        graph=SimpleNamespace(tests_for=lambda _touched: ["tests/test_mod.py"]),
+        constitution=SimpleNamespace(known_failures=known_failures),
+        input_broker=None,
+    )
+
+
+def test_pytest_runner_does_not_stop_at_first_failure(tmp_path, monkeypatch):
+    import nsoh.verify.checks as checks
+
+    captured = {}
+    def fake_run_shell(command, cwd, timeout, **kwargs):
+        captured["command"] = command
+        return SimpleNamespace(rc=0, output="1 passed\n")
+    monkeypatch.setattr(checks, "run_shell", fake_run_shell)
+
+    verifier = TestVerifier()
+    verifier._pytest(SimpleNamespace(root=tmp_path, cfg=SimpleNamespace(test_timeout=30), input_broker=None), ["tests"])
+    assert " -x " not in f" {captured['command']} "
+
+
+def test_exact_known_failure_id_with_parameter_brackets_is_deselected(tmp_path):
+    nodeid = "tests/test_mod.py::test_known[param value]"
+    ctx = _context(tmp_path, [nodeid])
+    verifier = TestVerifier()
+    captured = {}
+
+    def fake_pytest(_ctx, args):
+        captured["args"] = args
+        return 0, "1 passed, 1 deselected in 0.10s"
+
+    verifier._pytest = fake_pytest
+    verdict = verifier.run(ctx)
+
+    assert verdict.status == "PASSED"
+    assert f"--deselect={nodeid}" in captured["args"]
+
+
+def test_explicit_glob_known_failure_is_expanded_to_exact_collected_nodeids(tmp_path):
+    ctx = _context(tmp_path, [{"pattern": "tests/test_mod.py::test_param[*]", "match": "glob"}])
+    verifier = TestVerifier()
+    calls = []
+
+    def fake_pytest(_ctx, args):
+        calls.append(args)
+        if "--collect-only" in args:
+            return 0, (
+                "tests/test_mod.py::test_param[one]\n"
+                "tests/test_mod.py::test_param[two]\n"
+                "tests/test_mod.py::test_other\n"
+                "3 tests collected\n"
+            )
+        return 0, "1 passed, 2 deselected in 0.10s"
+
+    verifier._pytest = fake_pytest
+    verdict = verifier.run(ctx)
+
+    assert verdict.status == "PASSED"
+    assert "--deselect=tests/test_mod.py::test_param[one]" in calls[-1]
+    assert "--deselect=tests/test_mod.py::test_param[two]" in calls[-1]
+    assert not any("test_other" in arg for arg in calls[-1])
+
+
+def test_new_failure_is_not_hidden_by_a_known_failure(tmp_path):
+    ctx = _context(tmp_path, ["tests/test_mod.py::test_known[param]"])
+    verifier = TestVerifier()
+
+    def fake_pytest(_ctx, args):
+        return 1, (
+            "FAILED tests/test_mod.py::test_new - AssertionError: regression\n"
+            "1 passed, 1 failed, 1 deselected in 0.10s\n"
+        )
+
+    verifier._pytest = fake_pytest
+    verdict = verifier.run(ctx)
+    assert verdict.status == "FAILED"
+    assert "test_new" in verdict.summary
+
+
+def test_only_known_failures_without_any_other_passed_test_are_not_accepted(tmp_path):
+    ctx = _context(tmp_path, ["tests/test_mod.py::test_known[param]"])
+    verifier = TestVerifier()
+
+    def fake_pytest(_ctx, args):
+        return 1, "FAILED tests/test_mod.py::test_known[param] - AssertionError\n1 failed\n"
+
+    verifier._pytest = fake_pytest
+    verdict = verifier.run(ctx)
+    assert verdict.status == "FAILED"
+
+
+def test_known_failure_matching_is_exact_unless_glob_is_explicit():
+    nodeid = "tests/test_mod.py::test_param[case-1]"
+    assert _known_failure_matches(nodeid, nodeid)
+    assert not _known_failure_matches(nodeid, "tests/test_mod.py::test_param*")
+    assert _known_failure_matches(
+        nodeid, {"pattern": "tests/test_mod.py::test_param[*]", "match": "glob"}
+    )
+
+
+def test_zero_passed_pytest_summary_is_not_a_pass():
+    assert pytest_passed_count("3 skipped in 0.10s") == 0
+    assert pytest_passed_count("2 passed, 3 skipped in 0.10s") == 2
+
+
+def test_test_verifier_rejects_success_exit_when_every_test_was_skipped(tmp_path):
+    ctx = _context(tmp_path, [])
+    verifier = TestVerifier()
+    verifier._pytest = lambda _ctx, _args: (0, "3 skipped in 0.10s")
+    verdict = verifier.run(ctx)
+    assert verdict.status == "SKIPPED"
+    assert not verdict.ok
+    assert "no test passed" in verdict.summary.lower()
+
+
+def test_run_tests_tool_does_not_report_all_skipped_as_success(tmp_path, monkeypatch):
+    import nsoh.tools.builtin as builtin
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_mod.py").write_text("def test_placeholder():\n    assert True\n", encoding="utf-8")
+
+    class Permissions:
+        def authorize(self, *_args, **_kwargs):
+            return True, "approved"
+
+    ctx = SimpleNamespace(
+        ws=SimpleNamespace(sb=SimpleNamespace(path=tmp_path)),
+        cfg=SimpleNamespace(test_timeout=30),
+        perms=Permissions(),
+    )
+    monkeypatch.setattr(builtin, "_input_broker", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        builtin, "run_shell",
+        lambda *_args, **_kwargs: SimpleNamespace(rc=0, output="2 skipped in 0.10s"),
+    )
+    result = run_tests({"paths": ["tests/test_mod.py"]}, ctx)
+    assert not result.ok
+    assert "SKIPPED" in result.text
