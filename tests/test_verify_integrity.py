@@ -58,7 +58,7 @@ def test_exact_known_failure_id_with_parameter_brackets_is_deselected(tmp_path):
 
 
 def test_explicit_glob_known_failure_is_expanded_to_exact_collected_nodeids(tmp_path):
-    ctx = _context(tmp_path, [{"pattern": "tests/test_mod.py::test_param[*]", "match": "glob"}])
+    ctx = _context(tmp_path, [{"pattern": "tests/test_mod.py::test_param[[]*]", "match": "glob"}])
     verifier = TestVerifier()
     calls = []
 
@@ -131,6 +131,15 @@ def test_known_failure_matching_is_exact_even_with_parameter_brackets(tmp_path):
 
 
 def test_test_verifier_rejects_success_exit_when_every_test_was_skipped(tmp_path):
+    ctx = _context(tmp_path, [])
+    verifier = TestVerifier()
+    verifier._pytest = lambda _ctx, _args: (0, "3 skipped in 0.10s")
+    verdict = verifier.run(ctx)
+    assert verdict.status == "SKIPPED"
+    assert not verdict.ok
+    assert "no test passed" in verdict.summary.lower()
+
+
 def test_run_tests_tool_does_not_report_all_skipped_as_success(tmp_path, monkeypatch):
     import nsoh.tools.builtin as builtin
 
