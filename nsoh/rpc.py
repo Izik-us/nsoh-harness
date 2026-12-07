@@ -22,12 +22,14 @@ from .workspace import Workspace
 class RpcServer:
     def __init__(self, cfg, llm, tel: Telemetry, fin=None, fout=None):
         self.cfg, self.llm, self.tel = cfg, llm, tel
+        if not remote_model_approved(cfg.repo, cfg.ollama_url):
+            raise PermissionError("remote model server is not approved for this repository; approve it in an interactive NSOH session first")
         if fin is None and fout is None:
             setup_stdio()                       # JSON-lines over pipes are UTF-8, never the Windows ANSI page
         self.fin, self.fout = fin or sys.stdin, fout or sys.stdout
         self.ws, self.mem, self.reg = None, MemoryManager(cfg), default_registry()
         self.session = Session.new(cfg.state_dir)
-        self.perms = Permissions(cfg.state_dir / "permissions.json")   # no interactive approver: only read-only commands run
+        self.perms = Permissions(permission_store_path(cfg.repo))   # no interactive approver: only read-only commands run
         self.running = True
         tel.listener = self._metrics
 
