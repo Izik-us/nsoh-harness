@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import shlex
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .textio import read_json, write_json
 
@@ -19,7 +19,7 @@ HARD_DENY = [
     r"\bmkfs(\.\w+)?\b", r"\bdd\b[^|;&]*\bof=/dev/", r":\(\)\s*\{\s*:\|:&\s*\};:", r">\s*/dev/(sd|nvme|hd)\w*",
     r"\bchmod\s+-R\s+0?777\s+/(\s|$)", r"\b(shutdown|reboot|halt|poweroff)\b", r"\bgit\s+push\b.*--force(?!-with-lease)\s+\S*\s*(origin\s+)?(main|master)\b",
 ]
-SAFE = {"ls", "dir", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "printenv", "grep", "egrep",
+SAFE = {"ls", "dir", "cat", "head", "tail", "wc", "pwd", "echo", "which", "whoami", "date", "uname", "grep", "egrep",
         "fgrep", "rg", "tree", "file", "stat", "du", "df", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname",
         "realpath", "readlink", "id", "hostname", "true", "false", "test", "[", "nproc", "free", "ps", "jq", "column", "nl", "less", "more", "md5sum", "sha1sum", "sha256sum"}
 SAFE_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog",
@@ -190,6 +190,26 @@ def _readonly_git(args: list[str]) -> bool:
     return True
 
 
+def _references_external_path(argument: str) -> bool:
+    """Return whether an argument explicitly addresses outside the workspace."""
+    value = str(argument)
+    if value.startswith("~"):
+        return True
+    normalized = value.replace("\\", "/")
+    if Path(normalized).is_absolute() or PureWindowsPath(value).is_absolute():
+        return True
+    if ".." in PurePosixPath(normalized).parts or ".." in PureWindowsPath(value).parts:
+        return True
+    # Options such as --file=/outside/path still carry an external path argument.
+    if "=" in normalized:
+        option_value = normalized.split("=", 1)[1]
+        if option_value.startswith("~") or Path(option_value).is_absolute() or PureWindowsPath(option_value).is_absolute():
+            return True
+        if ".." in PurePosixPath(option_value).parts or ".." in PureWindowsPath(option_value).parts:
+            return True
+    return False
+
+
 def is_readonly(cmd: str, where: str = "sandbox") -> bool:
     """Conservative: unknown syntax or commands never receive read-only approval."""
     parsed = _parse_command(cmd)
@@ -205,6 +225,8 @@ def is_readonly(cmd: str, where: str = "sandbox") -> bool:
             return False
         head = _command_name(tokens[0])
         args = tokens[1:]
+        if any(_references_external_path(argument) for argument in args):
+            return False
         if head == "rg":
             if _has_option(args, {"--pre"}, ("--pre=",)):
                 return False
