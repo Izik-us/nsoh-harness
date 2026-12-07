@@ -777,3 +777,49 @@ def test_unsafe_command_approved_with_allow_choice_is_only_approved_once():
     assert ok
     assert "once" in message
     assert permissions.session_allow == []
+
+
+def test_safeout_removes_terminal_control_sequences_but_keeps_sgr_and_layout():
+    from nsoh.textio import SafeOut
+
+    out = io.StringIO()
+    SafeOut(out).write("first\n\tsecond\r\x1b]52;c;clipboard-data\x07\x1b]0;spoofed-title\x07"
+                       "\x1b[2J\x1b[31mred\x1b[0m")
+    rendered = out.getvalue()
+
+    assert "first\n\tsecond" in rendered
+    assert "clipboard-data" not in rendered and "spoofed-title" not in rendered
+    assert "\x1b[2J" not in rendered
+    assert "\x1b[31mred\x1b[0m" in rendered
+    assert "\r" not in rendered
+
+
+def test_permission_prompt_escapes_control_characters_without_hiding_command():
+    out = io.StringIO()
+    ui = Ui(out=out, color=False, live=False)
+    command = "echo harmless\r\x1b[2Kecho ACTUAL-COMMAND\nsecond-line\x1b]52;c;secret\x07"
+
+    ui.permission("shell", command, "sandbox", lambda _prompt: "n")
+    rendered = out.getvalue()
+
+    assert "echo ACTUAL-COMMAND" in rendered and "second-line" in rendered
+    assert r"\r" in rendered and r"\x1b" in rendered and r"\x07" in rendered
+    assert "\x1b[2K" not in rendered and "\x1b]52" not in rendered
+    assert "\r" not in rendered and "\x1b" not in rendered
+
+
+def test_ui_sanitizes_model_tool_and_shell_output_before_rendering():
+    out = io.StringIO()
+    ui = Ui(out=out, color=False, live=False)
+    hostile = "visible\x1b]52;c;clipboard\x07\x1b]0;title\x07\x1b[2J"
+
+    ui.on_event("output", {"line": hostile})
+    ui.on_event("action", {"n": 1, "tool": "grep", "args": {"pattern": hostile},
+                           "also": False, "thought": hostile})
+    ui.answer(hostile, True, "", 1, 0.1)
+    rendered = out.getvalue()
+
+    assert "visible" in rendered
+    assert "clipboard" not in rendered and "title" not in rendered
+    assert "\x1b]52" not in rendered and "\x1b]0" not in rendered
+    assert "\x1b[2J" not in rendered
