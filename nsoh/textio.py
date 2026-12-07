@@ -177,6 +177,99 @@ def encode_exact(s: str) -> bytes:
     return s.encode("utf-8", "surrogateescape")
 
 
+def sanitize_terminal_text(value, *, escape_controls: bool = False, preserve_sgr: bool = False) -> str:
+    """Remove terminal control sequences from untrusted text before display.
+
+    Newlines and tabs remain layout whitespace by default. Permission prompts can
+    set escape_controls=True so even line breaks and control bytes are displayed
+    visibly instead of being interpreted by the terminal. When preserve_sgr=True,
+    only standard ANSI SGR colour/style sequences are retained for harness output.
+    """
+    text = scrub(str(value))
+    out: list[str] = []
+    i = 0
+    size = len(text)
+    while i < size:
+        char = text[i]
+        code = ord(char)
+        if char == "\x1b":
+            # CSI: ESC [ parameters/intermediates final-byte
+            if i + 1 < size and text[i + 1] == "[":
+                j = i + 2
+                while j < size and 0x20 <= ord(text[j]) <= 0x3F:
+                    j += 1
+                if j < size and 0x40 <= ord(text[j]) <= 0x7E:
+                    end = j + 1
+                    seq = text[i:end]
+                    if preserve_sgr and text[j] == "m":
+                        out.append(seq)
+                    elif escape_controls:
+                        out.extend(f"\\x{ord(ch):02x}" if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F else ch
+                                   for ch in seq)
+                    i = end
+                    continue
+            # OSC strings end at BEL or ST; DCS/PM/APC/SOS use ST.
+            if i + 1 < size and text[i + 1] in ("]", "P", "^", "_", "X"):
+                terminators = ("\\x07", "\\x1b\\\\") if text[i + 1] == "]" else ("\\x1b\\\\",)
+                j = i + 2
+                while j < size:
+                    if text.startswith(terminators[0], j) or (len(terminators) > 1 and text.startswith(terminators[1], j)):
+                        j += len(terminators[0]) if text.startswith(terminators[0], j) else len(terminators[1])
+                        break
+                    j += 1
+                seq = text[i:j]
+                if escape_controls:
+                    out.extend(f"\\x{ord(ch):02x}" if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F else ch
+                               for ch in seq)
+                i = j
+                continue
+            # Two-byte ESC functions and malformed/incomplete escape sequences.
+            if escape_controls:
+                out.append("\\x1b")
+                if i + 1 < size:
+                    out.append(text[i + 1])
+                    i += 2
+                else:
+                    i += 1
+            else:
+                i += 2 if i + 1 < size else 1
+            continue
+        # 8-bit C1 CSI, OSC, DCS, SOS, PM and APC controls.
+        if code == 0x9B:
+            j = i + 1
+            while j < size and 0x20 <= ord(text[j]) <= 0x3F:
+                j += 1
+            if j < size and 0x40 <= ord(text[j]) <= 0x7E:
+                seq = text[i:j + 1]
+                if escape_controls:
+                    out.extend(f"\\x{ord(ch):02x}" if 0x80 <= ord(ch) <= 0x9F else ch for ch in seq)
+                i = j + 1
+                continue
+        if code in (0x90, 0x98, 0x9D, 0x9E, 0x9F):
+            terminators = (0x07, 0x9C) if code == 0x9D else (0x9C,)
+            j = i + 1
+            while j < size and ord(text[j]) not in terminators:
+                j += 1
+            if j < size:
+                j += 1
+            seq = text[i:j]
+            if escape_controls:
+                out.extend(f"\\x{ord(ch):02x}" if 0x80 <= ord(ch) <= 0x9F else ch for ch in seq)
+            i = j
+            continue
+        if ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F:
+            if escape_controls:
+                escapes = {"\\n": "\\n", "\\r": "\\r", "\\t": "\\t"}
+                out.append(escapes.get(char, f"\\x{ord(char):02x}"))
+            elif char in ("\\n", "\\t"):
+                out.append(char)
+            i += 1
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
 def scrub(s: str) -> str:
     """Remove what no encoder or SQLite will accept: lone surrogates (from surrogateescape/bad slices)."""
     return _SURROGATE.sub("\ufffd", s) if s and _SURROGATE.search(s) else s
@@ -346,7 +439,7 @@ class SafeOut:
         self.raw = raw
 
     def write(self, s):
-        s = scrub(s) if isinstance(s, str) else s
+        s = sanitize_terminal_text(s, preserve_sgr=True) if isinstance(s, str) else s
         try:
             return self.raw.write(s)
         except UnicodeEncodeError:
