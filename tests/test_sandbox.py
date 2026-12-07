@@ -62,3 +62,37 @@ def test_sandbox_does_not_follow_symlink_files(toy, tmp_path):
         sb.cleanup()
     finally:
         link.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX hook scripts are used for this integration test")
+def test_sandbox_git_ignores_workspace_fsmonitor_and_hooks(toy, tmp_path):
+    cfg = HarnessConfig.load(toy)
+    sb = Sandbox(toy, cfg.state_dir, "git-config-hardening").create()
+    fsmonitor_marker = tmp_path / "fsmonitor-ran"
+    hook_marker = tmp_path / "hook-ran"
+    fsmonitor = tmp_path / "fsmonitor.sh"
+    fsmonitor.write_text(
+        "#!/bin/sh\n"
+        + f"printf 'token\\n'; touch '{fsmonitor_marker}'\n",
+        encoding="utf-8",
+    )
+    fsmonitor.chmod(0o755)
+    try:
+        # Simulate a workspace .git/config edited directly, bypassing NSOH's path tools.
+        sb._git("config", "core.fsmonitor", str(fsmonitor))
+        sb._git("status")
+        assert not fsmonitor_marker.exists(), "workspace-controlled fsmonitor command was executed"
+
+        # Hooks in the workspace's .git/hooks must also remain inert.
+        hook = sb.path / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text(
+            "#!/bin/sh\n"
+            + f"touch '{hook_marker}'\n",
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        sb._git("commit", "--allow-empty", "-m", "hook probe")
+        assert not hook_marker.exists(), "workspace-controlled Git hook was executed"
+    finally:
+        sb.cleanup()
