@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import contextmanager
 
+from .permissions import rule_for
 from .textio import SafeOut
 
 FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -29,6 +30,27 @@ TIPS = ["!git status runs any shell command in your repo — output streams live
         "/share writes this whole session to a markdown file",
         "Tab completes /commands and @files"]
 DIFF_HEAD = ("diff --git", "index ", "+++ ", "--- ", "new file mode", "deleted file mode")
+# C0 controls except tab/newline, DEL, the C1 range (8-bit CSI/OSC ...), and bidi/invisible format characters
+_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def sanitize(text) -> str:
+    """Strip terminal control characters from untrusted text (model output, tool arguments and output, file content).
+    Escape sequences lose their ESC byte, so they print as inert text. Apply BEFORE adding the harness's own colours."""
+    text = text if isinstance(text, str) else str(text)
+    return _UNSAFE.sub("", text) if _UNSAFE.search(text) else text
+
+
+def escape_visible(text: str) -> str:
+    """Show every unusual character as a visible escape (\\r, \\x1b, \\u202e ...) instead of letting the terminal act on it."""
+    out = []
+    for ch in text:
+        if ch == "\n" or (ch.isprintable() and not _UNSAFE.match(ch)):
+            out.append(ch)
+        else:
+            out.append(repr(ch)[1:-1])
+    return "".join(out)
+
 
 UI_EVENT_SCHEMA = {
     "planning": {"optional": []},
@@ -121,7 +143,7 @@ SPIDER_COLORS = ["38;5;45", "38;5;45", "38;5;75", "38;5;75", "38;5;111", "38;5;1
 class Ui:
     def __init__(self, out=None, color: bool = True, live: bool | None = None, width: int | None = None):
         self.out, self.color = SafeOut(out or sys.stdout), color
-        self.live = live if live is not None else bool(color and hasattr(self.out, "isatty") and self.out.isatty())
+        self.live = live if live is not None else bool(hasattr(self.out, "isatty") and self.out.isatty())
         self._w = width
         self._lock = threading.RLock()
         self._spin: dict | None = None
@@ -240,22 +262,22 @@ class Ui:
             done = item.get("status") == "completed"
             required = item.get("required", False)
             mark = "✓" if done else ("○" if required else "·")
-            label = str(item.get("description", item.get("id", "task")))
+            label = sanitize(item.get("description", item.get("id", "task")))
             self.p(f"    {self.c('32' if done else '36' if required else '90', mark)} {label}")
 
     def ev_task_progress(self, d):
         items = [item for item in d["items"] if isinstance(item, dict)]
         required = [item for item in items if item.get("required")]
         done = sum(item.get("status") == "completed" for item in required)
-        pending = [str(item.get("id", "task")) for item in required if item.get("status") != "completed"]
+        pending = [sanitize(item.get("id", "task")) for item in required if item.get("status") != "completed"]
         suffix = "all required steps complete" if not pending else "pending: " + ", ".join(pending)
         self.p(self.c("90", f"    TODO progress {done}/{len(required)} · {suffix}"))
 
     def ev_plan(self, d):
         self.stop_spin()
         pl = d["plan"]
-        self.p(self.c("90", f"  ⌕ retrieval plan · symbols {pl.get('symbols', [])} · queries {pl.get('queries', [])}" +
-                      (f" · expand {pl['expand']}" if pl.get("expand") else "")))
+        self.p(self.c("90", sanitize(f"  ⌕ retrieval plan · symbols {pl.get('symbols', [])} · queries {pl.get('queries', [])}" +
+                               (f" · expand {pl['expand']}" if pl.get("expand") else ""))))
 
     def ev_thinking(self, d):
         self._stream.reset()
@@ -267,7 +289,7 @@ class Ui:
         if self.tok_t0 is None:
             self.tok_t0 = time.time()
         self.tokens += 1
-        delta = self._stream.feed(d["text"])
+        delta = sanitize(self._stream.feed(d["text"]))
         if delta:
             with self._lock:
                 if not self._streaming:
@@ -291,20 +313,20 @@ class Ui:
                 if n.kind == "evidence":
                     continue
                 sym = {"hypothesis": ("35", "◇"), "subgoal": ("34", "▸"), "action": ("90", "·")}.get(n.kind, ("90", "·"))
-                self.p(f"    {self.c(sym[0], sym[1])} {self.c(sym[0], n.kind)} {self.c('1', n.id)}  {n.text}")
+                self.p(f"    {self.c(sym[0], sym[1])} {self.c(sym[0], n.kind)} {self.c('1', sanitize(n.id))}  {sanitize(n.text)}")
             elif k == "merge":
                 self.p(self.c("90", f"    ≈ merged into {ch[1].id} (near-duplicate)"))
             elif k == "evidence":
                 _, h, stance, e, src = ch
                 sup = stance == "supports"
                 self.p(f"    {self.c('32' if sup else '31', '＋' if sup else '－')} {self.c('1', h.id)} {stance} "
-                       f"{self.c('90', f'(step {src}, now {h.score:.2f})')}  {e.text}")
+                       f"{self.c('90', f'(step {src}, now {h.score:.2f})')}  {sanitize(e.text)}")
             elif k == "status":
                 n = ch[1]
                 col, sym = {"supported": ("32", "✔"), "done": ("32", "✔"), "refuted": ("31", "✕")}.get(n.status, ("90", "·"))
                 self.p(f"    {self.c(col, sym)} {self.c('1', n.id)} {self.c(col, n.status)}")
         for e in d.get("errors", []):
-            self.p(self.c("33", f"    ! graph: {e}"))
+            self.p(self.c("33", f"    ! graph: {sanitize(e)}"))
 
     @staticmethod
     def _block(label: str, text: str, ind: str = "        ") -> list[str]:
@@ -313,49 +335,50 @@ class Ui:
     def fmt_args(self, tool: str, args: dict) -> tuple[str, list[str]]:
         inline, blocks = [], []
         for k, v in args.items():
+            k = sanitize(k)
             if k == "edits" and isinstance(v, list) and all(isinstance(e, dict) for e in v):
                 for i, e in enumerate(v, 1):
-                    blocks.append(self.c("1", f"        ┆ edit {i}: {e.get('file', '?')}"))
-                    blocks += [self.c("31", f"        ┆ - {ln}") for ln in str(e.get("search", "")).split("\n")]
-                    blocks += [self.c("32", f"        ┆ + {ln}") for ln in str(e.get("replace", "")).split("\n")]
+                    blocks.append(self.c("1", f"        ┆ edit {i}: {sanitize(e.get('file', '?'))}"))
+                    blocks += [self.c("31", f"        ┆ - {ln}") for ln in sanitize(e.get("search", "")).split("\n")]
+                    blocks += [self.c("32", f"        ┆ + {ln}") for ln in sanitize(e.get("replace", "")).split("\n")]
                 inline.append(f"{len(v)} edit(s)")
             elif isinstance(v, str) and ("\n" in v or len(v) > 90):
-                blocks += [self.c("90", ln) for ln in self._block(k, v)]
+                blocks += [self.c("90", ln) for ln in self._block(k, sanitize(v))]
                 inline.append(f"{k}=…")
             elif isinstance(v, (list, dict)) and len(json.dumps(v, ensure_ascii=False)) > 100:
-                blocks += [self.c("90", ln) for ln in self._block(k, json.dumps(v, ensure_ascii=False, indent=2))]
+                blocks += [self.c("90", ln) for ln in self._block(k, sanitize(json.dumps(v, ensure_ascii=False, indent=2)))]
                 inline.append(f"{k}=…")
             else:
-                inline.append(f"{k}={json.dumps(v, ensure_ascii=False)}")
+                inline.append(sanitize(f"{k}={json.dumps(v, ensure_ascii=False)}"))
         return ", ".join(inline), blocks
 
     def ev_action(self, d):
         self._end_thought()
         self.stop_spin()
         if d.get("thought") and not self._streamed_thought:
-            self.p("\n  " + self.c("35;1", "✻ ") + self.c("2;3", d["thought"]))
+            self.p("\n  " + self.c("35;1", "✻ ") + self.c("2;3", sanitize(d["thought"])))
         inline, blocks = self.fmt_args(d["tool"], d["args"])
         lead = self.c("90", "  ┊ ") if d.get("also") else "\n  "
-        self.p(f"{lead}{self.c('36;1', '●')} {self.c('1', d['tool'])}({inline})" + (self.c("90", "  [batched]") if d.get("also") else ""))
+        self.p(f"{lead}{self.c('36;1', '●')} {self.c('1', sanitize(d['tool']))}({inline})" + (self.c("90", "  [batched]") if d.get("also") else ""))
         for b in blocks:
             self.p(b)
-        self.spin(f"Running {d['tool']}")
+        self.spin(f"Running {sanitize(d['tool'])}")
 
     def ev_output(self, d):
-        self.p("      " + self.c("90", "│ ") + d["line"])
+        self.p("      " + self.c("90", "│ ") + sanitize(d["line"]))
 
     def ev_context(self, d):
-        self.p(self.c("90", "      ◌ context fitted to the window: " + "; ".join(d.get("notes", [])[:4])))
+        self.p(self.c("90", "      ◌ context fitted to the window: " + sanitize("; ".join(map(str, d.get("notes", [])[:4])))))
 
     def ev_gate(self, d):
-        self.p(self.c("33", "      ⛨ " + str(d.get("message", ""))[:240]))
+        self.p(self.c("33", "      ⛨ " + sanitize(d.get("message", ""))[:240]))
 
     def ev_schema_fallback(self, d):
         self.p(self.c("33", "      ⚠ the server rejected the per-tool decoding schema; falling back to the loose schema for this session "
-                            f"({str(d.get('error', ''))[:80]})"))
+                            f"({sanitize(d.get('error', ''))[:80]})"))
 
     def ev_skill(self, d):
-        self.p(self.c("32", f"      ✎ learned a recipe ({d.get('wins', 1)}×): " + " → ".join(d.get("recipe", []))[:200]))
+        self.p(self.c("32", f"      ✎ learned a recipe ({d.get('wins', 1)}×): " + sanitize(" → ".join(map(str, d.get("recipe", []))))[:200]))
 
     def ev_nudge(self, d):
         self.p(self.c("33", f"      ↻ same call as step {d['of']}, nothing changed since — answering from cache (repeat #{d['repeats']})"))
@@ -385,21 +408,22 @@ class Ui:
         s = d["step"]
         mark = self.c("32", "✓") if s.ok else self.c("31", "✗")
         tag = self.c("90", f" ↻ cached from step {s.cached}") if s.cached else ""
+        text = sanitize(s.text)
         if s.streamed:                                   # the command's output already streamed live; show status + harness notes
-            lines = s.text.split("\n")
+            lines = text.split("\n")
             self.p(f"      {self.c('90', '⎿')} {mark} {lines[0]}")
             i = next((k for k, ln in enumerate(lines) if ln.startswith(("[sandbox]", "[repo]"))), None)
             for ln in (self._color_result("\n".join(lines[i:])) if i is not None else []):
                 self.p("        " + ln)
             return
         self.p(f"      {self.c('90', '⎿')} {mark} {self.c('90', f'{s.secs:.1f}s')}{tag}")
-        for ln in self._color_result(s.text):
+        for ln in self._color_result(text):
             self.p("        " + ln)
 
     def ev_invalid(self, d):
         self._end_thought()
         self.stop_spin()
-        self.p(self.c("33", f"  ! the model's reply was not valid ({d['error']}); resampling ({d.get('count', 1)})"))
+        self.p(self.c("33", f"  ! the model's reply was not valid ({sanitize(d['error'])}); resampling ({d.get('count', 1)})"))
 
     def ev_interrupted(self, d):
         self._end_thought()
@@ -412,11 +436,11 @@ class Ui:
 
     def answer(self, text: str, ok: bool, stopped: str, steps: int, secs: float, tokens: int | None = None):
         self.stop_spin()
-        head = (self.c("32;1", "✔ done") if ok else self.c("33;1", f"■ stopped: {stopped}"))
+        head = (self.c("32;1", "✔ done") if ok else self.c("33;1", f"■ stopped: {sanitize(stopped)}"))
         meta = f"{steps} step{'s' if steps != 1 else ''} · {_dur(secs)}" + (f" · {tokens} tok" if tokens else "")
         self.p()
         self.p(f"  {head}  {self.c('90', meta)}")
-        for ln in (text or "(no answer)").split("\n"):
+        for ln in sanitize(text or "(no answer)").split("\n"):
             self.p(f"  {self.c('90', '│')} {ln}")
 
     def banner(self, version: str, model: str, window: int, pack: int, repo: str, files, symbols, ntools: int, mode: str, session: str, mem: dict):
@@ -434,33 +458,34 @@ class Ui:
 
     # ------------------------------------------------------------------ interactive prompts
     def permission(self, kind: str, cmd: str, where: str, inp) -> str:
-        first = (cmd.split() or ["?"])[0]
+        rule = rule_for(kind, cmd)                       # exactly the rule that [a] / [N] will store
         where_txt = "in your REAL repo" if where == "repo" else "in the sandbox copy"
         with self.paused():
             self.p()
             self.p(self.c("33", "  ╭─ permission ────────────────────────────────────────"))
             self.p(self.c("33", "  │ ") + self.c("1", f"⚠ the agent wants to run a {kind} command {where_txt}:"))
-            for ln in cmd.split("\n"):
-                self.p(self.c("33", "  │   ") + self.c("1", ln))
-            self.p(self.c("33", "  ╰─ ") + f"[y] once  [a] always for '{first}'  [A] allow everything  [n] no  [N] never for '{first}'")
+            for ln in cmd.split("\n"):                    # escaped: \r, ESC ... are shown, never acted on
+                self.p(self.c("33", "  │   ") + self.c("1", escape_visible(ln)))
+            shown = escape_visible(rule)
+            self.p(self.c("33", "  ╰─ ") + f"[y] once  [a] always allow {shown}  [A] allow everything  [n] no  [N] never: {shown}")
             try:
                 ans = inp(self.rl(self.c("33;1", "  allow? ❯ "))).strip()
-            except (EOFError, KeyboardInterrupt):
-                ans = "n"
+            except EOFError:
+                ans = "n"                   # Ctrl-C is NOT swallowed: it propagates and cancels the agent's turn
         return ans if ans in ("y", "a", "A", "n", "N") else ("y" if ans.lower() == "yes" else "n")
 
     def question(self, q: str, options: list[str], inp) -> str:
         with self.paused():
             self.p()
             self.p(self.c("35", "  ╭─ the agent asks ────────────────────────────────────"))
-            self.p(self.c("35", "  │ ") + self.c("1", q))
+            self.p(self.c("35", "  │ ") + self.c("1", sanitize(q)))
             for i, o in enumerate(options, 1):
-                self.p(self.c("35", "  │ ") + f"{i}. {o}")
+                self.p(self.c("35", "  │ ") + f"{i}. {sanitize(o)}")
             self.p(self.c("35", "  ╰─ ") + ("pick a number or type an answer" if options else "type your answer"))
             try:
                 ans = inp(self.rl(self.c("35;1", "  answer ❯ "))).strip()
-            except (EOFError, KeyboardInterrupt):
-                return ""
+            except EOFError:
+                return ""                   # Ctrl-C propagates and cancels the agent's turn
         if ans.isdigit() and 1 <= int(ans) <= len(options):
             return options[int(ans) - 1]
         return ans

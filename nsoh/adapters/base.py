@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 
 @dataclass
@@ -25,6 +24,7 @@ class AdapterResult:
     diagnostics: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     data: object = None
+    best_effort: bool = False    # no project configuration: a failure is advisory, not blocking
 
 
 class LanguageAdapter:

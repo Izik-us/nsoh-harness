@@ -1,5 +1,4 @@
 """v0.4: the UnicodeEncodeError fix. Every test here would have crashed v0.3 on a Windows (cp1252) machine."""
-import codecs
 import io
 import json
 import os
@@ -167,6 +166,6 @@ def test_windows_like_environment_end_to_end(tmp_path):
     assert p.returncode == 0 and "UnicodeEncodeError" not in err and "Traceback" not in err, err
     out = p.stdout.decode("utf-8", "replace")
     assert "done" in out and "error:" not in out
-    sess = next((repo / ".nsoh" / "sessions").glob("*.json"))
-    assert "≈" in json.loads(sess.read_text(encoding="utf-8"))["steps"][0]["obs"]
+    sess = next((repo / ".nsoh" / "sessions").glob("*.steps.jsonl"))            # steps live in the append-only log
+    assert "≈" in json.loads(sess.read_text(encoding="utf-8").splitlines()[0])["obs"]
     assert "≈" in (repo / "share.md").read_text(encoding="utf-8")

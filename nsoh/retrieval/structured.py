@@ -87,7 +87,10 @@ class StructuredRAG:
             elif rel == "siblings":
                 ids += [c.id for c in self.idx.children(h[0].parent)][:6] if h[0].parent else []
             elif rel == "tests":
-                ids += [f"{f}::<module>" for f in self.g.tests_for([sid])[:3]]
+                files = self.g.tests_for([sid])[:3]          # test functions (cards), not discarded module ids
+                hits = [i for i in self.g.impact([sid], depth=6) if i in self.idx.symbols and self.idx.symbols[i].is_test
+                        and self.idx.symbols[i].kind in ("function", "method") and self.idx.symbols[i].file in files]
+                ids += sorted(hits, key=lambda i: (files.index(self.idx.symbols[i].file), i))[:5]
         seen, out, used = set(), [], 0
         for i in ids:
             if i in seen or i not in self.idx.symbols or self.idx.symbols[i].kind == "module":

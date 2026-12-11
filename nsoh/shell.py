@@ -90,6 +90,10 @@ def _requires_windows_shell_expansion(command: str) -> bool:
     return bool(re.search(variable_pattern, "".join(variable_chars)) or
                 re.search(glob_pattern, "".join(glob_chars)))
 
+_READ_CHUNK = 64 * 1024      # no single read from the child may exceed this
+_CAP_GRACE_SECS = 1.0        # time a process gets to finish after its output passed the cap
+
+
 @dataclass
 class ShellResult:
     rc: int
@@ -99,11 +103,14 @@ class ShellResult:
 
 
 def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_line=None,
-              max_bytes: int = 4_000_000, input_handler=None, isolate: bool = True) -> ShellResult:
+              max_bytes: int = 4_000_000, input_handler=None, isolate: bool = True,
+              mode: str = "sandbox") -> ShellResult:
+    """Run a command, streaming output. ``mode`` is the shell tool's ``where``: "repo" commands are explicitly
+    approved, run in the real working tree and are never wrapped (see ``isolation.wrap_command``)."""
     t0 = time.time()
     e = child_env({"PYTHONDONTWRITEBYTECODE": "1", "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb", **(env or {})})
     try:
-        if isolate:
+        if isolate and mode != "repo":
             wrapped, isolated = wrap_command(cmd, Path(cwd))
         else:
             wrapped, isolated = cmd, False
@@ -169,9 +176,9 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
         # Closing a pipe delivers EOF without relying on /dev/null being mounted.
         child_stdin.close()
     killed = {"v": False}
+    capped = {"v": False}
 
-    def _kill():
-        killed["v"] = True
+    def _kill_group():
         try:
             if os.name == "posix":
                 os.killpg(p.pid, signal.SIGKILL)
@@ -180,10 +187,17 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
         except (OSError, ProcessLookupError):
             pass
 
+    def _kill():
+        killed["v"] = True
+        _kill_group()
+
     deadline = time.monotonic() + timeout
     timer = threading.Timer(timeout, _kill)
     timer.start()
     buf, size, stream_limit_reported = [], 0, False
+
+    def over_cap() -> bool:
+        return size > max_bytes
 
     def record(raw):
         nonlocal size, stream_limit_reported
@@ -199,18 +213,41 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
 
     try:
         if input_handler is None:
-            for raw in iter(p.stdout.readline, b""):
-                record(raw)
+            partial = bytearray()
+            while True:
+                # Bounded reads: a single huge line never sits in memory beyond the cap plus one chunk.
+                raw = p.stdout.readline(_READ_CHUNK)
+                if not raw:
+                    break
+                partial.extend(raw)
+                if partial.endswith(b"\n") or size + len(partial) > max_bytes:
+                    record(bytes(partial))
+                    partial.clear()
+                if over_cap():
+                    capped["v"] = True
+                    break
+            if partial:
+                record(bytes(partial))
+            if capped["v"]:
+                # Stop reading. A process that already wrote everything exits normally; one that keeps
+                # writing gets a broken pipe, and anything still running after the grace period is killed.
+                try:
+                    p.stdout.close()
+                except OSError:
+                    pass
         else:
             # Bytewise reads expose flushed prompts that do not end in a newline.
             events = queue.Queue()
+            stop_reading = threading.Event()
             def reader():
                 try:
-                    while True:
+                    while not stop_reading.is_set():
                         chunk = os.read(p.stdout.fileno(), 1)
                         if not chunk:
                             break
                         events.put(chunk)
+                except OSError:
+                    pass
                 finally:
                     events.put(None)
             thread = threading.Thread(target=reader, daemon=True)
@@ -230,6 +267,13 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                         line, _, rest = pending.partition(b"\n")
                         pending = bytearray(rest)
                         record(line)
+                    if len(pending) >= _READ_CHUNK:
+                        record(bytes(pending))
+                        pending.clear()
+                    if over_cap():
+                        capped["v"] = True
+                        stop_reading.set()
+                        break
                     continue
                 if pending:
                     candidate = pending.decode("utf-8", "replace").strip()
@@ -273,9 +317,16 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                     elif eof:
                         record(bytes(pending))
                         pending.clear()
-            if pending:
+            if pending and not capped["v"]:
                 record(bytes(pending))
-            thread.join(timeout=1)
+            if not capped["v"]:
+                thread.join(timeout=1)
+        if capped["v"]:
+            try:
+                p.wait(timeout=_CAP_GRACE_SECS)
+            except subprocess.TimeoutExpired:
+                capped["killed"] = True
+                _kill_group()
         p.wait()
     except KeyboardInterrupt:
         _kill()
@@ -291,6 +342,8 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
     out = "\n".join(buf)
     if size > max_bytes:
         out += f"\n…[output exceeded {max_bytes} bytes; the rest was discarded]"
+    if capped["v"] and (capped.get("killed") or p.returncode != 0):
+        out += f"\n[OUTPUT CAP: the command was stopped for exceeding the {max_bytes}-byte output cap]"
     if killed["v"]:
         out += f"\n[TIMEOUT: killed after {timeout}s]"
     return ShellResult(124 if killed["v"] else p.returncode, out, time.time() - t0, killed["v"])

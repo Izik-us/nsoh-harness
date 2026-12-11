@@ -16,10 +16,16 @@ STOP = set("the a an and or of to in for on with by is are be that this it as at
 
 def query_tokens(text: str) -> list[str]:
     toks: list[str] = []
+    raw: list[str] = []
     for w in re.findall(r"[A-Za-z_][A-Za-z0-9_\.]*", text):
         for part in w.split("."):
-            toks += [t for t in split_ident(part) if t not in STOP and len(t) > 1]
-    return toks
+            words = [t for t in split_ident(part) if len(t) > 1]
+            raw += words
+            toks += [t for t in words if t not in STOP]
+    return toks or raw   # a goal made only of task words ("fix the update method") still searches
+
+
+_TEST_WORD = re.compile(r"(?<![a-z])tests?(?![a-z])")
 
 
 def symbol_doc(s) -> list[str]:
@@ -49,17 +55,23 @@ class Searcher:
             self._ensure_embeddings()
 
     def _ensure_embeddings(self):
+        model = str(getattr(self.llm, "embed_model", "") or "")
+        key = lambda s: f"{model}:{s.body_hash}" if model else s.body_hash   # cached vectors are per embedding model
         have = {r[0]: r[1] for r in self.db.execute("SELECT id, sha FROM emb")}
-        todo = [(i, s) for i, s in self.syms.items() if have.get(i) != s.body_hash and not s.is_test]
+        todo = [(i, s) for i, s in self.syms.items() if have.get(i) != key(s) and not s.is_test]
         for k in range(0, len(todo), 32):
             batch = todo[k:k + 32]
-            vecs = self.llm.embed([f"{s.qualname}\n{s.signature}\n{s.doc}" for _, s in batch])
-            if not vecs:
-                return
+            try:
+                vecs = self.llm.embed([f"{s.qualname}\n{s.signature}\n{s.doc}" for _, s in batch])
+            except Exception:
+                vecs = None
+            if not vecs or len(vecs) != len(batch):
+                continue   # one failed batch does not disable dense retrieval; it is retried on the next refresh
             for (i, s), v in zip(batch, vecs):
-                self.db.execute("INSERT OR REPLACE INTO emb VALUES(?,?,?)", (i, s.body_hash, json.dumps(v)))
-        self.db.commit()
-        self._vecs = {i: json.loads(v) for i, v in self.db.execute("SELECT id, vec FROM emb") if i in self.syms}
+                self.db.execute("INSERT OR REPLACE INTO emb VALUES(?,?,?)", (i, key(s), json.dumps(v)))
+            self.db.commit()
+        self._vecs = {i: json.loads(v) for i, v, sha in self.db.execute("SELECT id, vec, sha FROM emb")
+                      if i in self.syms and sha == key(self.syms[i])}
 
     def _dense(self, q: str, k: int) -> list[tuple[str, float]]:
         if not self._vecs or not self.llm:
@@ -74,12 +86,16 @@ class Searcher:
         return sorted(out, key=lambda kv: -kv[1])[:k]
 
     def query(self, text: str, k: int = 10, include_tests: bool = False) -> list[tuple[str, float]]:
-        want_tests = include_tests or "test" in text.lower()
-        sparse = self.bm25.search(query_tokens(text), k * 4)
-        dense = self._dense(text, k * 4) if self.use_emb else []
+        want_tests = include_tests or bool(_TEST_WORD.search(text.lower()))
+        keep = lambda lst: [(i, sc) for i, sc in lst if want_tests or not self.syms[i].is_test]
+        sparse = keep(self.bm25.search(query_tokens(text), len(self.syms) if not want_tests else k * 4))[:k * 4]
+        dense = keep(self._dense(text, len(self._vecs)))[:k * 4] if self.use_emb else []
         fused: dict[str, float] = {}
         for lst in (sparse, dense):
             for rank, (i, _) in enumerate(lst):
                 fused[i] = fused.get(i, 0.0) + 1.0 / (60 + rank)
-        res = [(i, sc) for i, sc in fused.items() if want_tests or not self.syms[i].is_test]
-        return sorted(res, key=lambda kv: -kv[1])[:k]
+        return sorted(fused.items(), key=lambda kv: -kv[1])[:k]
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()

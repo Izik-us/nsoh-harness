@@ -7,7 +7,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ..textio import read_json, write_json
+from ..textio import JSONFileError, read_json_strict, write_json
 
 
 @dataclass
@@ -36,12 +36,14 @@ class FactLedger:
 
     # ------------------------------------------------------------ persistence
     def load(self):
+        d = read_json_strict(self.path)     # never silently start empty: the next save would overwrite the file
         try:
-            d = read_json(self.path, {})
-            self.facts = [Fact(**f) for f in d.get("facts", [])]
-            self._n = max([d.get("n", 0)] + [f.id for f in self.facts])
-        except (OSError, ValueError, TypeError):
-            self.facts, self._n = [], 0
+            facts = [Fact(**f) for f in d.get("facts", [])]
+            n = max([int(d.get("n", 0))] + [int(f.id) for f in facts])
+        except (AttributeError, ValueError, TypeError) as e:
+            raise JSONFileError(f"{self.path}: unexpected fact ledger contents ({type(e).__name__}: {e}); "
+                                "fix or remove the file") from e
+        self.facts, self._n = facts, n
 
     def save(self):
         if not self.path:
@@ -83,7 +85,12 @@ class FactLedger:
     def relevant(self, query: str, k: int = 8, kind: str | None = None) -> list[Fact]:
         q = _tok(query)
         live = [f for f in self.facts if not f.stale and (kind is None or f.kind == kind)]
-        scored = sorted(live, key=lambda f: (-(len(q & _tok(f.text)) + 0.001 * f.id)))
+        overlap = {f.id: len(q & _tok(f.text)) for f in live}
+        if not any(overlap.values()):   # no query words, or a content-free follow-up ("what did we learn?"): recent
+            return sorted(live, key=lambda f: -f.id)[:k]
+        top = max((f.id for f in live), default=1) or 1
+        scored = sorted((f for f in live if overlap[f.id] > 0),   # relevance first; recency (normalised) breaks ties
+                        key=lambda f: -(overlap[f.id] + 0.5 * f.id / top))
         return scored[:k]
 
     def render(self, query: str, k: int = 8, max_chars: int = 12000, kind: str | None = None) -> str:

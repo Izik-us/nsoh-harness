@@ -89,6 +89,7 @@ class TaskState:
     result_diff: str = ""
     handoff: str = ""
     children: list = field(default_factory=list)
+    strength: str = ""            # strong | weak: whether tests or contracts passed for the accepted attempt
 
     def goto(self, phase: Phase, why: str = ""):
         if phase not in LEGAL[self.phase]:

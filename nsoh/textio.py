@@ -33,7 +33,7 @@ from pathlib import Path
 
 __all__ = ["decode_exact", "encode_exact", "write_patch", "read_patch", "TextFile", "decode_bytes", "decode_line", "read_file", "read_text", "write_text", "write_file", "scrub",
            "detect_newline", "setup_stdio", "child_env", "SafeOut", "safe_print", "can_encode", "ASCII_FALLBACK",
-           "normalize_newlines", "json_dumps", "read_json", "write_json", "append_text"]
+           "normalize_newlines", "line_endings", "write_bytes_atomic", "json_dumps", "read_json", "write_json", "append_text"]
 
 # (BOM bytes, codec that consumes the BOM, explicit codec we record so the byte order survives a write-back)
 _BOMS = ((codecs.BOM_UTF32_LE, "utf-32", "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32", "utf-32-be"),
@@ -71,7 +71,21 @@ def _oem_codepage() -> str | None:
         return None
 
 
-_TRUSTED = ("cp125", "iso8859", "cp932", "shift_jis", "euc_jp", "euc_kr", "cp949", "gb", "big5", "koi8", "mac_", "cp874", "cp936", "cp950")
+_TRUSTED = ("cp125", "iso8859", "cp932", "shift_jis", "euc_jp", "euc_kr", "cp949", "gb", "big5", "koi8", "mac-", "cp874", "cp936", "cp950")
+# Codecs that are registered as text encodings but either always fail ("undefined") or reinterpret backslashes and
+# ASCII text instead of mapping bytes to characters; a declaration naming one is treated as absent.
+_NON_TEXT_CODECS = {"undefined", "unicode-escape", "raw-unicode-escape", "idna", "punycode"}
+
+
+def _text_codec(name: str | None) -> str | None:
+    """Normalised codec name if `name` is a real text encoding, else None."""
+    try:
+        info = codecs.lookup(name) if name else None
+    except (LookupError, TypeError, ValueError):
+        return None
+    if info is None or not getattr(info, "_is_text_encoding", True) or info.name in _NON_TEXT_CODECS:
+        return None
+    return info.name
 
 
 def _detector(data: bytes) -> str | None:
@@ -112,7 +126,7 @@ def _looks_utf16(data: bytes) -> str | None:
 def _strict(data: bytes, enc: str) -> str | None:
     try:
         return data.decode(enc)
-    except (UnicodeDecodeError, LookupError):
+    except (UnicodeError, LookupError, ValueError):
         return None
 
 
@@ -129,10 +143,10 @@ def decode_bytes(data: bytes, hint: str | None = None, path_hint: str = "", fall
     if path_hint.endswith((".py", ".pyw")):                  # PEP 263 coding cookie in the first two lines
         for line in data.split(b"\n", 2)[:2]:
             m = _COOKIE.match(line)
-            if m and _norm(m.group(1).decode("ascii", "ignore")):
-                cands.append(_norm(m.group(1).decode("ascii", "ignore")))
+            if m and _text_codec(m.group(1).decode("ascii", "ignore")):
+                cands.append(_text_codec(m.group(1).decode("ascii", "ignore")))
     if hint:
-        cands.append(_norm(hint))
+        cands.append(_text_codec(hint))
     u16 = _looks_utf16(data)                                 # BEFORE utf-8: NUL bytes are valid UTF-8, so utf-16 would hide
     if u16:
         cands.append(u16)
@@ -191,6 +205,10 @@ def can_encode(s: str, encoding: str | None) -> bool:
 
 
 # --------------------------------------------------------------------------------------------- newline handling
+_TERMINATOR = re.compile(r"\r\n|\r|\n")
+_COOKIE_TEXT = re.compile(r"^([ \t\f]*#.*?coding[:=][ \t]*)([-\w.]+)")
+
+
 def detect_newline(raw: str) -> str:
     crlf, lf, cr = raw.count("\r\n"), raw.count("\n") - raw.count("\r\n"), raw.count("\r") - raw.count("\r\n")
     if crlf == lf == cr == 0:
@@ -203,23 +221,82 @@ def normalize_newlines(raw: str) -> str:
     return raw.replace("\r\n", "\n").replace("\r", "\n") if "\r" in raw else raw
 
 
+def line_endings(raw: str) -> tuple[str, ...] | None:
+    """Terminator of every line of `raw`, in order, when the file mixes styles; None when it uses one style."""
+    if "\r" not in raw:
+        return None
+    ends = tuple(m.group() for m in _TERMINATOR.finditer(raw))
+    return ends if len(set(ends)) > 1 else None
+
+
+def _restore_endings(old: str, new: str, ends: tuple[str, ...], default: str) -> str:
+    """Re-attach terminators to `new` ('\\n' text): lines that correspond to a line of `old` keep that line's own
+    terminator; new lines get `default` (the file's majority style)."""
+    old_lines, new_lines = old.split("\n"), new.split("\n")
+    mapping: list[int | None] = [None] * len(new_lines)
+    head = 0
+    limit = min(len(old_lines), len(new_lines))
+    while head < limit and old_lines[head] == new_lines[head]:
+        mapping[head] = head
+        head += 1
+    tail = 0
+    while (tail < limit - head and old_lines[len(old_lines) - 1 - tail] == new_lines[len(new_lines) - 1 - tail]):
+        mapping[len(new_lines) - 1 - tail] = len(old_lines) - 1 - tail
+        tail += 1
+    if head < len(old_lines) - tail or head < len(new_lines) - tail:
+        import difflib
+        a, b = old_lines[head:len(old_lines) - tail], new_lines[head:len(new_lines) - tail]
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+            if op in ("equal", "replace"):
+                for k in range(min(i2 - i1, j2 - j1)):
+                    mapping[head + j1 + k] = head + i1 + k
+    out = []
+    for j, line in enumerate(new_lines):
+        out.append(line)
+        if j < len(new_lines) - 1:
+            i = mapping[j]
+            out.append(ends[i] if i is not None and i < len(ends) else default)
+    return "".join(out)
+
+
+def _fix_declaration(body: str, enc: str) -> str:
+    """Rewrite a PEP 263 / Emacs coding declaration in the first two lines so it names `enc`."""
+    lines = body.split("\n", 2)
+    for k in range(min(2, len(lines))):
+        m = _COOKIE_TEXT.match(lines[k])
+        if m:
+            if _norm(m.group(2)) != _norm(enc):
+                lines[k] = m.group(1) + enc + lines[k][m.end(2):]
+            break
+    return "\n".join(lines)
+
+
 @dataclass
 class TextFile:
     """A decoded file plus what is needed to write it back byte-compatibly."""
     text: str                       # always '\n' newlines in memory
     encoding: str = "utf-8"
     bom: bool = False
-    newline: str = "\n"
+    newline: str = "\n"             # majority style; used for every line of a uniform file and for new lines
     existed: bool = True
+    endings: tuple[str, ...] | None = None   # per-line terminators of a mixed-style file (None: uniform)
+
+    @classmethod
+    def from_decoded(cls, decoded: str, encoding: str, bom: bool) -> "TextFile":
+        return cls(normalize_newlines(scrub(decoded)), encoding, bom, detect_newline(decoded), True,
+                   line_endings(decoded))
 
     def encode(self, text: str | None = None) -> tuple[bytes, str, bool]:
         """-> (bytes, encoding_used, upgraded). Upgrades to UTF-8 only when the old encoding cannot hold the text."""
         body = scrub(self.text if text is None else text)
-        if self.newline != "\n":
+        if self.endings:
+            body = _restore_endings(scrub(self.text), body, self.endings, self.newline)
+        elif self.newline != "\n":
             body = body.replace("\n", self.newline)
         enc, upgraded = self.encoding, False
         if not can_encode(body, enc):
             enc, upgraded = "utf-8", True
+            body = _fix_declaration(body, enc)
         data = body.encode(enc, "replace")
         if self.bom and not upgraded and enc in _BOM_FOR:
             data = _BOM_FOR[enc] + data
@@ -234,7 +311,7 @@ def read_file(path, hint: str | None = None) -> TextFile:
     except OSError:
         return TextFile("", existed=False)
     text, enc, bom = decode_bytes(data, hint, p.name)
-    return TextFile(normalize_newlines(scrub(text)), enc, bom, detect_newline(text), True)
+    return TextFile.from_decoded(text, enc, bom)
 
 
 def read_text(path, default: str | None = None) -> str:
@@ -245,32 +322,45 @@ def read_text(path, default: str | None = None) -> str:
     return tf.text
 
 
-def write_file(path, tf: TextFile, text: str | None = None) -> tuple[str, bool]:
-    """Atomically write using tf's encoding/BOM/newlines; return (encoding_used, upgraded_to_utf8)."""
+def _default_file_mode() -> int:
+    """Mode a plain open() would give a new file: 0o666 minus the process umask."""
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return 0o666 & ~mask
+
+
+def write_bytes_atomic(path, data: bytes, mode: int | None = None) -> None:
+    """Atomically replace `path` with `data`. A symlink is followed (its target is written, the link stays); an
+    existing file keeps its mode, a new file gets the normal umask-derived mode unless `mode` is given."""
     p = Path(path)
-    data, enc, up = tf.encode(text)
+    if p.is_symlink():
+        p = Path(os.path.realpath(p))
     p.parent.mkdir(parents=True, exist_ok=True)
-    mode = None
-    try:
-        if p.exists() and not p.is_symlink():
-            mode = stat.S_IMODE(p.stat().st_mode)
-    except OSError:
-        mode = None
+    if mode is None:
+        try:
+            mode = stat.S_IMODE(p.stat().st_mode) if p.exists() else _default_file_mode()
+        except OSError:
+            mode = _default_file_mode()
     fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
+        os.chmod(tmp, mode)
         os.replace(tmp, p)
-    except Exception:
+    except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
+
+
+def write_file(path, tf: TextFile, text: str | None = None) -> tuple[str, bool]:
+    """Atomically write using tf's encoding/BOM/newlines; return (encoding_used, upgraded_to_utf8)."""
+    data, enc, up = tf.encode(text)
+    write_bytes_atomic(path, data)
     return enc, up
 
 
@@ -317,11 +407,52 @@ def read_json(path, default=None):
 
 
 def write_json(path, obj, **kw) -> None:
-    """Atomic UTF-8 JSON write (state files are always UTF-8 so they survive moving between machines)."""
-    p = Path(path)
-    tmp = p.with_name(p.name + ".tmp")
-    write_text(tmp, json_dumps(obj, **kw))
-    os.replace(tmp, p)
+    """Atomic UTF-8 JSON write (state files are always UTF-8 so they survive moving between machines). The temporary
+    file has a unique name in the same directory, so concurrent writers never collide; the last complete write wins."""
+    write_text(Path(path), json_dumps(obj, **kw))
+
+
+class file_lock:
+    """Exclusive advisory lock on `<path>.lock` for a read-modify-write of a shared state file (between processes and
+    between threads). POSIX: flock; Windows: msvcrt byte lock. Usage: `with file_lock(path): ...`."""
+
+    def __init__(self, path, timeout: float = 30.0):
+        self.lock_path, self.timeout, self.f = Path(str(path) + ".lock"), timeout, None
+
+    def __enter__(self):
+        import time
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(self.lock_path, "a+b")
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    self.f.seek(0)
+                    msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.monotonic() > deadline:       # never deadlock on a stuck holder: proceed unlocked
+                    return self
+                time.sleep(0.01)
+
+    def __exit__(self, *exc):
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            self.f.close()
+        return False
 
 
 # --------------------------------------------------------------------------------------------- terminal output
@@ -388,5 +519,28 @@ def setup_stdio() -> None:
 
 
 def child_env(extra: dict | None = None) -> dict:
-    """Environment for subprocesses: UTF-8 everywhere they honour it, plain output, no pagers."""
-    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **(extra or {})}
+    """Environment for subprocesses: UTF-8 everywhere they honour it, plain output, no pagers, and no credentials
+    (variables whose names contain KEY, TOKEN, SECRET or PASSWORD are dropped; `extra` is applied as given)."""
+    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
+    return {**env, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **(extra or {})}
+
+
+_SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD", re.IGNORECASE)
+
+
+class JSONFileError(ValueError):
+    """A settings/state file exists but cannot be used (does not parse, or has the wrong shape)."""
+
+
+def read_json_strict(path):
+    """Parse a JSON file that must be valid: errors name the file and the parse position instead of returning a
+    default (a missing file is the caller's business: check existence first)."""
+    import json
+    try:
+        text = read_text(path)
+    except OSError as e:
+        raise JSONFileError(f"{path}: cannot be read: {e}") from e
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        raise JSONFileError(f"{path}: invalid JSON at line {e.lineno} column {e.colno}: {e.msg}") from e

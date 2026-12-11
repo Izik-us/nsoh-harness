@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nsoh"
-version = "0.4.0"
+dynamic = ["version"]
 description = "Dynamic Neuro-Symbolic Orchestration Harness for small local models on large repositories"
 requires-python = ">=3.10"
 dependencies = []
@@ -15,6 +15,9 @@ notebook = ["jupyter>=1.0", "nbconvert>=7.0", "nbclient>=0.8", "nbformat>=5.9", 
 
 [project.scripts]
 nsoh = "nsoh.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "nsoh.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["nsoh*"]

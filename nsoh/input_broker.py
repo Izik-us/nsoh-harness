@@ -9,6 +9,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -142,6 +143,19 @@ class InputBroker:
         return None if answer is None else str(answer)
 
 
+def _kill_tree(proc) -> None:
+    """Kill the child and, on POSIX, every process it started in its process group."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None = None,
                            ask: Callable | None = None, llm=None, task: str = "",
                            emit: Callable | None = None, broker: InputBroker | None = None) -> InteractiveResult:
@@ -160,6 +174,7 @@ def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None =
             [sys.executable, "-u", "-c", _bootstrap(code)],
             cwd=str(cwd), env=child_env, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+            start_new_session=(os.name == "posix"),
         )
     except (OSError, ValueError) as exc:
         return InteractiveResult(127, "", error=f"could not start Python: {exc}")
@@ -188,7 +203,7 @@ def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None =
         while len(eof) < 2 or proc.poll() is None:
             remaining = task_deadline - time.monotonic()
             if remaining <= 0:
-                proc.kill()
+                _kill_tree(proc)
                 returncode = 124
                 output.append(f"\nTIMEOUT after {timeout}s")
                 break
@@ -222,7 +237,7 @@ def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None =
                 task_deadline += time.monotonic() - wait_started
                 if answer is None:
                     proc.stdin.close()
-                    proc.kill()
+                    _kill_tree(proc)
                     reason = ("no interactive user channel is available" if broker.ask is None
                               else "the input request was cancelled or unanswered")
                     output.append(f"\nINPUT REQUIRED ({reason}): {prompt}")
@@ -237,12 +252,12 @@ def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None =
         else:
             returncode = proc.wait(timeout=1)
     except (BrokenPipeError, OSError) as exc:
-        proc.kill()
+        _kill_tree(proc)
         returncode = 125
         output.append(f"\nInput channel failed: {exc}")
     finally:
         if proc.poll() is None:
-            proc.kill()
+            _kill_tree(proc)
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:

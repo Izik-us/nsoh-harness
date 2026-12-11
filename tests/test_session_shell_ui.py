@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sys
 import types
 
 import pytest
@@ -177,7 +178,7 @@ def test_windows_heredoc_is_dispatched_to_bash_not_cmd(tmp_path, monkeypatch):
         def __init__(self):
             self.lines = iter([b"created\\n", b""])
 
-        def readline(self):
+        def readline(self, size=-1):
             return next(self.lines)
 
     class Process:
@@ -255,7 +256,7 @@ def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypa
         def __init__(self):
             self.lines = iter([b"expanded\\n", b""])
 
-        def readline(self):
+        def readline(self, size=-1):
             return next(self.lines)
 
     class Process:
@@ -290,7 +291,7 @@ def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypa
 
 def test_shell_output_limit_applies_to_live_streaming(tmp_path):
     streamed = []
-    result = run_shell("python -c \"print('x' * 30)\"", tmp_path, max_bytes=8, on_line=streamed.append)
+    result = run_shell(f"\"{sys.executable}\" -c \"print('x' * 30)\"", tmp_path, max_bytes=8, on_line=streamed.append)
     assert result.rc == 0 and "output exceeded 8 bytes" in result.output
     assert streamed == ["…[live output exceeded 8 bytes; further lines suppressed]"]
 
@@ -343,7 +344,7 @@ def test_shell_changes_that_fail_verification_are_rolled_back(toy):
 
 def test_shell_nonzero_exit_rolls_back_partial_sandbox_changes(toy):
     ws, ctx, reg = ctx_for(toy, perms=Permissions(None, mode="auto"))
-    command = "python -c \"from pathlib import Path; Path('partial.txt').write_text('partial'); raise SystemExit(1)\""
+    command = f"\"{sys.executable}\" -c \"from pathlib import Path; Path('partial.txt').write_text('partial'); raise SystemExit(1)\""
     result = reg.call("shell", {"command": command}, ctx)
     assert not result.ok and "rolled back" in result.output
     assert not (ws.sb.path / "partial.txt").exists() and not ws.commits
@@ -639,3 +640,34 @@ def test_clipped_state_is_not_shown_to_the_user_but_prompt_stays_bounded(toy):
     assert len(res.steps[0].text) > 19000                         # the user (and session) get all of it
     assert len(llm.calls[1]["messages"][1]["content"]) < 9000     # the 8k-token window still gets a bounded view
     ws.close()
+
+
+# ------------------------------------------------------------------ fix 1.3: classifier bypass shapes
+CLASSIFIER_BYPASSES = [
+    "ls & touch pwned", "ls &>out.txt", "ls &>>out.txt", "ls 2>out.txt", "cat a 1>out.txt", "ls >&out.txt", "cat <(touch x)",
+    "diff a >(tee x)", "git stash", "git stash push", "git branch newname", "git tag v1", "git config user.name x",
+    "git remote add o u", "git diff --output=x", "git log --output x", "git diff --out=x", "git grep -O touch foo",
+    "git grep -Otouch foo", "git grep --open-files-in-pager=touch foo", "git diff --ext-diff", "sed -ni s/a/b/ f",
+    "sed -n p f", "sed -e '1e touch x' f", "sed 'w out' f", "uniq a b", "tree -o out", "tree -ao out", "rg --pre ./x foo",
+    "rg --pre=sh foo", "sort --compress-program=sh f", "sort -uo out f", "sort --out=f g", "git -c core.pager=sh log",
+    "GIT_EXTERNAL_DIFF=x git diff", "ls 'unbalanced", "echo $(touch x)", "echo `touch x`", "ls\ntouch x", "(touch x)",
+    "cat /etc/passwd", "cat ~/.ssh/id_rsa", "cat ../secret", "head -n1 --file=/etc/shadow", "printenv", "env",
+]
+CLASSIFIER_ORDINARY = [
+    "grep -n \"a > b\" pkg/core.py", "grep 'x && y' f", "grep \"&\" f", "grep -rn 'a|b' pkg", "git log --oneline -n 5",
+    "git diff HEAD~1 -- pkg", "git --no-pager log -3", "git show HEAD:pkg/core.py", "git grep -n foo", "sort -u f",
+    "uniq -c f", "tree -L 2", "rg -n foo pkg", "find . -name '*.py'", "ls -la | head", "cat a; wc -l a", "pytest -x",
+    "git status && git diff --stat",
+]
+
+
+@pytest.mark.parametrize("cmd", CLASSIFIER_BYPASSES)
+def test_readonly_classifier_rejects_bypass_shapes(cmd):
+    assert is_readonly(cmd, "sandbox") is False
+    assert Permissions(None, mode="plan").decide("shell", cmd)[0] == "deny"
+
+
+@pytest.mark.parametrize("cmd", CLASSIFIER_ORDINARY)
+def test_readonly_classifier_keeps_ordinary_commands(cmd):
+    assert is_readonly(cmd, "sandbox") is True
+    assert Permissions(None, mode="plan").decide("shell", cmd)[0] == "allow"

@@ -15,6 +15,10 @@ class MemoryManager:
         self.episodic = Episodic(cfg.state_dir / "episodes.db")
         self.semantic = SemanticMemory(cfg.state_dir / "semantic.db")
 
+    def close(self):
+        self.episodic.close()
+        self.semantic.close()
+
     def block(self, task: str, targets=(), max_chars: int = 12000) -> str:
         parts = []
         rel = self.ledger.render(task, 10, int(max_chars * 0.35), kind="relation")

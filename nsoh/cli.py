@@ -44,7 +44,28 @@ def cmd_init(a):
     else:
         Constitution().save(cfg.repo)
         print(f"initialised {d} (empty constitution; edit {d/'constitution.json'})")
-    print("tip: add '.nsoh/' to .gitignore")
+    _ignore_state_dir(cfg)
+
+
+def _ignore_state_dir(cfg):
+    """Make sure the target repository's .gitignore ignores the state directory (sandboxes, sessions, caches)."""
+    repo, name = Path(cfg.repo), Path(cfg.state_dir).name
+    gi = repo / ".gitignore"
+    entry = f"{name}/"
+    try:
+        lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"warning: could not read {gi} ({exc}); add '{entry}' to it yourself")
+        return
+    if any(ln.strip().strip("/") == name or ln.strip() in (f"/{entry}", f"/{name}") for ln in lines):
+        return
+    try:
+        with gi.open("a", encoding="utf-8", newline="") as fh:
+            prefix = "" if not lines or gi.read_bytes().endswith(b"\n") else "\n"
+            fh.write(f"{prefix}# NSOH state (sandboxes, sessions, caches)\n{entry}\n")
+        print(f"added '{entry}' to {gi}")
+    except OSError as exc:
+        print(f"warning: could not update {gi} ({exc}); add '{entry}' to it yourself")
 
 
 def cmd_index(a):
@@ -118,7 +139,11 @@ def cmd_spec(a):
 def cmd_summarize(a):
     from .index.summaries import Summarizer
     cfg, _, idx, _, _ = _load(a)
-    n = Summarizer(idx, OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx), cfg.state_dir / "summaries.db").build(a.limit)
+    summ = Summarizer(idx, OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx), cfg.state_dir / "summaries.db")
+    try:
+        n = summ.build(a.limit)
+    finally:
+        summ.close()
     print(f"summarized {n} files")
 
 
@@ -160,6 +185,9 @@ def _llm(cfg, tel=None):
     return OllamaLLM(cfg.model, cfg.ollama_url, cfg.num_ctx, cfg.embed_model, telemetry=tel)
 
 
+EXIT_WEAK = 4      # `nsoh run`: patch accepted, but no tests or contracts passed (weak verification)
+
+
 def cmd_run(a):
     from .orchestrator.machine import Orchestrator
     from .telemetry import Telemetry
@@ -167,7 +195,7 @@ def cmd_run(a):
     tel = Telemetry(listener=lambda s: print(f"      \x1b[90m⏱ {s.line()}\x1b[0m", flush=True))
     rep = Orchestrator(cfg, _llm(cfg, tel)).run(" ".join(a.goal), apply=a.apply)
     print("\n" + rep.to_markdown() + "\n\n" + tel.render())
-    sys.exit(0 if rep.ok else 2)
+    sys.exit(2 if not rep.ok else EXIT_WEAK if rep.strength == "weak" else 0)
 
 
 def _spec(x: str) -> str:
@@ -189,7 +217,7 @@ def cmd_chat(a):
     if (getattr(a, "cont", False) or getattr(a, "resume", None)) and sess is None:
         print("no saved session to resume; starting a new one")
     mode = "auto" if getattr(a, "allow_all_tools", False) else "plan" if getattr(a, "plan", False) else "ask"
-    perms = Permissions(cfg.state_dir / "permissions.json", mode=mode, allow=[_spec(x) for x in (getattr(a, "allow_tool", None) or [])],
+    perms = Permissions(cfg.permissions_path, mode=mode, allow=[_spec(x) for x in (getattr(a, "allow_tool", None) or [])],
                         deny=[_spec(x) for x in (getattr(a, "deny_tool", None) or [])])
     color = False if (getattr(a, "no_color", False) or os.environ.get("NO_COLOR")) else None
     Repl(cfg, _llm(cfg, tel), tel, session=sess, perms=perms, color=color).start(warm=not getattr(a, "no_warm", False))
@@ -206,14 +234,16 @@ def cmd_runs(a):
 
 
 def cmd_apply_run(a):
-    from .patches import PatchStore
+    from .patches import PatchStore, resolve_ref
     st = PatchStore(HarnessConfig.load(a.repo))
     runs = st.runs()
     ref = a.id
-    e = (runs[0] if not ref and runs else None) or next((x for x in runs if ref and (x.id == ref or x.id.startswith(ref))), None) \
-        or (runs[int(ref) - 1] if ref and ref.isdigit() and 1 <= int(ref) <= len(runs) else None)
+    if not ref:
+        e, why = (runs[0] if runs else None), "no verified runs yet"
+    else:
+        e, why = resolve_ref(runs, ref)      # exact id, then list number, then a unique prefix
     if not e:
-        return print("no such run; `nsoh runs` lists them") or sys.exit(1)
+        return print(f"{why}; `nsoh runs` lists them") or sys.exit(1)
     if a.diff:
         return print(e.patch)
     if e.applied:
@@ -256,25 +286,55 @@ def cmd_rpc(a):
 def cmd_mcp(a):
     from .mcp_server import McpServer
     cfg = HarnessConfig.load(a.repo, model=a.model, num_ctx=a.num_ctx or None)
-    McpServer(cfg, None if a.tools_only else _llm(cfg)).serve()
+    McpServer(cfg, None if a.tools_only else _llm(cfg)).serve()     # serve() always closes its workspace
+
+
+def cmd_clean(a):
+    from .patching.sandbox import sweep_stale_sandboxes
+    cfg = HarnessConfig.load(a.repo)
+    removed = sweep_stale_sandboxes(cfg.state_dir, include_unowned=True)
+    for name in removed:
+        print(f"removed sandbox {name}")
+    print(f"{len(removed)} leftover sandbox(es) removed from {cfg.state_dir / 'sandboxes'}"
+          + ("" if removed else " (nothing to clean)"))
 
 
 def cmd_models(a):
     from .models import ModelManager
     cfg = HarnessConfig.load(a.repo, model=a.model)
     mm = ModelManager(cfg.ollama_url)
+    def fail(msg: str):
+        print(f"nsoh models {a.action}: {msg}", file=sys.stderr)
+        sys.exit(1)
     if a.action == "list":
-        for m in mm.tags():
-            print(f"{m['name']:<28} {m.get('size', 0) / 1e9:5.1f} GB")
+        models, err = mm.list_models()
+        if err:
+            fail(err)
+        if not models:
+            print(f"no models installed on {mm.url}")
+        for m in models:
+            print(f"{m.get('name', '?'):<28} {m.get('size', 0) / 1e9:5.1f} GB")
     elif a.action == "pull":
-        mm.pull(a.name or cfg.model, lambda ev: print("\r" + ev.get("status", "").ljust(50), end="", flush=True))
+        ok = mm.pull(a.name or cfg.model, lambda ev: print("\r" + ev.get("status", "").ljust(50), end="", flush=True))
         print()
+        if not ok:
+            fail(f"pull failed: {mm.last_error or 'unknown error'}")
     elif a.action == "load":
-        print(json.dumps(mm.ensure(a.name or cfg.model, cfg.num_ctx, auto_pull=a.pull), indent=2, default=str))
+        res = mm.ensure(a.name or cfg.model, cfg.num_ctx, auto_pull=a.pull)
+        print(json.dumps(res, indent=2, default=str))
+        if not res.get("ready"):
+            fail(res.get("error") or "model is not ready")
     elif a.action == "unload":
-        print("unloaded" if mm.unload(a.name or cfg.model) else "failed")
+        if not mm.reachable():
+            fail(f"Ollama not reachable at {mm.url}. Start it with `ollama serve`.")
+        if not mm.unload(a.name or cfg.model):
+            fail(f"unload failed: {mm.last_error or 'unknown error'}")
+        print("unloaded")
     elif a.action == "info":
-        print(json.dumps(mm.show(a.name or cfg.model), indent=2))
+        info = mm.show(a.name or cfg.model)
+        print(json.dumps(info, indent=2))
+        if info.get("error"):
+            fail(info["error"])
 
 
 def cmd_gate(a):
@@ -319,6 +379,7 @@ def main(argv=None):
     s = sub.add_parser("learn", help="mine past sessions into the tool playbook, recipes and lessons"); s.add_argument("--sessions", type=int, default=50); s.set_defaults(f=cmd_learn)
     s = sub.add_parser("rpc", help="JSON-lines server for the VS Code extension"); s.set_defaults(f=cmd_rpc)
     s = sub.add_parser("mcp", help="MCP stdio server (VS Code Copilot / Claude Code / Continue)"); s.add_argument("--tools-only", action="store_true", help="expose structural tools only, no model-backed nsoh_ask"); s.set_defaults(f=cmd_mcp)
+    s = sub.add_parser("clean", help="remove sandboxes left behind by NSOH processes that no longer run"); s.set_defaults(f=cmd_clean)
     s = sub.add_parser("models"); s.add_argument("action", choices=["list", "pull", "load", "unload", "info"]); s.add_argument("name", nargs="?"); s.add_argument("--pull", action="store_true"); s.set_defaults(f=cmd_models)
     s = sub.add_parser("run"); s.add_argument("goal", nargs="+"); s.add_argument("--apply", action="store_true")
     s.add_argument("--samples", type=int, default=None); s.add_argument("--budget", type=int, default=None)
@@ -327,7 +388,12 @@ def main(argv=None):
     a = p.parse_args(argv)
     if not getattr(a, "f", None):
         a.cmd, a.no_warm, a.f = "chat", False, cmd_chat
-    a.f(a)
+    from .textio import JSONFileError
+    try:
+        a.f(a)
+    except JSONFileError as e:          # malformed constitution/config/state file: say which one and where
+        print(f"nsoh: error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

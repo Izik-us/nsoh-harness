@@ -190,8 +190,10 @@ def test_finish_gate_wants_tests_after_an_edit(toy):
     ag, ws, llm, ev = make(toy, [act("read_symbol", {"symbol": "pkg/core.py::add"}), act("edit", FIX), act("final", {"answer": "done"}),
                                  act("run_tests", {"paths": ["tests"]}), act("final", {"answer": "done and verified"})])
     res = ag.run("fix add")
-    assert res.ok and res.final == "done and verified" and any(s.tool == "run_tests" for s in res.steps)
-    assert "no successful verification" in llm.calls[3]["messages"][1]["content"]
+    # fixes.md 4.6: the edit's own impacted-tests verdict (tests=PASSED) is accepted as verification, so the
+    # first final is accepted; the gate for unverified changes is covered in tests/test_fix_g5_agent.py.
+    assert res.ok and res.final == "done" and not any(s.tool == "run_tests" for s in res.steps)
+    assert not any(k == "gate" for k, _ in ev)
     ws.close()
 
 def test_final_cannot_bypass_missing_edit_by_repeating_final(toy):

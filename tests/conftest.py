@@ -67,3 +67,9 @@ SYNTAX_EDIT = {"analysis": "x", "confidence": 0.3, "edits": [
     {"file": "pkg/core.py", "search": "    return a - b", "replace": "    return a +"}]}
 WRONG_EDIT = {"analysis": "x", "confidence": 0.5, "edits": [
     {"file": "pkg/core.py", "search": "    return a - b", "replace": "    return a * b"}]}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_user_config(tmp_path_factory, monkeypatch):
+    """Per-user nsoh config (permission rules, trusted model URLs) goes to a temp dir, never the real ~/.config."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg-config")))

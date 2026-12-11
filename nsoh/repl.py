@@ -13,7 +13,7 @@ from . import __version__
 from .agent import AgentLoop
 from .memory.manager import MemoryManager
 from .models import ModelManager
-from .patches import PatchStore
+from .patches import PatchStore, resolve_ref
 from .permissions import Permissions, is_readonly
 from .session import Session
 from .shell import run_shell
@@ -21,7 +21,7 @@ from .telemetry import Telemetry, context_window, fmt_k, model_state
 from .textio import SafeOut, child_env, read_text, write_text
 from .tools.builtin import default_registry
 from .tools.registry import ToolContext
-from .ui import TIPS, Ui
+from .ui import TIPS, Ui, sanitize
 from .workspace import Workspace
 
 HELP = """\
@@ -55,7 +55,7 @@ class Repl:
         self.ws, self.mem, self.reg = workspace, MemoryManager(cfg), default_registry()
         self.session = session or Session.new(cfg.state_dir)
         self.tel.bind_session(self.session)
-        self.perms = perms or Permissions(cfg.state_dir / "permissions.json")
+        self.perms = perms or Permissions(cfg.permissions_path)        # user-level, never the repo's own .nsoh
         self.perms.ask = self._confirm
         self.agent: AgentLoop | None = None
         self.editor = ""
@@ -171,7 +171,12 @@ class Repl:
             try:
                 self.p()
                 line = self._read()
-            except (EOFError, KeyboardInterrupt):
+            except KeyboardInterrupt:
+                # Ctrl-C at the idle prompt clears the line; it never ends the session (and drops no edits).
+                self.p()
+                self.p(self.c("90", "(line cleared · /quit or Ctrl-D to exit)"))
+                continue
+            except EOFError:
                 self.p()
                 break
             if line:
@@ -181,16 +186,34 @@ class Repl:
     def shutdown(self):
         self.ui.close()
         self.mem.ledger.save()
-        self.session.save()
-        pend = self.store().pending() if self.ws else []
+        saved = None
+        if self.ws:
+            try:                                    # the sandbox is about to be deleted: keep its verified edits
+                saved = self.store().save_pending_agent(f"unapplied agent edits saved when session {self.session.id} ended")
+            except Exception as exc:
+                self.p(self.c("31", f"could not save the agent's sandbox edits: {type(exc).__name__}: {exc}"))
+            if saved:
+                self.session.mark_edits(f"saved:{saved}")
+        if self.session.turns:
+            self.session.save()
+        else:
+            self.session.discard_if_empty()                  # nothing was asked: leave no empty session behind
+        pend = [e for e in self.store().pending() if not (saved and e.kind == "agent")] if self.ws else []
         if pend:
             self.p(self.c("33", f"{len(pend)} verified patch(es) were NOT applied to your repo:"))
             for e in pend:
                 self.p("   " + e.line())
-            self.p(self.c("33", "/run patches are kept in .nsoh/runs/ (apply later with `nsoh apply-run <id>`); sandbox edits from the agent are discarded now."))
-        self.p(self.c("90", f"bye. session {self.session.id} saved — `nsoh -c` continues it (the agent keeps what it learned)."))
+            self.p(self.c("33", "they are kept in .nsoh/runs/ (apply later with `nsoh apply-run <id>` or /apply <id>)."))
+        if saved:
+            self.p(self.c("33", f"the agent's unapplied sandbox edits were saved as {saved}: "
+                                f"{Path(self.cfg.state_dir) / 'runs' / saved / 'patch.diff'}"))
+        if self.session.turns:
+            self.p(self.c("90", f"bye. session {self.session.id} saved — `nsoh -c` continues it (the agent keeps what it learned)."))
+        else:
+            self.p(self.c("90", "bye. (nothing was asked, so no session was saved)"))
         if self.ws:
             self.ws.close()
+        self.mem.close()
 
     def handle(self, line: str):
         try:
@@ -208,6 +231,8 @@ class Repl:
             self.p(self.c("31", f"error: {type(e).__name__}: {e}"))
 
     # ---------------------------------------------------------------- @file mentions
+    MAX_ATTACHMENTS = 3
+
     def expand_mentions(self, text: str) -> tuple[str, str]:
         blocks, seen = [], set()
 
@@ -219,11 +244,15 @@ class Repl:
             seen.add(rel)
             lines = read_text(p).split("\n")
             a, b = (int(lo), int(hi or lo)) if lo else (1, min(len(lines), 120))
+            a, b = max(1, a), max(1, b)
+            if len(blocks) >= self.MAX_ATTACHMENTS:      # only the first few are sent: say so instead of claiming it was attached
+                self.p(self.c("33", f"  ⊘ not attached {rel}:{a}-{b} (at most {self.MAX_ATTACHMENTS} attachments per message)"))
+                return rel
             blocks.append(f"attached file: {rel} lines {a}-{b}\n" + "\n".join(lines[a - 1:b]))
             self.p(self.c("90", f"  ⊕ attached {rel}:{a}-{b}"))
             return rel
         out = re.sub(r"(?<![\w@])@([\w./\-]+?)(?::(\d+)(?:-(\d+))?)?(?=[\s,;:!?)]|$)", sub, text)
-        return out, ("\n\n".join(blocks[:3]))
+        return out, ("\n\n".join(blocks[:self.MAX_ATTACHMENTS]))
 
     # ---------------------------------------------------------------- agent turn
     def ask(self, text: str):
@@ -248,7 +277,7 @@ class Repl:
         if self.ui.live:                                  # real terminal: inherit stdio so interactive programs work
             rc = subprocess.call(command, shell=True, cwd=str(self.cfg.repo), env=child_env())
         else:
-            res = run_shell(command, self.cfg.repo, self.cfg.shell_timeout * 5, on_line=lambda l: self.p("  " + self.c("90", "│ ") + l))
+            res = run_shell(command, self.cfg.repo, self.cfg.shell_timeout * 5, on_line=lambda l: self.p("  " + self.c("90", "│ ") + sanitize(l)))
             rc = res.rc
         mark = self.c("32", "✓") if rc == 0 else self.c("31", "✗")
         self.p(f"  {self.c('90', '⎿')} {mark} exit {rc} · {time.time() - t0:.1f}s")
@@ -263,14 +292,21 @@ class Repl:
 
     def slash(self, line: str):
         raw = line[1:].strip()
-        parts = shlex.split(raw) if raw else ["help"]
-        cmd, args = parts[0].lower().replace("-", "_"), parts[1:]
-        split = raw.split(maxsplit=1)
+        split = raw.split(maxsplit=1) if raw else ["help"]
+        cmd = split[0].lower().replace("-", "_")
         rest = split[1] if len(split) > 1 else ""
         fn = getattr(self, f"cmd_{cmd}", None)
         if fn is None:
-            return self.p(self.c("33", f"unknown command /{parts[0]}; /help lists them"))
-        fn(args, rest)
+            return self.p(self.c("33", f"unknown command /{split[0]}; /help lists them"))
+        fn(self._args(rest), rest)
+
+    @staticmethod
+    def _args(rest: str) -> list[str]:
+        """Separate arguments for the few commands that take several; unbalanced quotes fall back to whitespace."""
+        try:
+            return shlex.split(rest)
+        except ValueError:
+            return rest.split()
 
     def cmd_help(self, a, r): self.p(HELP)
     def cmd_quit(self, a, r): self.running = False
@@ -395,7 +431,9 @@ class Repl:
         self.p(f"mode  {self.perms.mode}\nallow {self.perms.allow + self.perms.session_allow or '—'}\ndeny  {self.perms.deny or '—'}")
 
     def cmd_steps(self, a, r):
-        if r.isdigit() and int(r) > 0:
+        if r and not (r.isdigit() and int(r) > 0):
+            return self.p(self.c("33", f"usage: /steps <n>   (a whole number of at least 1; now {self.cfg.max_steps})"))
+        if r:
             self.cfg.max_steps = int(r)
         self.p(f"max_steps = {self.cfg.max_steps} model turns per message (+{self.cfg.extend_steps} each time you say keep going)")
 
@@ -412,6 +450,8 @@ class Repl:
             self.p(f"{cur}{i:>2}  {s['id']}  {s['turns']} turns · {s['steps']} steps   {s['title'][:60]}")
 
     def _swap_session(self, s: Session):
+        if self.session is not s:
+            self.session.discard_if_empty()
         self.session, self.agent = s, None
         self.tel.bind_session(s)
         self.ensure_ws()
@@ -467,7 +507,9 @@ class Repl:
         rec = self.session.step(int(r)) if r.isdigit() else None
         if not rec:
             return self.p("usage: /expand <step number>")
-        self.p(f"step {rec['n']}: {rec['tool']}({json.dumps(rec['args'], ensure_ascii=False)}) {'ok' if rec['ok'] else 'FAILED'}\n{rec['display'] or rec['obs']}")
+        full = self.ws.evidence.get(rec["ev"]) if rec.get("ev") and self.ws is not None else None
+        body = full["text"] if full else (rec["display"] or rec["obs"])
+        self.p(sanitize(f"step {rec['n']}: {rec['tool']}({json.dumps(rec['args'], ensure_ascii=False)}) {'ok' if rec['ok'] else 'FAILED'}\n{body}"))
 
     # ---- /run + patches
     def cmd_run(self, a, r):
@@ -482,9 +524,11 @@ class Repl:
 
     def cmd_chat(self, a, r):
         self.p(self.c("90", "(streaming, no tools)"))
-        self.llm.chat([{"role": "system", "content": "You are a concise coding assistant."}, {"role": "user", "content": r}],
-                      temperature=0.4, purpose="chat", on_token=lambda t: self.ui.w(t))
+        res = self.llm.chat([{"role": "system", "content": "You are a concise coding assistant."}, {"role": "user", "content": r}],
+                            temperature=0.4, purpose="chat", on_token=lambda t: self.ui.w(t))
         self.p()
+        if not getattr(res, "ok", True):
+            self.p(self.c("31", f"chat failed: {getattr(res, 'error', '') or 'unknown error'}"))
         self.footer()
 
     def _print_diff(self, patch: str):
@@ -496,9 +540,9 @@ class Repl:
         """Resolve which patch a command means. No ref + exactly one pending -> that one; several -> list them."""
         st = self.store()
         if ref:
-            e = st.get(ref)
+            e, why = st.find(ref)
             if e is None:
-                self.p(self.c("31", f"no patch '{ref}'. /patches lists them"))
+                self.p(self.c("31", f"{why}. /patches lists them"))
             return e
         pend = st.pending()
         if len(pend) == 1:
@@ -538,31 +582,44 @@ class Repl:
         if not ok:
             return self.p(self.c("31", f"could not apply: {msg[:500]}"))
         self.p(self.c("32", f"✔ {msg}"))
+        if e.kind == "agent":
+            self.session.mark_edits("applied")
+            self.session.save()
         # The destination has changed. Rebuild the sandbox from that exact
         # destination so subsequent reads/edits cannot continue from a stale
         # pre-apply snapshot. This works for Git and non-Git destination folders.
+        # A run patch keeps the agent's own pending edits (re-verified on the new tree, or saved under runs/).
         if self.ws is not None:
             try:
-                dropped = self.ws.resync()
+                info = st.after_apply(e)
                 self.agent = None
                 self.ensure_ws()
                 self.p(self.c("90", f"  sandbox refreshed from {Path(self.cfg.repo).expanduser().resolve()}"))
-                if dropped:
-                    self.p(self.c("90", f"  {dropped} sandbox commit(s) are now represented in the destination"))
+                if info["dropped"]:
+                    self.p(self.c("90", f"  {info['dropped']} sandbox commit(s) are now represented in the destination"))
+                if info["carried"]:
+                    self.p(self.c("90", f"  the agent's {info['carried']} pending edit(s) were re-verified and are still pending"))
+                if info["saved"]:
+                    self.session.mark_edits(f"saved:{info['saved']}")
+                    self.session.save()
+                    self.p(self.c("33", f"  the agent's pending edits could not be carried over ({info['error']}); "
+                                        f"saved as {info['saved']}: {Path(self.cfg.state_dir) / 'runs' / info['saved'] / 'patch.diff'}"))
             except Exception as exc:
                 self.p(self.c("33", f"  destination was updated, but sandbox refresh failed: {type(exc).__name__}: {exc}"))
 
     def cmd_undo(self, a, r):
         self.ws.undo_all()
+        self.session.mark_edits("lost")
         self.p("sandbox reset to the original repo state (verified /run patches are untouched)")
 
     def _run_entry(self, ref: str):
         runs = self.store().runs()
         if not ref:
             return runs[0] if runs else None
-        if ref.isdigit() and 1 <= int(ref) <= len(runs):
-            return runs[int(ref) - 1]
-        return next((x for x in runs if x.id == ref or x.id.startswith(ref)), None)
+        e, why = resolve_ref(runs, ref)
+        if e is None:
+            self.p(self.c("31", why))
+        return e
 
     def cmd_run_history(self, a, r):
         runs = self.store().runs()
@@ -587,6 +644,8 @@ class Repl:
 
     def cmd_sync(self, a, r):
         dropped = self.ws.resync()
+        if dropped:
+            self.session.mark_edits("lost")
         self.agent = None
         self.ensure_ws()
         self.p("sandbox rebuilt from your current repo" + (f" ({dropped} unapplied sandbox edit(s) dropped)" if dropped else ""))
@@ -602,13 +661,20 @@ class Repl:
         if not p.is_file():
             return self.p(f"{path} not found")
         lines = read_text(p).split("\n")
-        a0, b0 = (int(lo), int(hi or lo)) if lo.isdigit() else (1, min(len(lines), 40))
+        a0, b0 = (int(lo), int(hi if hi.isdigit() else lo)) if lo.isdigit() else (1, min(len(lines), 40))
+        a0, b0 = max(1, a0), max(1, b0)
         self.editor = f"active file: {path}\nselected lines {a0}-{b0}:\n" + "\n".join(lines[a0 - 1:b0])
         self.p(f"attached {path}:{a0}-{b0} to the next prompts")
 
     def cmd_models(self, a, r):
-        for m in self.models.tags():
-            self.p(f"{'*' if m['name'].split(':')[0] == self.llm.model.split(':')[0] else ' '} {m['name']}  {m.get('size', 0) / 1e9:.1f}GB")
+        models, err = self.models.list_models()
+        if err:
+            return self.p(self.c("31", err))
+        if not models:
+            return self.p(f"no models installed on {self.models.url}; /pull <name> to get one")
+        cur = self.llm.model if ":" in self.llm.model else f"{self.llm.model}:latest"
+        for m in models:
+            self.p(f"{'*' if m.get('name') in (self.llm.model, cur) else ' '} {m.get('name')}  {m.get('size', 0) / 1e9:.1f}GB")
 
     def cmd_model(self, a, r):
         if not r:
@@ -624,7 +690,8 @@ class Repl:
         for w in res.get("warnings", []):
             self.p(self.c("33", "warning: ") + w)
 
-    def cmd_unload(self, a, r): self.p("unloaded" if self.models.unload(r or self.llm.model) else "failed")
+    def cmd_unload(self, a, r):
+        self.p("unloaded" if self.models.unload(r or self.llm.model) else self.c("31", f"unload failed: {self.models.last_error or 'unknown error'}"))
 
     def cmd_pull(self, a, r):
         last = {"s": ""}
@@ -636,15 +703,49 @@ class Repl:
             if s != last["s"]:
                 self.ui.w("\r" + s.ljust(60))
                 last["s"] = s
+        if not r:
+            return self.p("usage: /pull <model>")
         ok = self.models.pull(r, prog)
-        self.p("\n" + ("pulled" if ok else "failed"))
+        self.p("\n" + ("pulled" if ok else self.c("31", "pull failed: " + (getattr(self.models, "last_error", "") or "unknown error"))))
+
+    TRUE_WORDS, FALSE_WORDS = ("true", "on", "yes", "1", "y"), ("false", "off", "no", "0", "n")
+    MIN_VALUES = {"num_ctx": 1024, "pack_budget": 256, "map_budget": 0, "gen_reserve": 0, "max_steps": 1, "extend_steps": 0,
+                  "n_samples": 1, "max_repairs": 0, "max_subtasks": 1, "max_also": 0, "loop_limit": 1, "invalid_limit": 1,
+                  "shell_timeout": 1, "test_timeout": 1, "contract_timeout": 1, "max_changed_lines": 1}
 
     def cmd_set(self, a, r):
-        if len(a) != 2 or not hasattr(self.cfg, a[0]):
+        if len(a) != 2 or not hasattr(self.cfg, a[0]) or a[0] in ("repo", "state_dir", "state_dirname"):
             return self.p("usage: /set <config key> <value>")
-        cur = getattr(self.cfg, a[0])
-        val = type(cur)(a[1]) if not isinstance(cur, (tuple, Path)) else cur
-        setattr(self.cfg, a[0], val)
-        if a[0] == "num_ctx":
+        key, text = a
+        cur = getattr(self.cfg, key)
+        if isinstance(cur, bool):
+            if text.lower() not in self.TRUE_WORDS + self.FALSE_WORDS:
+                return self.p(self.c("31", f"{key} takes true/false (on/off, yes/no, 1/0), not {text!r}"))
+            val = text.lower() in self.TRUE_WORDS
+        elif isinstance(cur, (int, float)):
+            try:
+                val = type(cur)(text)
+            except ValueError:
+                return self.p(self.c("31", f"{key} takes a {type(cur).__name__}, not {text!r}"))
+            low = self.MIN_VALUES.get(key, 0)
+            if val < low:
+                return self.p(self.c("31", f"{key} must be at least {low}"))
+            if key in ("pack_budget", "map_budget", "gen_reserve") and val >= self.cfg.num_ctx:
+                return self.p(self.c("31", f"{key} must be smaller than num_ctx ({self.cfg.num_ctx})"))
+        elif isinstance(cur, str):
+            val = text
+        else:
+            return self.p(self.c("31", f"{key} cannot be changed with /set ({type(cur).__name__} value); edit .nsoh/config.json"))
+        setattr(self.cfg, key, val)
+        if key == "num_ctx":
             self.llm.num_ctx = val
-        self.p(f"{a[0]} = {val}")
+        elif key == "model":
+            self.llm.model = val
+        elif key == "embed_model" and hasattr(self.llm, "embed_model"):
+            self.llm.embed_model = val
+        elif key == "ollama_url":
+            if hasattr(self.llm, "url"):
+                self.llm.url = val.rstrip("/")
+            self.models = ModelManager(val)
+        self.agent = None                                   # settings captured by the agent are rebuilt on the next message
+        self.p(f"{key} = {val}")

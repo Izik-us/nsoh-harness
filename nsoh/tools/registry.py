@@ -19,6 +19,7 @@ class ToolContext:
     session: Any = None           # Session (full step history for recall_step)
     ask: Any = None               # callable(question, options) -> str : talk to the human
     emit: Any = None              # callable(kind, data) : live events (shell output lines)
+    view_chars: int = 0           # characters of one tool result the model currently sees (0 = unknown)
 
 
 @dataclass
@@ -30,6 +31,8 @@ class ToolResult:
     display: str | None = None                     # untruncated output for the terminal (the model may see less)
     mutated: bool | None = None                    # did this call change state? (None = infer from tool.readonly)
     streamed: bool = False                         # output was already shown live
+    reads: list = field(default_factory=list)      # [(path, first_line, last_line)] source lines this result shows
+    receipt: dict = field(default_factory=dict)    # structured outcome (e.g. {"committed": True, "verdicts": {...}})
 
 
 @dataclass
@@ -94,7 +97,10 @@ def _coerce(v, t: str):
     if t == "integer" and isinstance(v, bool):
         return v
     if t == "integer" and isinstance(v, str) and v.strip().lstrip("-").isdigit():
-        return int(v)
+        try:                    # isdigit() admits "--5" and superscripts that int() rejects
+            return int(v)
+        except ValueError:
+            return v
     if t == "number" and isinstance(v, str):
         try:
             n = float(v)
@@ -106,6 +112,29 @@ def _coerce(v, t: str):
     if t == "string" and isinstance(v, (int, float)):
         return str(v)
     return v
+
+
+def recall_page_chars(view_chars: int = 0, default: int = 6400) -> int:
+    """Page size of recall_step: never larger than what the model can currently see of one tool result."""
+    if not view_chars or view_chars <= 0:
+        return default
+    return max(400, min(default, int(view_chars) - 300))
+
+
+def page_bounds(body: str, size: int) -> list[tuple[int, int]]:
+    """Split into pages of at most `size` chars, ending each page after a newline when one is in its second half."""
+    bounds, lo = [], 0
+    while lo < len(body) or not bounds:
+        hi = min(len(body), lo + size)
+        if hi < len(body):
+            nl = body.rfind("\n", lo + size // 2, hi)
+            if nl >= 0:
+                hi = nl + 1
+        bounds.append((lo, hi))
+        if hi <= lo:
+            break
+        lo = hi
+    return bounds
 
 
 _PY = {"string": str, "number": (int, float), "integer": int, "array": list, "object": dict, "boolean": bool}

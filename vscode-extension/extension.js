@@ -2,8 +2,13 @@
 const vscode = require('vscode');
 const cp = require('child_process');
 
-let proc = null, buf = '', nextId = 1, out, status;
+let proc = null, nextId = 1, out, status;
 const pending = new Map();
+
+function rejectAll(err) {
+  for (const { rej } of pending.values()) rej(err);
+  pending.clear();
+}
 
 function workspaceRoot() {
   const f = vscode.workspace.workspaceFolders;
@@ -14,29 +19,49 @@ function start() {
   const root = workspaceRoot();
   if (!root) { vscode.window.showWarningMessage('NSOH: open a folder first.'); return false; }
   const cfg = vscode.workspace.getConfiguration('nsoh');
-  const args = ['--repo', root, '--num-ctx', String(cfg.get('numCtx') || 8192)];
+  const args = ['--repo', root];
+  // Only override the window when the user set one; otherwise the repository's
+  // .nsoh/config.json (or the harness default) decides.
+  const numCtx = cfg.get('numCtx');
+  if (numCtx) args.push('--num-ctx', String(numCtx));
   if (cfg.get('model')) args.push('--model', cfg.get('model'));
   args.push('rpc');
-  proc = cp.spawn(cfg.get('command') || 'nsoh', args, { cwd: root });
-  proc.on('error', (e) => { out.appendLine('failed to start harness: ' + e.message + ' (is `nsoh` on PATH? set nsoh.command)'); proc = null; });
-  proc.stdout.on('data', onData);
-  proc.stderr.on('data', (d) => out.append(d.toString()));
-  proc.on('exit', (code) => {
+  const command = cfg.get('command') || 'nsoh';
+  // Each process gets its own handlers and read buffer; handlers act on the
+  // shared state only while `proc` still refers to *this* process, so a late
+  // exit from a restarted harness cannot clear the new one.
+  const child = cp.spawn(command, args, { cwd: root });
+  proc = child;
+  const reader = { buf: '' };
+  child.on('error', (e) => {
+    out.appendLine('failed to start harness: ' + e.message);
+    if (proc !== child) return;
+    proc = null;
+    rejectAll(new Error(`could not start the harness (${e.message})`));
+    status.text = '$(hubot) NSOH: stopped';
+    vscode.window.showErrorMessage(`NSOH: could not start "${command}" (${e.message}). Check the nsoh.command setting points at the nsoh executable.`);
+  });
+  child.stdin.on('error', (e) => out.appendLine('harness stdin: ' + e.message));
+  child.stdout.on('data', (d) => onData(reader, d));
+  child.stderr.on('data', (d) => out.append(d.toString()));
+  child.on('exit', (code) => {
     out.appendLine(`harness exited (${code})`);
-    for (const { rej } of pending.values()) rej(new Error('harness exited'));
-    pending.clear(); proc = null; status.text = '$(hubot) NSOH: stopped';
+    if (proc !== child) return;
+    rejectAll(new Error('harness exited'));
+    proc = null; status.text = '$(hubot) NSOH: stopped';
   });
   status.text = '$(sync~spin) NSOH: starting';
   return true;
 }
 
-function onData(d) {
-  buf += d.toString();
+function onData(reader, d) {
+  reader.buf += d.toString();
   let i;
-  while ((i = buf.indexOf('\n')) >= 0) {
-    const line = buf.slice(0, i); buf = buf.slice(i + 1);
+  while ((i = reader.buf.indexOf('\n')) >= 0) {
+    const line = reader.buf.slice(0, i); reader.buf = reader.buf.slice(i + 1);
     if (!line.trim()) continue;
     let m; try { m = JSON.parse(line); } catch { out.appendLine(line); continue; }
+    if (!m || typeof m !== 'object' || Array.isArray(m)) { out.appendLine(line); continue; }
     if (m.event) { onEvent(m); continue; }
     const p = pending.get(m.id);
     if (p) { pending.delete(m.id); m.error ? p.rej(new Error(m.error.message || String(m.error))) : p.res(m.result); }
@@ -62,6 +87,13 @@ function call(method, params) {
   });
 }
 
+function insideRoot(file, root) {
+  if (!root) return false;
+  const sep = require('path').sep;
+  const base = root.endsWith(sep) ? root : root + sep;
+  return file.startsWith(base);
+}
+
 function editorContext(useSelection) {
   const ed = vscode.window.activeTextEditor;
   if (!ed) return null;
@@ -70,7 +102,7 @@ function editorContext(useSelection) {
   const diags = vscode.languages.getDiagnostics(doc.uri).slice(0, 8)
     .map((x) => ({ line: x.range.start.line + 1, message: x.message }));
   return {
-    file: doc.uri.fsPath.startsWith(root) ? doc.uri.fsPath.slice(root.length + 1) : doc.uri.fsPath,
+    file: insideRoot(doc.uri.fsPath, root) ? doc.uri.fsPath.slice(root.length + 1) : doc.uri.fsPath,
     language: doc.languageId,
     selection: useSelection && !sel.isEmpty ? doc.getText(sel) : '',
     diagnostics: diags,
@@ -125,10 +157,27 @@ function activate(context) {
     catch (e) { vscode.window.showErrorMessage('NSOH: ' + e.message); }
   });
   reg('nsoh.undo', async () => { try { await call('undo'); vscode.window.showInformationMessage('NSOH: sandbox reset.'); } catch (e) { vscode.window.showErrorMessage('NSOH: ' + e.message); } });
-  reg('nsoh.restart', () => { if (proc) proc.kill(); proc = null; start(); });
+  reg('nsoh.restart', async () => { await stop(); start(); });
   context.subscriptions.push(out, status);
 }
 
-function deactivate() { if (proc) { try { proc.stdin.write(JSON.stringify({ id: 0, method: 'shutdown' }) + '\n'); } catch {} proc.kill(); } }
+// Ask the harness to shut down (so it removes its sandbox), wait briefly for it
+// to exit, and only then kill it.
+function stop(timeoutMs = 3000) {
+  const child = proc;
+  if (!child) return Promise.resolve();
+  proc = null;
+  rejectAll(new Error('harness stopped'));
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; clearTimeout(timer); resolve(); } };
+    const timer = setTimeout(() => { try { child.kill(); } catch {} finish(); }, timeoutMs);
+    child.once('exit', finish);
+    if (child.exitCode !== null) { finish(); return; }
+    try { child.stdin.write(JSON.stringify({ id: 0, method: 'shutdown' }) + '\n'); child.stdin.end(); } catch { try { child.kill(); } catch {} finish(); }
+  });
+}
+
+function deactivate() { return stop(); }
 
 module.exports = { activate, deactivate };

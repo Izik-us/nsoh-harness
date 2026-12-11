@@ -12,11 +12,13 @@ from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
 from ..textio import read_text
 from ..util import sha1
 from .symbols import FileIndex, Symbol, index_source
+from ..adapters.base import LanguageAdapter
 from ..adapters.registry import default_adapters, detect_adapter
 
 SKIP_DIRS = {".git", ".nsoh", "__pycache__", "node_modules", ".venv", "venv", "build", "dist", ".tox",
              ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages", ".eggs"}
 MAX_FILE_BYTES = 1_500_000
+SCHEMA_VERSION = "3"   # bump whenever FileIndex/Symbol content changes; a mismatching cache is rebuilt
 
 
 class Index:
@@ -25,8 +27,16 @@ class Index:
         self.sensitive_excludes = tuple(dict.fromkeys(
             [*DEFAULT_SENSITIVE_EXCLUDES, *(sensitive_excludes or ())]
         ))
-        self.db = sqlite3.connect(str(db_path))
-        self.db.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, sha TEXT, data TEXT)")
+        self.db = sqlite3.connect(str(db_path), timeout=30)
+        # One cache file is shared by the repository view and every sandbox view (and by concurrent processes), so rows
+        # are keyed by (path, content hash): views whose copies of a file differ never overwrite or delete each other's rows.
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
+        row = self.db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
+        if row is None or row[0] != SCHEMA_VERSION:
+            self.db.execute("DROP TABLE IF EXISTS files")
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (SCHEMA_VERSION,))
+        self.db.execute("CREATE TABLE IF NOT EXISTS files(path TEXT, sha TEXT, data TEXT, PRIMARY KEY(path, sha))")
+        self.db.commit()
         self.files: dict[str, FileIndex] = {}
         self.symbols: dict[str, Symbol] = {}
         self.imports: list = []
@@ -81,7 +91,7 @@ class Index:
                 yield rel, path
 
     def update(self) -> dict:
-        cached = dict(self.db.execute("SELECT path, sha FROM files"))
+        cached = set(self.db.execute("SELECT path, sha FROM files"))
         seen, changed, files = set(), 0, {}
         for rel, p in self._walk():
             seen.add(rel)
@@ -90,33 +100,50 @@ class Index:
             except OSError:
                 continue
             sha = sha1(text)
-            if cached.get(rel) == sha:
-                data = self.db.execute("SELECT data FROM files WHERE path=?", (rel,)).fetchone()[0]
-                files[rel] = FileIndex.from_json(json.loads(data))
-            else:
+            if (rel, sha) in cached:
+                try:
+                    data = self.db.execute("SELECT data FROM files WHERE path=? AND sha=?", (rel, sha)).fetchone()[0]
+                    files[rel] = FileIndex.from_json(json.loads(data))
+                    continue
+                except Exception:   # unreadable cache row: reindex the file
+                    pass
+            try:
                 fi = index_source(rel, text)
-                files[rel] = fi
-                self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?)", (rel, sha, json.dumps(fi.to_json())))
-                changed += 1
-        for gone in set(cached) - seen:
-            self.db.execute("DELETE FROM files WHERE path=?", (gone,))
+                data = json.dumps(fi.to_json())
+            except Exception as exc:   # one pathological file must not stop the whole index
+                fi = FileIndex(rel, sha, text.count("\n") + 1, [], [], False,
+                               f"index failed: {type(exc).__name__}: {str(exc)[:200]}")
+                data = json.dumps(fi.to_json())
+            files[rel] = fi
+            self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?)", (rel, sha, data))
+            changed += 1
+        # Other views may still need rows this view no longer has, so nothing is deleted by path; only versions of a
+        # path beyond the newest few are pruned.
+        self.db.execute("DELETE FROM files WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER "
+                        "(PARTITION BY path ORDER BY rowid DESC) AS rn FROM files) WHERE rn > 4)")
         self.db.commit()
         self.files = files
         self.symbols = {s.id: s for fi in files.values() for s in fi.symbols}
         self.imports = [i for fi in files.values() for i in fi.imports]
-        language_files, language_symbols = {}, {}
+        language_files, language_symbols, sources = {}, {}, {}
         for rel, path in self._walk_languages():
             adapter = detect_adapter(path, self.adapters)
             if adapter is None:
                 continue
             try:
                 source = read_text(path)
+                sources[rel] = source
                 parsed = adapter.parse(path, source)
                 language_files[rel] = {"language": adapter.language, "ok": parsed.ok,
                                        "diagnostics": list(parsed.diagnostics),
                                        "capabilities": adapter.capabilities()}
-                language_symbols[rel] = adapter.symbols(path, source) if parsed.ok else []
-            except (OSError, UnicodeError, ValueError) as exc:
+                if not parsed.ok:
+                    language_symbols[rel] = []
+                elif type(adapter).symbols is LanguageAdapter.symbols:   # default symbols() re-parses: reuse
+                    language_symbols[rel] = list(parsed.symbols)
+                else:
+                    language_symbols[rel] = adapter.symbols(path, source)
+            except Exception as exc:   # isolate each file: record the error and continue
                 language_files[rel] = {"language": adapter.language, "ok": False,
                                        "diagnostics": [f"index failed: {type(exc).__name__}: {exc}"],
                                        "capabilities": adapter.capabilities()}
@@ -127,9 +154,8 @@ class Index:
         candidates = ("", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h",
                       ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m")
         for rel in language_files:
-            try:
-                source = read_text(self.root / rel)
-            except OSError:
+            source = sources.get(rel)
+            if source is None:
                 continue
             language = language_files[rel]["language"]
             if language in {"javascript", "typescript"}:
@@ -214,15 +240,26 @@ class Index:
         q = query.strip().replace("`", "")
         if q.endswith("()"):
             q = q[:-2]
+        if not q:
+            return []
         if q in self.symbols:
             return [self.symbols[q]]
         syms = [s for s in self.symbols.values() if s.kind != "module"]
-        for pred in (lambda s: s.qualname == q, lambda s: s.name == q,
-                     lambda s: f"{s.file}::{s.qualname}".endswith(q) or s.id.endswith(q.replace(":", "::", 1) if "::" not in q and ":" in q else q)):
+        qid = q.replace(":", "::", 1) if "::" not in q and ":" in q else q
+
+        def suffix(full: str, part: str) -> bool:   # suffix match must start at a name boundary (. : /)
+            return full == part or (full.endswith(part) and full[-len(part) - 1] in ".:/")
+
+        preds = [lambda s: s.qualname == q, lambda s: s.name == q]
+        if len(q) >= 3:   # short fragments only match exactly
+            preds.append(lambda s: suffix(f"{s.file}::{s.qualname}", q) or suffix(s.id, qid))
+        for pred in preds:
             hit = [s for s in syms if pred(s)]
             if hit:
                 nt = [s for s in hit if not s.is_test]
                 return nt or hit
+        if len(q) < 3:
+            return []
         hit, _ = self.find_dotted(q)
         return hit
 

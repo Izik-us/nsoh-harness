@@ -17,6 +17,8 @@ class RunReport:
     patch_path: str = ""
     applied: bool = False
     notes: list = field(default_factory=list)
+    strength: str = ""             # strong: tests or contracts passed for every accepted change; weak: otherwise
+    tests_changed: list = field(default_factory=list)   # test files the patch modifies or adds
 
     def _task_md(self, t: TaskState, depth: int = 0) -> list[str]:
         pad = "  " * depth
@@ -33,8 +35,12 @@ class RunReport:
         return out
 
     def to_markdown(self) -> str:
-        lines = [f"# NSOH run {self.run_id}", f"**Goal:** {self.goal}", f"**Result:** {'VERIFIED PATCH' if self.ok else 'NOT COMPLETED'}"
+        result = ("NOT COMPLETED" if not self.ok else
+                  "ACCEPTED WITH WEAK VERIFICATION (no tests or contracts passed)" if self.strength == "weak" else "VERIFIED PATCH")
+        lines = [f"# NSOH run {self.run_id}", f"**Goal:** {self.goal}", f"**Result:** {result}"
                  + (" (applied to repo)" if self.applied else ""), ""]
+        if self.tests_changed:
+            lines.insert(3, f"**Tests changed by this patch:** {', '.join(self.tests_changed)}")
         for t in self.tasks:
             lines += self._task_md(t)
         lines += [""] + [f"- note: {n}" for n in self.notes]
@@ -50,4 +56,5 @@ class RunReport:
             write_patch(d / "patch.diff", self.patch)
             self.patch_path = str(d / "patch.diff")
         write_json(d / "report.json", {"run_id": self.run_id, "goal": self.goal, "ok": self.ok,
+                                       "strength": self.strength, "tests_changed": self.tests_changed,
                                        "applied": self.applied, "patch": self.patch_path}, indent=2)

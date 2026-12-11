@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .apcm import classify_task
 from .skills import SkillLibrary
-from .textio import read_json
+from .session import Session
 from .toolbook import ToolBook
 
 
@@ -26,7 +26,7 @@ def bootstrap_toolbook(book: ToolBook, state_dir, limit: int = 30) -> int:
         return 0
     n = 0
     for f in session_files(state_dir, limit):
-        d = read_json(f)
+        d = Session.read(f)
         if isinstance(d, dict):
             n += book.ingest_session(d)
     return n
@@ -37,16 +37,19 @@ def learn(cfg, mem=None, limit: int = 50) -> dict:
     book, skills = ToolBook(sd / "toolbook.json"), SkillLibrary(sd / "skills.json")
     out = {"sessions": 0, "calls": 0, "skills": 0, "notes": 0, "pitfalls": []}
     for f in session_files(sd, limit):
-        d = read_json(f)
+        d = Session.read(f)
         if not isinstance(d, dict) or "id" not in d:
             continue
         first_time = str(d["id"]) not in book.ingested
+        live_turns = int((book.marks.get(str(d["id"])) or {}).get("turn", 0) or 0)   # already distilled by the live agent
         calls = book.ingest_session(d)
         out["sessions"] += int(first_time)
         out["calls"] += calls
         if not first_time:
             continue
         for t in d.get("turns", []):
+            if isinstance(t.get("n"), int) and t["n"] <= live_turns:
+                continue
             steps = [s for s in d.get("steps", []) if s.get("turn") == t.get("n")]
             ok = bool(t.get("answer")) and t.get("stopped") in ("final", "")
             if skills.distill(t.get("task", ""), classify_task(t.get("task", "")).name,
