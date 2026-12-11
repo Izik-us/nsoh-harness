@@ -1,13 +1,15 @@
-# Upgrading to Mk4 (from Mk3)
+# Upgrading to Mk4 (0.4.x)
 
-**Fastest: run the update script** (it contains the patch, backs up what it changes, applies it, reinstalls, runs the tests):
+Upgrade the checkout in place, then reinstall so the `nsoh` command points at the new code:
 ```bash
 cd /path/to/nsoh-harness          # the folder that contains pyproject.toml and the nsoh/ package
-python update_nsoh.py             # --check = dry run, --no-tests = skip pytest, --force = overwrite changed files even if you edited them
-nsoh --version                    # nsoh 0.4.0   (pip list also shows nsoh 0.4.0)
+git pull                          # or replace the folder with a fresh copy of the release
+pip install -e .[dev]
+nsoh --version                    # the version comes from nsoh/__init__.py only
+python -m pytest -q
 ```
-Manual alternative: `git apply --whitespace=nowarn nsoh-0.3-to-0.4.patch`, then `pip install -e .[dev]`.
-Your `.nsoh/` data (constitution, index, episodes, notes, ledger, sessions, permissions) stays valid. New files appear there:
+The old `update_nsoh.py` script has been removed: it embedded a stale snapshot and could downgrade a current tree.
+Your `.nsoh/` data (constitution, index, episodes, notes, ledger, sessions) stays valid. New files appear there:
 `symbolbook.json`, `toolbook.json`, `skills.json`, `evidence.db`. The first Mk4 launch bootstraps the tool playbook from your old sessions;
 `nsoh learn` does it explicitly.
 
@@ -31,7 +33,7 @@ pip uninstall -y nsoh
 pip install -e .[dev]
 
 # 4. smoke test — no Ollama needed
-python -m pytest -q          # expect 75 passed
+python -m pytest -q
 nsoh demo --fast             # the new terminal UI end to end
 
 # 5. use it on CHIMERA

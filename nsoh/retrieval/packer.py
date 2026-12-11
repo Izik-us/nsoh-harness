@@ -6,7 +6,21 @@ from dataclasses import dataclass, field
 from ..index.graph import CodeGraph
 from ..index.repomap import render_repo_map
 from ..apcm import window_source
-from ..util import clip, est_tokens
+from ..config import map_limit, pack_limit
+from ..util import est_tokens
+
+
+def _whole(items: list[str], budget_chars: int, sep: str = "\n", what: str = "item") -> str:
+    """Keep whole items (lines or code blocks) up to the budget; never cut inside one. Says how many were left out."""
+    out, used = [], 0
+    for i, item in enumerate(items):
+        cost = len(item) + (len(sep) if out else 0)
+        if used + cost > budget_chars:
+            rest = len(items) - i
+            return sep.join(out + [f"[{rest} more {what}(s) omitted to fit the context budget]"])
+        out.append(item)
+        used += cost
+    return sep.join(out)
 
 
 @dataclass
@@ -36,7 +50,7 @@ class Packer:
 
     def build(self, goal: str, target_ids: list[str], widen: int = 0, extra_ids: list[str] | None = None,
               lessons: list[str] | None = None) -> ContextPack:
-        B = self.cfg.pack_budget
+        B = pack_limit(self.cfg)                  # never more than the window minus the reply and fixed overhead
         sec: dict[str, str] = {}
         warnings: list[str] = []
         manifest: list[str] = []
@@ -44,9 +58,9 @@ class Packer:
         targets = [self.idx.symbols[t] for t in target_ids if t in self.idx.symbols]
 
         if self.con.invariants or self.con.notes:
-            sec["rules"] = "# PROJECT RULES\n" + clip("\n".join(f"- {r}" for r in self.con.invariants + self.con.notes), int(B * 0.08 * 3.4))
+            sec["rules"] = "# PROJECT RULES\n" + _whole([f"- {r}" for r in self.con.invariants + self.con.notes], int(B * 0.08 * 3.4), what="rule")
         if lessons:
-            sec["lessons"] = "# LESSONS FROM PRIOR ATTEMPTS\n" + clip("\n".join(f"- {l}" for l in lessons), int(B * 0.07 * 3.4))
+            sec["lessons"] = "# LESSONS FROM PRIOR ATTEMPTS\n" + _whole([f"- {l}" for l in lessons], int(B * 0.07 * 3.4), what="lesson")
 
         used = sum(est_tokens(v) for v in sec.values())
         t_budget = int(B * (0.50 if widen else 0.40))
@@ -61,11 +75,11 @@ class Packer:
                     warnings.append(f"{s.qualname} is too large to show; pick one of its methods")
                     manifest.append(f"{s.qualname}: class shown as a skeleton; each method is a separate target")
                 else:
-                    txt, info = window_source(src, per, goal, s.id)
+                    txt, info = window_source(src, per, goal, "")  # no agent tools here: unaddressed markers
                     blocks.append(self._block(s, txt, f"CODE (WINDOW: {info['shown']} of {info['total']} lines, relevance-selected; "
                                                       "every elided range is marked and addressable)"))
                     manifest.append(f"{s.qualname}: {info['shown']} of {info['total']} lines shown; elided ranges {info['elided']} "
-                                    f"(read_symbol('{s.id}', part=N) reads them)")
+                                    "(elided lines cannot be fetched in this mode: edit only lines that are shown)")
                 overflow = True
             else:
                 blocks.append(self._block(s, src, "TARGET"))
@@ -106,7 +120,7 @@ class Packer:
             else:
                 parts.append(f"- called by {s.file}:{s.lineno} {s.qualname}")
         if parts:
-            sec["neighbors"] = "# NEIGHBORS\n" + clip("\n".join(parts), int(B * (0.35 if widen else 0.22) * 3.4))
+            sec["neighbors"] = "# NEIGHBORS\n" + _whole(parts, int(B * (0.35 if widen else 0.22) * 3.4), what="neighbor block")
 
         # enclosing-class context for method targets: sibling signatures so the model knows the local API
         cls_ids = {s.parent for s in targets if s.kind == "method" and s.parent in self.idx.symbols}
@@ -116,7 +130,7 @@ class Packer:
                 c = self.idx.symbols[cid]
                 sib = [m for m in sorted(self.idx.children(cid), key=lambda x: x.lineno) if m.id not in target_ids][:14]
                 skel.append(f"{c.file}:{c.lineno}  {c.signature}\n" + "\n".join(f"    {m.signature[:120]}  # L{m.lineno}" for m in sib))
-            sec["class"] = "# ENCLOSING CLASS (sibling methods)\n" + clip("\n\n".join(skel), int(B * 0.10 * 3.4))
+            sec["class"] = "# ENCLOSING CLASS (sibling methods)\n" + _whole(skel, int(B * 0.10 * 3.4), "\n\n", "class skeleton")
 
         # homonym warnings: same name defined in several places (e.g. legacy vs canonical)
         notes = []
@@ -136,9 +150,20 @@ class Packer:
         used = sum(est_tokens(v) for v in sec.values())
         remain = max(0, B - used)
         if remain > 250:
-            sec["map"] = "# CODE MAP (skeleton, ranked)\n" + render_repo_map(self.g, min(remain - 40, self.cfg.map_budget), target_ids, self.summ)
+            sec["map"] = "# CODE MAP (skeleton, ranked)\n" + render_repo_map(self.g, min(remain - 40, map_limit(self.cfg)), target_ids, self.summ)
+        order = ["rules", "lessons", "homonyms", "targets", "manifest", "class", "neighbors", "tests", "map"]
+        # Over budget: drop whole optional sections (least important first) instead of cutting inside code.
+        for name in ("map", "neighbors", "class", "tests", "lessons", "homonyms", "rules"):
+            if sum(est_tokens(v) for v in sec.values()) + (est_tokens("\n".join(manifest)) + 20 if manifest else 0) <= B:
+                break
+            if name in sec:
+                del sec[name]
+                manifest.append(f"{name}: section omitted to fit the context budget")
+                if name in ("neighbors", "class"):
+                    overflow = True
         if manifest:
             sec["manifest"] = "# CONTEXT MANIFEST (code you are NOT seeing in full)\n" + "\n".join(f"- {m}" for m in manifest)
-        order = ["rules", "lessons", "homonyms", "targets", "manifest", "class", "neighbors", "tests", "map"]
         text = "\n\n".join(sec[k] for k in order if k in sec)
+        if est_tokens(text) > B:
+            warnings.append(f"context pack ({est_tokens(text)} tokens) exceeds its budget ({B}) even with optional sections removed")
         return ContextPack(text, est_tokens(text), {k: est_tokens(v) for k, v in sec.items()}, overflow, warnings, files, manifest)

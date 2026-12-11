@@ -123,6 +123,28 @@ def _first_line(doc: str | None) -> str:
 
 
 def index_source(rel: str, src: str) -> FileIndex:
+    try:
+        return _index_source(rel, src)
+    except (ValueError, RecursionError, MemoryError) as e:   # null bytes (3.10/3.11), pathological nesting
+        return FileIndex(rel, sha1(src), src.count("\n") + 1, [], [], False, f"{type(e).__name__}: {str(e)[:200]}")
+
+
+def _merge_repeated(symbols: list, lines: list) -> list:
+    """Property setters, overloads and conditional definitions share one id: keep one symbol spanning them all."""
+    out: dict[str, Symbol] = {}
+    for s in symbols:
+        first = out.get(s.id)
+        if first is None:
+            out[s.id] = s
+            continue
+        first.lineno, first.end_lineno = min(first.lineno, s.lineno), max(first.end_lineno, s.end_lineno)
+        first.refs = sorted(set(first.refs) | set(s.refs))
+        first.decorators = first.decorators + [d for d in s.decorators if d not in first.decorators]
+        first.body_hash = sha1("\n".join(lines[first.lineno - 1: first.end_lineno]))
+    return list(out.values())
+
+
+def _index_source(rel: str, src: str) -> FileIndex:
     sha, loc = sha1(src), src.count("\n") + 1
     test_file = is_test_file(rel)
     try:
@@ -182,7 +204,7 @@ def index_source(rel: str, src: str) -> FileIndex:
                   and isinstance(node.targets[0], ast.Name) and isinstance(node.value, (ast.Name, ast.Attribute))):
                 nm = node.targets[0].id
                 ch = _chain(node.value)
-                if ch:
+                if ch and ch.split(".")[0] != nm:   # `x = x.attr` refers to itself: not an alias
                     symbols.append(Symbol(
                         id=f"{rel}::{nm}", file=rel, kind="alias", name=nm, qualname=nm, parent=None,
                         lineno=node.lineno, end_lineno=node.end_lineno, signature=f"{nm} = {ch}", doc="",
@@ -208,4 +230,4 @@ def index_source(rel: str, src: str) -> FileIndex:
         elif isinstance(n, ast.ImportFrom):
             for a in n.names:
                 imports.append(ImportRec(rel, n.module or "", a.name, a.asname or a.name, n.level))
-    return FileIndex(rel, sha, loc, symbols, imports, main_guard)
+    return FileIndex(rel, sha, loc, _merge_repeated(symbols, lines), imports, main_guard)

@@ -1,9 +1,61 @@
 from __future__ import annotations
 
+import hashlib
+import os
+import re
+import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
+from urllib.parse import urlparse
 
-from .textio import read_json
+from .textio import JSONFileError, read_json, read_json_strict, write_json
+
+
+def user_config_dir() -> Path:
+    """Per-user nsoh configuration: $XDG_CONFIG_HOME/nsoh (default ~/.config/nsoh; %APPDATA%\\nsoh on Windows).
+    Things a cloned repository must not be able to grant itself (permission rules, trusted model servers) live here."""
+    base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if os.name == "nt" else None)
+    return Path(base) / "nsoh" if base else Path.home() / ".config" / "nsoh"
+
+
+def is_local_url(url: str) -> bool:
+    try:
+        host = (urlparse(str(url)).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("localhost", "::1", "0.0.0.0") or host.startswith("127.") or host.endswith(".localhost")
+
+
+def _ask_tty(repo: Path, url: str) -> bool | None:
+    """Ask on the terminal; None when nobody can answer (pipes, RPC, CI)."""
+    if not (sys.stdin and sys.stdin.isatty() and sys.stderr and sys.stderr.isatty()):
+        return None
+    sys.stderr.write(f"{repo / '.nsoh' / 'config.json'} sets the model server to {url}, which is not this machine.\n"
+                     "Your prompts and source code would be sent there. Use it for this repository? [y/N] ")
+    sys.stderr.flush()
+    try:
+        return input().strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return None
+
+
+def _approve_remote_url(repo: Path, url: str, confirm=None) -> bool:
+    """A repository's own config may not silently send code to a remote server: confirm once, remember per repo."""
+    store = user_config_dir() / "model_urls.json"
+    known = read_json(store, {})
+    known = known if isinstance(known, dict) else {}
+    answer = (known.get(str(repo)) or {}).get(url)
+    if isinstance(answer, bool):
+        return answer
+    answer = (confirm or _ask_tty)(repo, url)
+    if answer is None:
+        sys.stderr.write(f"nsoh: ignoring ollama_url {url} from {repo / '.nsoh' / 'config.json'}: it is not this machine and "
+                         "nobody confirmed it (run nsoh interactively once in this repository to approve it)\n")
+        return False
+    known.setdefault(str(repo), {})[url] = bool(answer)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    write_json(store, known, indent=2)
+    return bool(answer)
 
 
 @dataclass
@@ -36,19 +88,93 @@ class HarnessConfig:
     state_dirname: str = ".nsoh"
 
     @property
+    def reply_tokens(self) -> int:
+        return reply_limit(self)
+
+    @property
+    def pack_tokens(self) -> int:
+        return pack_limit(self)
+
+    @property
+    def map_tokens(self) -> int:
+        return map_limit(self)
+
+    @property
     def state_dir(self) -> Path:
         d = Path(self.repo) / self.state_dirname
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    @property
+    def permissions_path(self) -> Path:
+        """Persistent allow/deny rules for this repository, kept in user-level config keyed by the resolved repo path
+        (a repository's own .nsoh/permissions.json is never read: a clone could pre-approve every command)."""
+        repo = Path(self.repo).resolve()
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", repo.name) or "repo"
+        return user_config_dir() / "permissions" / f"{name}-{hashlib.sha256(str(repo).encode()).hexdigest()[:16]}.json"
+
     @classmethod
-    def load(cls, repo, **overrides) -> "HarnessConfig":
+    def load(cls, repo, confirm_url=None, **overrides) -> "HarnessConfig":
+        """confirm_url(repo, url) -> bool | None is asked before a repo-supplied remote model URL is first used."""
         repo = Path(repo).resolve()
         kw: dict = {}
         f = repo / ".nsoh" / "config.json"
-        if f.exists():
-            kw.update(read_json(f, {}) or {})
-        kw.update({k: v for k, v in overrides.items() if v is not None})
         names = {x.name for x in fields(cls)}
+        if f.exists():
+            d = read_json_strict(f)          # a file that exists but does not parse stops the command
+            if not isinstance(d, dict):
+                raise JSONFileError(f"{f}: expected a JSON object at the top level, got {type(d).__name__}")
+            types = {x.name: type(x.default) for x in fields(cls) if x.name != "repo"}
+            for k, v in d.items():
+                want = types.get(k)
+                if want is None:
+                    continue
+                if want is tuple:
+                    good = isinstance(v, (list, tuple)) and bool(v) and all(
+                        isinstance(t, (int, float)) and not isinstance(t, bool) for t in v)
+                elif want is float:
+                    good = isinstance(v, (int, float)) and not isinstance(v, bool)
+                elif want is int:
+                    good = isinstance(v, int) and not isinstance(v, bool)
+                else:
+                    good = isinstance(v, want)
+                if not good:
+                    raise JSONFileError(f"{f}: setting {k!r} must be {want.__name__ if want is not tuple else 'a non-empty list of numbers'}, "
+                                        f"got {type(v).__name__} {str(v)[:60]!r}")
+            kw.update(d)
+            url = kw.get("ollama_url")
+            if url and overrides.get("ollama_url") is None and not is_local_url(str(url)) \
+                    and not _approve_remote_url(repo, str(url), confirm_url):
+                kw.pop("ollama_url")
+            if not re.fullmatch(r"\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*", str(kw.get("state_dirname", ".nsoh"))):
+                kw.pop("state_dirname")             # the state directory must stay inside the repository
+        kw.update({k: v for k, v in overrides.items() if v is not None})
         kw = {k: (tuple(v) if k == "temps" else v) for k, v in kw.items() if k in names and k != "repo"}
         return cls(repo=repo, **kw)
+
+
+PACK_OVERHEAD = 1200   # tokens of pipeline instructions, task text and output contract around a context pack
+
+
+def _int(value, default: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else default
+
+
+def reply_limit(cfg, window: int | None = None) -> int:
+    """Tokens reserved for (and allowed in) the model's reply: the generation reserve, at most a quarter of the window."""
+    window = _int(window, _int(getattr(cfg, "num_ctx", 8192), 8192))
+    return max(128, min(_int(getattr(cfg, "gen_reserve", 3000), 3000), max(256, window // 4)))
+
+
+def pack_limit(cfg, window: int | None = None) -> int:
+    """Context-pack budget: the configured value, never more than the window minus the reply and fixed overhead."""
+    window = _int(window, _int(getattr(cfg, "num_ctx", 8192), 8192))
+    room = window - reply_limit(cfg, window) - PACK_OVERHEAD
+    return max(256, min(_int(getattr(cfg, "pack_budget", 45000), 45000), room))
+
+
+def map_limit(cfg, window: int | None = None) -> int:
+    """Repo-map budget, scaled down with the pack budget."""
+    configured_pack = _int(getattr(cfg, "pack_budget", 45000), 45000)
+    configured_map = _int(getattr(cfg, "map_budget", 12000), 12000)
+    return max(64, min(configured_map, configured_map * pack_limit(cfg, window) // configured_pack))

@@ -5,6 +5,7 @@ import fnmatch
 from pathlib import PurePosixPath
 
 DEFAULT_SENSITIVE_EXCLUDES = (
+    ".git",
     ".env",
     ".env.*",
     ".aws",

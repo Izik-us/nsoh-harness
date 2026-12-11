@@ -12,6 +12,9 @@ class Summarizer:
         self.db = sqlite3.connect(str(db_path))
         self.db.execute("CREATE TABLE IF NOT EXISTS summ(key TEXT PRIMARY KEY, sha TEXT, text TEXT)")
 
+    def close(self):
+        self.db.close()
+
     def cached(self) -> dict[str, str]:
         out = {}
         for k, sha, t in self.db.execute("SELECT key, sha, text FROM summ"):

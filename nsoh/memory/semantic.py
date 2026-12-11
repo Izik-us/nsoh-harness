@@ -13,6 +13,9 @@ class SemanticMemory:
         self.db = sqlite3.connect(str(path))
         self.db.execute("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, ts REAL, text TEXT)")
 
+    def close(self):
+        self.db.close()
+
     def add(self, text: str) -> int:
         cur = self.db.execute("INSERT INTO notes(ts,text) VALUES(?,?)", (time.time(), text.strip()[:600]))
         self.db.commit()

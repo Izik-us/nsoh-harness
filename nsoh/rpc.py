@@ -27,7 +27,7 @@ class RpcServer:
         self.fin, self.fout = fin or sys.stdin, fout or sys.stdout
         self.ws, self.mem, self.reg = None, MemoryManager(cfg), default_registry()
         self.session = Session.new(cfg.state_dir)
-        self.perms = Permissions(cfg.state_dir / "permissions.json")   # no interactive approver: only read-only commands run
+        self.perms = Permissions(cfg.permissions_path)   # user-level rules; no interactive approver: only read-only commands run
         self.running = True
         tel.listener = self._metrics
 
@@ -83,17 +83,19 @@ class RpcServer:
                 raise ValueError("no such patch")
             if method == "patch_diff":
                 return {"patch": e.patch}
-            ok, msg = st.check(e)
-            if ok:
-                ok, msg = st.apply(e)
-            return {"ok": ok, "message": msg}
+            return self._apply_entry(st, e)
         if method == "patch":
             return {"patch": self._ws().patch()}
         if method == "apply":
-            ok, msg = self._ws().apply_to_repo()
-            return {"ok": ok, "message": msg}
+            st = PatchStore(self.cfg, self._ws())
+            e = st.agent()
+            if e is None:
+                return {"ok": False, "message": "no pending sandbox edits to apply", "applied": False,
+                        "id": "agent", "commits": len(self.ws.commits)}
+            return self._apply_entry(st, e)
         if method == "undo":
             self._ws().undo_all()
+            self.session.mark_edits("lost")
             return {"ok": True}
         if method in ("find", "reach", "impact"):
             tool = {"find": "search_code", "reach": "reach", "impact": "impact"}[method]
@@ -107,13 +109,59 @@ class RpcServer:
             return {"ok": True}
         raise ValueError(f"unknown method {method}")
 
+    def _apply_entry(self, st: PatchStore, e) -> dict:
+        """Same path as the REPL's /apply: check, apply, then rebuild the sandbox from the changed destination (the
+        agent's pending edits survive a run patch). The result carries the applied state for the extension."""
+        if e.applied:
+            return {"ok": False, "message": f"{e.id} was already applied", "applied": True, "id": e.id,
+                    "commits": len(self.ws.commits) if self.ws else 0}
+        ok, msg = st.check(e)
+        if ok:
+            ok, msg = st.apply(e)
+        res = {"ok": ok, "message": msg, "applied": ok, "id": e.id}
+        if ok:
+            if e.kind == "agent":
+                self.session.mark_edits("applied")
+            try:
+                info = st.after_apply(e)
+                res.update(refreshed=True, carried=info["carried"], saved=info["saved"])
+                if info["saved"]:
+                    self.session.mark_edits(f"saved:{info['saved']}")
+                    res["message"] += (f"; the agent's pending edits could not be carried over ({info['error']}) "
+                                       f"and were saved as {info['saved']}")
+            except Exception as exc:
+                res.update(refreshed=False)
+                res["message"] += f"; destination updated but sandbox refresh failed: {type(exc).__name__}: {exc}"
+            self.session.save()
+        res["commits"] = len(self.ws.commits) if self.ws else 0
+        return res
+
     def serve(self):
+        try:
+            self._serve()
+        finally:
+            if self.ws:
+                try:                            # the sandbox is about to go: keep unapplied verified edits
+                    saved = PatchStore(self.cfg, self.ws).save_pending_agent(
+                        f"unapplied agent edits saved when RPC session {self.session.id} ended")
+                    if saved:
+                        self.session.mark_edits(f"saved:{saved}")
+                        self.session.save()
+                except Exception:
+                    pass
+                self.ws.close()
+
+    def _serve(self):
         for line in self.fin:
             if not line.strip():
                 continue
             try:
                 req = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(req, dict):
+                self.fout.write(json.dumps({"id": None, "error": {"message": "invalid request: expected a JSON object"}}) + "\n")
+                self.fout.flush()
                 continue
             try:
                 res = {"id": req.get("id"), "result": self.dispatch(req.get("method", ""), req.get("params") or {})}
@@ -123,5 +171,3 @@ class RpcServer:
             self.fout.flush()
             if not self.running:
                 break
-        if self.ws:
-            self.ws.close()

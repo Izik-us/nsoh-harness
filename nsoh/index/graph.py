@@ -5,10 +5,16 @@ It is intentionally conservative: ambiguous common names are dropped rather than
 """
 from __future__ import annotations
 
-from collections import defaultdict, deque
+import re
+from collections import Counter, defaultdict, deque
 
 from ..textio import read_text
 from .store import Index
+
+try:
+    import tomllib
+except ImportError:   # Python 3.10: pattern fallbacks below
+    tomllib = None
 
 COMMON = {"forward", "__init__", "get", "set", "update", "append", "items", "keys", "values", "format", "join",
           "split", "run", "main", "apply", "to", "cpu", "cuda", "float", "size", "shape", "copy", "add", "pop",
@@ -23,6 +29,118 @@ def module_name(file: str) -> str:
     if f.endswith("/__init__"):
         f = f[: -len("/__init__")]
     return f.replace("/", ".")
+
+
+def _load_toml(path) -> dict | None:
+    if tomllib is None:
+        return None
+    try:
+        return tomllib.loads(read_text(path))
+    except (OSError, ValueError):
+        return None
+
+
+def _config_source_roots(root) -> list[str]:
+    """Source directories declared by packaging configuration (setuptools, poetry, hatch, setup.cfg, setup.py)."""
+    out: list[str] = []
+    pp = root / "pyproject.toml"
+    if pp.exists():
+        data = _load_toml(pp)
+        if data is not None:
+            tool = data.get("tool", {}) if isinstance(data.get("tool"), dict) else {}
+            st = tool.get("setuptools", {}) if isinstance(tool.get("setuptools"), dict) else {}
+            pkg_dir = st.get("package-dir")
+            if isinstance(pkg_dir, dict) and isinstance(pkg_dir.get(""), str):
+                out.append(pkg_dir[""])
+            pk = st.get("packages")
+            where = pk.get("find", {}).get("where") if isinstance(pk, dict) and isinstance(pk.get("find"), dict) else None
+            out += [w for w in (where if isinstance(where, list) else [where]) if isinstance(w, str)]
+            poetry = tool.get("poetry", {}) if isinstance(tool.get("poetry"), dict) else {}
+            out += [p["from"] for p in poetry.get("packages", []) or [] if isinstance(p, dict) and isinstance(p.get("from"), str)]
+            try:
+                hatch = tool["hatch"]["build"]["targets"]["wheel"]["packages"]
+            except (KeyError, TypeError):
+                hatch = []
+            out += [h.rsplit("/", 1)[0] for h in hatch or [] if isinstance(h, str) and "/" in h]
+        else:
+            txt = read_text(pp)
+            out += re.findall(r"""where\s*=\s*\[\s*["']([^"']+)["']""", txt)
+            out += re.findall(r"""package-dir\s*=\s*\{\s*""\s*=\s*["']([^"']+)["']""", txt)
+            out += re.findall(r"""\bfrom\s*=\s*["']([^"']+)["']""", txt)
+    cfg = root / "setup.cfg"
+    if cfg.exists():
+        txt = read_text(cfg)
+        out += re.findall(r"(?m)^\s*package_dir\s*=\s*(?:\n\s*)?=\s*(\S+)", txt)
+        out += re.findall(r"(?m)^\s*where\s*=\s*(\S+)", txt)
+    sp = root / "setup.py"
+    if sp.exists():
+        out += re.findall(r"""package_dir\s*=\s*\{\s*(?:""|'')\s*:\s*["']([^"']+)["']""", read_text(sp))
+    return out
+
+
+def detect_source_roots(index) -> list[str]:
+    """Directories (relative, posix) that act as import roots besides the repository root: declared by packaging
+    configuration, the conventional `src/` directory, or inferred from absolute imports that only resolve when a
+    non-package directory prefix is stripped from a file path."""
+    files = set(index.files)
+    roots: list[str] = []
+
+    def add(r: str):
+        r = r.replace("\\", "/").strip()
+        while r.startswith("./"):
+            r = r[2:]
+        r = r.strip("/")
+        if r and r != "." and ".." not in r.split("/") and r not in roots and any(f.startswith(r + "/") for f in files):
+            roots.append(r)
+
+    for r in _config_source_roots(index.root):
+        add(r)
+    if "src/__init__.py" not in files:
+        add("src")
+    plain = {module_name(f) for f in files}
+    suffixes: dict[str, set[str]] = defaultdict(set)
+    for f in files:
+        parts = module_name(f).split(".")
+        for k in range(1, len(parts)):
+            prefix = "/".join(parts[:k])
+            if f"{prefix}/__init__.py" not in files:
+                suffixes[".".join(parts[k:])].add(prefix)
+    votes: Counter = Counter()
+    for rec in index.imports:
+        if rec.level:
+            continue
+        for target in (rec.module, f"{rec.module}.{rec.name}" if rec.name else ""):
+            if target and target not in plain:
+                for prefix in suffixes.get(target, ()):
+                    votes[prefix] += 1
+    for prefix, _ in sorted(votes.items(), key=lambda kv: (-kv[1], kv[0])):
+        add(prefix)
+    return roots
+
+
+def _entry_point_refs(path) -> list[tuple[str, str]]:
+    """(module, attribute) pairs named as entry points / console scripts in a packaging file."""
+    data = _load_toml(path) if path.name == "pyproject.toml" else None
+    if data is None:   # setup.py / setup.cfg, or no TOML parser: values may be quoted
+        return re.findall(r"""=\s*["']?\s*([A-Za-z_][\w\.]*)\s*:\s*([A-Za-z_]\w*)""", read_text(path))
+    proj = data.get("project", {}) if isinstance(data.get("project"), dict) else {}
+    tables = [proj.get("scripts"), proj.get("gui-scripts")]
+    eps = proj.get("entry-points")
+    tables += list(eps.values()) if isinstance(eps, dict) else []
+    tool = data.get("tool", {}) if isinstance(data.get("tool"), dict) else {}
+    poetry = tool.get("poetry", {}) if isinstance(tool.get("poetry"), dict) else {}
+    tables.append(poetry.get("scripts"))
+    plugins = poetry.get("plugins")
+    tables += list(plugins.values()) if isinstance(plugins, dict) else []
+    out = []
+    for t in tables:
+        for v in (t.values() if isinstance(t, dict) else ()):
+            if isinstance(v, dict):
+                v = v.get("reference") or v.get("callable") or ""
+            m = re.match(r"\s*([A-Za-z_][\w\.]*)\s*:\s*([A-Za-z_]\w*)", v) if isinstance(v, str) else None
+            if m:
+                out.append((m.group(1), m.group(2)))
+    return out
 
 
 class CodeGraph:
@@ -43,7 +161,13 @@ class CodeGraph:
     def build(self):
         idx = self.index
         self.out.clear(), self.inn.clear()
+        self.warnings: list[str] = []
         self.mod_file = {module_name(f): f for f in idx.files}
+        self.source_roots = detect_source_roots(idx)
+        for r in self.source_roots:          # modules are importable relative to each detected source root too
+            for f in sorted(idx.files):
+                if f.startswith(r + "/"):
+                    self.mod_file.setdefault(module_name(f[len(r) + 1:]), f)
         self.top: dict[str, dict[str, str]] = defaultdict(dict)
         self.methods: dict[str, dict[str, str]] = defaultdict(dict)
         self.by_name: dict[str, list[str]] = defaultdict(list)
@@ -56,11 +180,13 @@ class CodeGraph:
             elif idx.symbols.get(s.parent) and idx.symbols[s.parent].kind == "class":
                 self.methods[s.parent][s.name] = s.id
         self.aliases: dict[str, dict[str, tuple[str | None, str]]] = defaultdict(dict)
+        self.import_base: dict[str, dict[str, str]] = defaultdict(dict)   # `import a.b.c` binds `a`: dotted path base
         self.import_edges: list[tuple[str, str]] = []
         for rec in idx.imports:
             mod = self._abs_module(rec.file, rec)
             tf = self.mod_file.get(mod)
             if rec.name:  # from mod import name  (name may itself be a submodule)
+                self.import_base[rec.file].pop(rec.alias, None)
                 sub = self.mod_file.get(f"{mod}.{rec.name}" if mod else rec.name)
                 if sub:
                     self.aliases[rec.file][rec.alias] = (sub, "")
@@ -70,18 +196,26 @@ class CodeGraph:
                     if tf:
                         self.import_edges.append((f"{rec.file}::<module>", f"{tf}::<module>"))
             else:
-                self.aliases[rec.file][rec.alias] = (self.mod_file.get(rec.module), "")
+                head = rec.module.split(".")[0]
+                base = head if ("." in rec.module and rec.alias == head) else rec.module
+                self.import_base[rec.file][rec.alias] = base
+                self.aliases[rec.file][rec.alias] = (self.mod_file.get(base) or self.mod_file.get(rec.module), "")
                 if self.mod_file.get(rec.module):
                     self.import_edges.append((f"{rec.file}::<module>", f"{self.mod_file[rec.module]}::<module>"))
         for a, b in self.import_edges:
             self._edge(a, b)
+        failed: set[str] = set()
         for s in idx.symbols.values():
-            if s.parent:  # nested symbol -> parent is "used by" parent only via refs; keep structure edges out
-                pass
-            for r in s.refs:
-                for t in self._resolve(s, r):
-                    if t != s.id:
-                        self._edge(s.id, t)
+            try:   # an unexpected error in one file is recorded and does not stop the build
+                targets = set().union(*(self._resolve(s, r) for r in s.refs)) if s.refs else set()
+            except Exception as exc:
+                if s.file not in failed:
+                    failed.add(s.file)
+                    self.warnings.append(f"{s.file}: graph construction failed ({type(exc).__name__}: {str(exc)[:120]})")
+                continue
+            for t in targets:
+                if t != s.id:
+                    self._edge(s.id, t)
 
     def _edge(self, a: str, b: str):
         self.out[a].add(b)
@@ -106,19 +240,30 @@ class CodeGraph:
             return self._lookup_in_file(al[0], al[1], depth + 1)
         return None
 
-    def deref(self, sid: str, depth: int = 0) -> str:
-        """Follow `Alias = Target` module-level aliases to the real definition."""
+    def deref(self, sid: str, depth: int = 0, seen=None) -> str:
+        """Follow `Alias = Target` module-level aliases to the real definition. A cycle or an alias chain that ends
+        in another alias is unresolved: the alias itself is returned."""
+        seen = frozenset(seen or ())
+        if sid in seen:
+            return sid
         s = self.index.symbols.get(sid)
-        if s and s.kind == "alias" and depth < 5:
-            for t in sorted(self._resolve(s, s.refs[0])):
-                if t != sid:
-                    return self.deref(t, depth + 1)
+        if s and s.kind == "alias" and s.refs and depth < 5:
+            seen = seen | {sid}
+            for t in sorted(self._resolve(s, s.refs[0], seen)):
+                if t != sid and t not in seen:
+                    r = self.deref(t, depth + 1, seen)
+                    rs = self.index.symbols.get(r)
+                    return sid if (rs is None or rs.kind == "alias") else r
         return sid
 
-    def _method_in_mro(self, cls_id: str, name: str, depth: int = 0) -> str | None:
-        cls_id = self.deref(cls_id)
-        if cls_id not in self.index.symbols or self.index.symbols[cls_id].kind != "class":
+    def _method_in_mro(self, cls_id: str, name: str, depth: int = 0, seen=None) -> str | None:
+        seen = frozenset(seen or ())
+        if cls_id in seen:
             return None
+        cls_id = self.deref(cls_id, seen=seen)
+        if cls_id in seen or cls_id not in self.index.symbols or self.index.symbols[cls_id].kind != "class":
+            return None
+        seen = seen | {cls_id}
         if name in self.methods.get(cls_id, {}):
             return self.methods[cls_id][name]
         if depth > 3:
@@ -128,19 +273,19 @@ class CodeGraph:
             bid = self._lookup_in_file(cls.file, b.split(".")[-1]) or self._lookup_in_file(
                 (self.aliases.get(cls.file, {}).get(b.split(".")[0]) or (None, ""))[0], b.split(".")[-1])
             if bid and bid in self.index.symbols and self.index.symbols[bid].kind == "class":
-                m = self._method_in_mro(bid, name, depth + 1)
+                m = self._method_in_mro(bid, name, depth + 1, seen)
                 if m:
                     return m
         return None
 
-    def _resolve(self, s, ref: str) -> set[str]:
+    def _resolve(self, s, ref: str, seen=None) -> set[str]:
         parts = ref.split(".")
         head, last = parts[0], parts[-1]
         res: set[str] = set()
         if head in ("self", "cls"):
             c = self._class_of(s)
             if c and len(parts) >= 2:
-                m = self._method_in_mro(c.id, parts[1])
+                m = self._method_in_mro(c.id, parts[1], seen=seen)
                 if m:
                     res.add(m)
             if res or len(parts) == 2:
@@ -148,6 +293,21 @@ class CodeGraph:
         al = self.aliases.get(s.file, {}).get(head)
         if al:
             tf, nm = al
+            base = self.import_base.get(s.file, {}).get(head)
+            if not nm and base is not None and len(parts) > 1:
+                full = base.split(".") + parts[1:]     # `import a.b` + `a.b.f()`: longest module prefix, then attrs
+                for k in range(len(full) - 1, 0, -1):
+                    mf = self.mod_file.get(".".join(full[:k]))
+                    if mf:
+                        sid = self._lookup_in_file(mf, full[k])
+                        if sid:
+                            res.add(sid)
+                            if len(full) > k + 1:
+                                m = self._method_in_mro(sid, full[k + 1], seen=seen)
+                                if m:
+                                    res.add(m)
+                        break
+                return res
             if tf is None:
                 return res  # external library
             if nm:
@@ -155,7 +315,7 @@ class CodeGraph:
                 if sid:
                     res.add(sid)
                     if len(parts) > 1:
-                        m = self._method_in_mro(sid, parts[1])
+                        m = self._method_in_mro(sid, parts[1], seen=seen)
                         if m:
                             res.add(m)
             elif len(parts) > 1:
@@ -163,7 +323,7 @@ class CodeGraph:
                 if sid:
                     res.add(sid)
                     if len(parts) > 2:
-                        m = self._method_in_mro(sid, parts[2])
+                        m = self._method_in_mro(sid, parts[2], seen=seen)
                         if m:
                             res.add(m)
             return res
@@ -171,7 +331,7 @@ class CodeGraph:
         if sid:
             res.add(sid)
             if len(parts) > 1:
-                m = self._method_in_mro(sid, parts[1])
+                m = self._method_in_mro(sid, parts[1], seen=seen)
                 if m:
                     res.add(m)
             return res
@@ -266,11 +426,10 @@ class CodeGraph:
                         sid = self._lookup_in_file(self.aliases[f].get(rec.alias, (None, ""))[0], rec.name)
                         if sid:
                             ents.add(sid)
-        import re
         for cfg in ("setup.py", "pyproject.toml", "setup.cfg"):
             p = idx.root / cfg
             if p.exists():
-                for mod, fn in re.findall(r"=\s*([A-Za-z_][\w\.]*):([A-Za-z_]\w*)", read_text(p)):
+                for mod, fn in _entry_point_refs(p):
                     sid = self._lookup_in_file(self.mod_file.get(mod), fn)
                     if sid:
                         ents.add(sid)

@@ -64,6 +64,13 @@ def _jac(a: str, b: str) -> float:
     return len(x & y) / len(x | y) if x | y else 0.0
 
 
+_NEG = re.compile(r"\b(?:not|no|never|without|cannot|none|nor|neither)\b|n't\b")
+
+
+def _negations(t: str) -> set:
+    return {"not" if w in ("n't", "cannot") else w for w in _NEG.findall(t.lower().replace("\u2019", "'"))}
+
+
 class ThoughtGraph:
     MAX_NODES = 36
 
@@ -77,7 +84,18 @@ class ThoughtGraph:
     # ---------------------------------------------------------- persistence / multi-turn
     def to_json(self) -> dict:
         return {"n": self._n, "root": self.root.id, "turn_nodes": self.turn_nodes,
-                "nodes": [asdict(n) for n in self.nodes.values()]}
+                "nodes": [asdict(n) for n in self.nodes.values()],
+                "limit": self.limit, "refuted_stubs": list(self.refuted_stubs)}
+
+    @property
+    def limit(self) -> int:
+        return getattr(self, "_limit", self.MAX_NODES)
+
+    @property
+    def refuted_stubs(self) -> list:
+        if not hasattr(self, "_stubs"):
+            self._stubs = []
+        return self._stubs
 
     @classmethod
     def from_json(cls, d: dict) -> "ThoughtGraph":
@@ -85,6 +103,8 @@ class ThoughtGraph:
         g.nodes = {n["id"]: Node(**n) for n in d["nodes"]}
         g._n, g.turn_nodes, g.changes = dict(d.get("n", {})), list(d.get("turn_nodes", [])), []
         g.root = g.nodes[d["root"]]
+        g._limit = max(cls.MAX_NODES, int(d.get("limit", cls.MAX_NODES)))
+        g._stubs = list(d.get("refuted_stubs", []))
         return g
 
     def new_turn(self, task: str, step: int = 0) -> Node:
@@ -119,7 +139,7 @@ class ThoughtGraph:
         if missing:
             raise ValueError(f"unknown parent id(s): {', '.join(map(str, missing))}")
         for n in self.nodes.values():                       # merge near-duplicates instead of growing the graph
-            if n.kind == kind and _jac(n.text, text) >= 0.75:
+            if n.kind == kind and _jac(n.text, text) >= 0.75 and _negations(n.text) == _negations(text):
                 for parent in parents:
                     if parent != n.id and parent not in n.parents:
                         n.parents.append(parent)
@@ -128,19 +148,35 @@ class ThoughtGraph:
                         n.sources.append(source)
                 self.changes.append(("merge", n))
                 return n
-        if len(self.nodes) >= self.MAX_NODES:
-            if not self._evict():
-                raise ValueError(f"reasoning graph is full ({self.MAX_NODES} nodes) and has no safe eviction candidate")
+        self._make_room(set(parents))
         node = self._new(kind, text, parents, max(0.0, min(1.0, score)), step, source)
         self.changes.append(("add", node))
         return node
 
-    def _evict(self) -> bool:
-        closable = [n for n in self.nodes.values() if n.id != self.root.id and
-                    (n.kind in ("evidence", "result") or n.status in ("refuted", "done"))]
-        if not closable:
+    def _make_room(self, protect: set):
+        """Evict before adding. When nothing can be evicted safely the limit grows: an addition is never rejected."""
+        while len(self.nodes) >= self.limit:
+            if not self._evict(protect):
+                self._limit = self.limit + 4
+                break
+
+    def _evict(self, protect=frozenset()) -> bool:
+        """Oldest evidence and completed nodes go first; a refuted hypothesis goes last and leaves a short stub so the
+        record of what not to revisit survives. Protected nodes (the one receiving evidence, the parents of the node
+        being added) and the root are never evicted."""
+        def oldest(n):
+            return (n.step, int(n.id[1:]) if n.id[1:].isdigit() else 0)
+        movable = [n for n in self.nodes.values() if n.id != self.root.id and n.id not in protect]
+        closable = [n for n in movable if n.kind in ("evidence", "result") or n.status in ("done", "blocked")]
+        refuted = [n for n in movable if n.status == "refuted"]
+        if closable:
+            victim = min(closable, key=oldest)
+        elif refuted:
+            victim = min(refuted, key=oldest)
+            self.refuted_stubs.append(f"{victim.id} {victim.text[:70]}")
+            del self.refuted_stubs[:-20]
+        else:
             return False
-        victim = min(closable, key=lambda n: (n.score, -n.step))
         for child in self.nodes.values():
             if victim.id in child.parents:
                 child.parents = [p for p in child.parents if p != victim.id]
@@ -190,8 +226,7 @@ class ThoughtGraph:
             if (existing.kind == "evidence" and existing.parents == [hyp] and existing.text == text
                     and existing.status == status and source in existing.sources):
                 return existing
-        if len(self.nodes) >= self.MAX_NODES and not self._evict():
-            raise ValueError(f"reasoning graph is full ({self.MAX_NODES} nodes) and has no safe eviction candidate")
+        self._make_room({hyp})
         e = self._new("evidence", text, [hyp], 0.5, step, source)
         e.status = status
         self.changes.append(("evidence", h, stance, e, source))
@@ -212,6 +247,7 @@ class ThoughtGraph:
         self.nodes = nodes
         self._n = restored._n
         self.turn_nodes = restored.turn_nodes
+        self._limit, self._stubs = restored._limit, restored._stubs
         self.changes = []
         self.root = nodes[restored.root.id]
 
@@ -256,6 +292,11 @@ class ThoughtGraph:
                 elif k == "status":
                     if set(op) - {"op", "id", "status"}:
                         raise ValueError("status contains unsupported fields")
+                    if op["status"] in ("supported", "refuted") and not any(
+                            n.kind == "evidence" and op["id"] in n.parents and n.status == op["status"]
+                            for n in self.nodes.values()):
+                        raise ValueError(f"{op['status']} is derived from attached evidence: attach evidence "
+                                         f"to {op['id']} first (status may set open, done or blocked)")
                     self.set_status(op["id"], op["status"])
                 elif k == "evidence":
                     if set(op) - {"op", "id", "stance", "text", "source"}:
@@ -280,9 +321,9 @@ class ThoughtGraph:
         sup = by("supported", ("hypothesis", "subgoal"))
         if sup:
             lines.append("SUPPORTED: " + " | ".join(f"{n.id} {n.text[:80]}" for n in sup[:4]))
-        ref = by("refuted", ("hypothesis", "subgoal"))
+        ref = [f"{n.id} {n.text[:70]}" for n in by("refuted", ("hypothesis", "subgoal"))] + self.refuted_stubs[::-1]
         if ref:
-            lines.append("REFUTED (do not revisit): " + " | ".join(f"{n.id} {n.text[:70]}" for n in ref[:5]))
+            lines.append("REFUTED (do not revisit): " + " | ".join(ref[:8]))
         ev = [n for n in self.nodes.values() if n.kind == "evidence"][-4:]
         if ev:
             lines.append("EVIDENCE: " + " | ".join(f"{n.parents[0]}{'+' if n.status == 'supported' else '-'} {n.text[:70]} (step {n.sources[0] if n.sources else '?'})" for n in ev))

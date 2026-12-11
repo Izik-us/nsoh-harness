@@ -18,6 +18,12 @@ class LLMResult:
     mean_logprob: float | None = None
     stats: Any = None
     response_meta: dict = field(default_factory=dict)
+    # failure kind: "" (none), "transport" (no usable response), "http" (server replied with an error status),
+    # "server" (error reported inside the response/stream), "truncated" (stopped at the reply limit),
+    # "parse" (no JSON object), "schema" (JSON that does not match the schema; see schema_errors)
+    kind: str = ""
+    http_status: int | None = None
+    schema_errors: list = field(default_factory=list)
 
 
 class LLM(Protocol):
@@ -32,6 +38,12 @@ def validate(obj: Any, schema: dict, path: str = "$") -> list[str]:
     if "anyOf" in schema:
         choices = [validate(obj, candidate, path) for candidate in schema["anyOf"]]
         if not any(not errors for errors in choices):
+            # A tool-call union: report the errors of the variant whose tool name matched, not a generic message.
+            tool = obj.get("tool") if isinstance(obj, dict) else None
+            named = [errors for candidate, errors in zip(schema["anyOf"], choices)
+                     if tool is not None and tool in (((candidate.get("properties") or {}).get("tool") or {}).get("enum") or [])]
+            if len(named) == 1:
+                return named[0]
             return [f"{path}: does not match any allowed shape"]
     if "oneOf" in schema:
         choices = [validate(obj, candidate, path) for candidate in schema["oneOf"]]
@@ -119,9 +131,40 @@ class OllamaLLM:
     """Minimal Ollama client (stdlib only): schema-constrained decoding, streaming, telemetry."""
 
     def __init__(self, model: str, url: str = "http://localhost:11434", num_ctx: int = 8192,
-                 embed_model: str = "nomic-embed-text", timeout: int = 900, telemetry=None):
+                 embed_model: str = "nomic-embed-text", timeout: int = 900, telemetry=None, keep_alive: str = "60m"):
         self.model, self.url, self.num_ctx = model, url.rstrip("/"), num_ctx
         self.embed_model, self.timeout, self.telemetry = embed_model, timeout, telemetry
+        self.keep_alive = keep_alive
+        self.window_cap: int | None = None      # model maximum / loaded context length, when known
+        self._window_probed = False
+
+    def _get_json(self, path: str, payload: dict | None = None, timeout: float = 3.0) -> dict:
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.loads(r.read())
+        return d if isinstance(d, dict) else {}
+
+    def window(self) -> int:
+        """The window actually usable: the configured one, clamped to the model's maximum and the loaded context."""
+        if not self._window_probed:
+            self._window_probed = True
+            caps = []
+            try:
+                info = self._get_json("/api/show", {"model": self.model}).get("model_info") or {}
+                caps += [v for k, v in info.items() if str(k).endswith(".context_length")]
+            except Exception:
+                pass
+            try:
+                for m in self._get_json("/api/ps").get("models", []) or []:
+                    if m.get("name") == self.model or m.get("model") == self.model:
+                        caps.append(m.get("context_length"))
+            except Exception:
+                pass
+            caps = [c for c in caps if isinstance(c, int) and not isinstance(c, bool) and c > 0]
+            if caps:
+                self.window_cap = min(caps + ([self.window_cap] if self.window_cap else []))
+        return min(self.num_ctx, self.window_cap) if self.window_cap else self.num_ctx
 
     def _post(self, path: str, payload: dict, on_token=None) -> dict:
         req = urllib.request.Request(self.url + path, data=json.dumps(payload).encode(),
@@ -137,6 +180,11 @@ class OllamaLLM:
                     if not line.strip():
                         continue
                     d = json.loads(line)
+                    if isinstance(d, dict) and d.get("error"):
+                        # The server reported a failure inside the stream: surface its message.
+                        stream_error = f"server error: {d['error']}"
+                        final = {"_server_error": str(d["error"])}
+                        break
                     piece = d.get("message", {}).get("content", "")
                     if piece:
                         text.append(piece)
@@ -146,34 +194,53 @@ class OllamaLLM:
             except (OSError, TimeoutError, http.client.HTTPException, json.JSONDecodeError) as exc:
                 # Keep already received tokens so the caller can diagnose/recover from a partial generation.
                 stream_error = f"{type(exc).__name__}: {exc}"
-            return {**{k: v for k, v in final.items() if k != "message"},
-                    "message": {"content": "".join(text)}, "_stream_complete": complete,
-                    "_stream_error": stream_error}
+            out = {**{k: v for k, v in final.items() if k not in ("message", "_server_error")},
+                   "message": {"content": "".join(text)}, "_stream_complete": complete,
+                   "_stream_error": stream_error}
+            if "_server_error" in final:
+                out["error"] = final["_server_error"]
+            return out
 
     def chat(self, messages, schema=None, temperature=0.2, seed=None, max_tokens=2048, purpose="", on_token=None) -> LLMResult:
         payload: dict = {
             "model": self.model, "messages": messages, "stream": bool(on_token),
             "options": {"temperature": temperature, "num_ctx": self.num_ctx, "num_predict": max_tokens},
-            "logprobs": True,
+            "logprobs": True, "keep_alive": self.keep_alive,
         }
         if seed is not None:
             payload["options"]["seed"] = seed
         if schema:
             payload["format"] = schema
+        base_meta = {"temperature": temperature, "max_tokens": max_tokens}
         try:
             resp = self._post("/api/chat", payload, on_token)
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            return LLMResult(ok=False, error=f"ollama: {e}", response_meta={"temperature": temperature, "max_tokens": max_tokens})
-        except json.JSONDecodeError as e:
-            return LLMResult(ok=False, error=f"ollama: invalid JSON response: {e}",
-                             response_meta={"temperature": temperature, "max_tokens": max_tokens})
+        except urllib.error.HTTPError as e:
+            # Keep the server's own message (e.g. "model 'x' not found"); the status alone is not actionable.
+            try:
+                raw = e.read().decode("utf-8", "replace")
+            except Exception:
+                raw = ""
+            try:
+                body = json.loads(raw)
+                msg = str(body.get("error") or raw) if isinstance(body, dict) else raw
+            except ValueError:
+                msg = raw
+            msg = " ".join((msg or str(e.reason or "")).split())[:300]
+            return LLMResult(ok=False, error=f"ollama: HTTP {e.code}: {msg}", kind="http", http_status=e.code,
+                             response_meta=base_meta)
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
+            # HTTPException covers protocol failures such as IncompleteRead on the non-streaming path.
+            return LLMResult(ok=False, error=f"ollama: {type(e).__name__}: {e}", kind="transport", response_meta=base_meta)
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            return LLMResult(ok=False, error=f"ollama: invalid JSON response: {e}", kind="transport", response_meta=base_meta)
         if not isinstance(resp, dict):
-            return LLMResult(ok=False, error="ollama: response must be a JSON object")
+            return LLMResult(ok=False, error="ollama: response must be a JSON object", kind="transport", response_meta=base_meta)
         if "error" in resp:
-            return LLMResult(ok=False, error=f"ollama: {str(resp['error'])[:200]}")
+            return LLMResult(ok=False, error=f"ollama: {str(resp['error'])[:300]}", kind="server", response_meta=base_meta)
         message = resp.get("message")
         if not isinstance(message, dict) or not isinstance(message.get("content"), str):
-            return LLMResult(ok=False, error="ollama: response is missing message.content")
+            return LLMResult(ok=False, error="ollama: response is missing message.content", kind="transport",
+                             response_meta=base_meta)
         text = message["content"]
         meta = {"done": resp.get("done"), "done_reason": resp.get("done_reason"),
                 "stream_complete": resp.get("_stream_complete", True), "stream_error": resp.get("_stream_error", ""),
@@ -185,16 +252,23 @@ class OllamaLLM:
         res = LLMResult(text=text, mean_logprob=(sum(lps) / len(lps)) if lps else None, response_meta=meta)
         from ..telemetry import from_ollama
         res.stats = from_ollama(resp, purpose or _purpose(schema), self.model, self.num_ctx)
-        if meta["stream_complete"] is False or (resp.get("done") is False):
-            res.ok, res.error = False, ("incomplete generation: " + (meta["stream_error"] or "Ollama stream ended without a done=true chunk"))
+        if resp.get("done_reason") == "length":
+            # The reply hit the token limit: a distinct outcome, not a parse failure to retry unchanged.
+            res.ok, res.kind = False, "truncated"
+            res.error = (f"reply truncated: the model stopped at the reply limit of {max_tokens} tokens "
+                         "(done_reason=length)")
+        elif meta["stream_complete"] is False or (resp.get("done") is False):
+            res.ok, res.kind = False, "transport"
+            res.error = "ollama: incomplete generation: " + (meta["stream_error"] or "Ollama stream ended without a done=true chunk")
         elif schema:
             try:
                 res.data = extract_json(text)
                 errs = validate(res.data, schema)
                 if errs:
-                    res.ok, res.error = False, "schema validation failed: " + "; ".join(errs[:5])
+                    res.ok, res.kind, res.schema_errors = False, "schema", list(errs)
+                    res.error = "schema validation failed: " + "; ".join(errs[:5])
             except ValueError as e:
-                res.ok, res.error = False, f"JSON extraction failed: {e}"
+                res.ok, res.kind, res.error = False, "parse", f"JSON extraction failed: {e}"
         res.stats.ok = res.ok
         if self.telemetry is not None:
             self.telemetry.record(res.stats)
@@ -227,11 +301,11 @@ class ScriptedLLM:
                 try:
                     res.data = extract_json(res.text)
                 except ValueError as e:
-                    res.ok, res.error = False, str(e)
+                    res.ok, res.error, res.kind = False, str(e), "parse"
         if schema and res.ok:
             errs = validate(res.data, schema)
             if errs:
-                res.ok, res.error = False, "; ".join(errs[:3])
+                res.ok, res.error, res.kind, res.schema_errors = False, "; ".join(errs[:3]), "schema", list(errs)
         if on_token:
             on_token(res.text)
         return res

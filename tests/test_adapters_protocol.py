@@ -1,6 +1,4 @@
 import json
-import shutil
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -69,11 +67,11 @@ def test_notebook_parsing_and_cell_edit_preserve_metadata(tmp_path):
         "cell_index": 1, "source": "x = 3", "expected_source": "x = 1"
     })
     assert adapter_edit.ok
-    assert json.loads(adapter_edit.data)["cells"][1]["source"] == "x = 3"
+    assert json.loads(adapter_edit.data)["cells"][1]["source"] == ["x = 3"]   # list form kept (fixes.md 9.4)
     saved = json.loads(edited.data)
     assert saved["metadata"]["kernelspec"]["name"] == "python3"
     assert saved["cells"][1]["metadata"]["tags"] == ["kept"]
-    assert saved["cells"][1]["source"] == "x = 2"
+    assert saved["cells"][1]["source"] == ["x = 2"]   # list form kept (fixes.md 9.4)
     assert saved["cells"][1]["execution_count"] is None
     assert saved["cells"][1]["outputs"] == []
 
@@ -630,7 +628,7 @@ def test_notebook_code_edit_clears_stale_execution_state_and_preserves_metadata(
     assert result.ok
     updated = json.loads(result.data)
     cell = updated["cells"][0]
-    assert cell["source"] == "value = 2"
+    assert cell["source"] == ["value = 2"]   # list form kept (fixes.md 9.4)
     assert cell["execution_count"] is None
     assert cell["outputs"] == []
     assert cell["metadata"] == {"tags": ["important"]}
@@ -1036,7 +1034,7 @@ def test_notebook_execution_supplies_input_values_to_temporary_copy(tmp_path, mo
     observed = {}
 
     def fake_run_shell(command, cwd, timeout):
-        copied = next(Path(cwd).glob(".nsoh-notebook-*/Class 1.ipynb"))
+        copied = next(Path(cwd).glob(".nsoh-notebook-*-Class 1.ipynb"))   # hidden copy next to the notebook (9.1)
         prepared = json.loads(copied.read_text(encoding="utf-8"))
         observed["document"] = prepared
         bootstrap = prepared["cells"][0]["source"]

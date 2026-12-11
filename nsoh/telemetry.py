@@ -13,7 +13,7 @@ from dataclasses import dataclass
 class CallStats:
     purpose: str = ""
     model: str = ""
-    prompt_tokens: int = 0       # Ollama-reported prompt token count for this request
+    prompt_tokens: int | None = 0   # Ollama-reported prompt token count for this request (None = not reported)
     gen_tokens: int = 0
     load_s: float = 0.0
     prompt_s: float = 0.0
@@ -28,7 +28,7 @@ class CallStats:
 
     @property
     def prompt_tps(self) -> float:
-        return self.prompt_tokens / self.prompt_s if self.prompt_s > 0 else 0.0
+        return (self.prompt_tokens or 0) / self.prompt_s if self.prompt_s > 0 and self.prompt_tokens else 0.0
 
     @property
     def ttft(self) -> float:
@@ -36,7 +36,11 @@ class CallStats:
 
     @property
     def ctx_used(self) -> int:
-        return self.prompt_tokens + self.gen_tokens
+        return (self.prompt_tokens or 0) + self.gen_tokens
+
+    @property
+    def prompt_known(self) -> bool:
+        return self.prompt_tokens is not None
 
     @property
     def ctx_pct(self) -> float:
@@ -64,11 +68,16 @@ def context_window(call: CallStats, state: dict | None) -> tuple[int, str]:
 def from_ollama(resp: dict, purpose: str, model: str, num_ctx: int) -> CallStats:
     ns = 1e-9
     g = lambda k: (resp.get(k) or 0)
-    return CallStats(purpose, model, g("prompt_eval_count"), g("eval_count"), g("load_duration") * ns,
+    # A missing prompt count is UNKNOWN, not zero: zero would silently understate usage.
+    prompt = resp.get("prompt_eval_count")
+    prompt = prompt if isinstance(prompt, int) and not isinstance(prompt, bool) else None
+    return CallStats(purpose, model, prompt, g("eval_count"), g("load_duration") * ns,
                      g("prompt_eval_duration") * ns, g("eval_duration") * ns, g("total_duration") * ns, num_ctx)
 
 
-def fmt_k(n: float) -> str:
+def fmt_k(n: float | None) -> str:
+    if n is None:
+        return "?"
     return f"{n / 1000:.1f}k" if n >= 1000 else f"{int(n)}"
 
 
@@ -99,7 +108,7 @@ class Telemetry:
     def record(self, s: CallStats):
         self.calls.append(s)
         if self.session is not None:
-            self.session.record_usage(s.prompt_tokens, s.gen_tokens)
+            self.session.record_usage(s.prompt_tokens or 0, s.gen_tokens)
         if self.listener:
             self.listener(s)
 
@@ -118,7 +127,8 @@ class Telemetry:
         c = self.calls
         gen_s = sum(x.gen_s for x in c)
         out = {"calls": len(self.calls), "wall_s": time.time() - self.t0,
-               "gen_tokens": sum(x.gen_tokens for x in c), "prompt_tokens": sum(x.prompt_tokens for x in c),
+               "gen_tokens": sum(x.gen_tokens for x in c), "prompt_tokens": sum(x.prompt_tokens or 0 for x in c),
+               "prompt_unknown": sum(1 for x in c if x.prompt_tokens is None),
                "avg_gen_tps": (sum(x.gen_tokens for x in c) / gen_s) if gen_s > 0 else 0.0,
                "peak_ctx_pct": max((x.ctx_pct for x in c), default=0.0),
                "last": c[-1] if c else None, "phase": dict(self.phase)}
@@ -138,7 +148,9 @@ class Telemetry:
         lines = ["── metrics ─────────────────────────────────────────",
                  f"model calls     {s['calls']}   wall {s['wall_s']:.1f}s",
                  f"generation      {s['gen_tokens']} tok   avg {s['avg_gen_tps']:.1f} tok/s",
-                 f"prompt eval     {s['prompt_tokens']} tok   avg TTFT {s['avg_ttft_s']:.2f}s",
+                 f"prompt eval     {s['prompt_tokens']} tok"
+                 + (f" (+{s['prompt_unknown']} call(s) with no reported count)" if s["prompt_unknown"] else "")
+                 + f"   avg TTFT {s['avg_ttft_s']:.2f}s",
                  f"latency         p50 {s['p50_s']:.1f}s   p95 {s['p95_s']:.1f}s",
                  f"context         peak {s['peak_ctx_pct']:.0f}% of configured per-request window"]
         for k, v in sorted(s["by_purpose"].items(), key=lambda kv: -kv[1]["secs"]):

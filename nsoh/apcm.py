@@ -34,7 +34,10 @@ from .util import est_tokens, sha1, split_ident
 
 
 class EvidenceStore:
-    """Append-only. Rows are never updated or deleted; `compact` in the session only references them."""
+    """Append-only. Rows are never updated; `compact` in the session only references them. The only deletion is the
+    retention rule in `prune` (very old rows, or the oldest beyond a row cap)."""
+
+    MAX_AGE_DAYS, MAX_ROWS = 180, 50_000
 
     PAGE = 2400
 
@@ -56,6 +59,17 @@ class EvidenceStore:
                               (sha, kind, source[:200], json.dumps(files or {}), time.time(), len(text), text))
         self.db.commit()
         return f"E{cur.lastrowid}"
+
+    def prune(self, max_age_days: float | None = None, max_rows: int | None = None) -> int:
+        """Retention: drop evidence older than `max_age_days` and the oldest rows beyond `max_rows`. -> rows removed."""
+        age = self.MAX_AGE_DAYS if max_age_days is None else max_age_days
+        cap = self.MAX_ROWS if max_rows is None else max_rows
+        cur = self.db.execute("DELETE FROM ev WHERE ts < ?", (time.time() - age * 86400,))
+        n = cur.rowcount
+        cur = self.db.execute("DELETE FROM ev WHERE id NOT IN (SELECT id FROM ev ORDER BY id DESC LIMIT ?)", (cap,))
+        n += cur.rowcount
+        self.db.commit()
+        return max(0, n)
 
     @staticmethod
     def _num(eid) -> int | None:
@@ -281,6 +295,52 @@ def manifest_block(notes: list[str], extra: list[str] | None = None,
 # =============================================================================================== source windows
 
 
+_READ_FILE_HEAD = re.compile(r"^# .+ lines (\d+)-(\d+) of \d+$", re.MULTILINE)
+_READ_SYMBOL_HEAD = re.compile(r"^# \S+?:(\d+)-(\d+) \[[^\n]*?\](?:  \[PART \d+ of \d+, lines (\d+)-(\d+)\])?$", re.MULTILINE)
+
+
+def shown_source_lines(tool: str, text: str, lo: int = 0, hi: int | None = None) -> tuple[int, int] | None:
+    """Source line range (first, last) of a read_file / read_symbol result whose lines lie COMPLETELY inside
+    text[lo:hi], i.e. what a reader of only that slice actually saw. None when no complete source line is inside."""
+    hi = len(text) if hi is None else min(hi, len(text))
+    if tool == "read_file":
+        m = _READ_FILE_HEAD.search(text)
+        if not m:
+            return None
+        base, count, skip = int(m.group(1)), int(m.group(2)) - int(m.group(1)) + 1, 0
+    elif tool == "read_symbol":
+        m = _READ_SYMBOL_HEAD.search(text)
+        if not m:
+            return None
+        if m.group(3):
+            base, count, skip = int(m.group(3)), int(m.group(4)) - int(m.group(3)) + 1, 2
+        else:
+            base, count, skip = int(m.group(1)), int(m.group(2)) - int(m.group(1)) + 1, 0
+    else:
+        return None
+    pos = m.end() + 1
+    for _ in range(skip):
+        nl = text.find("\n", pos)
+        if nl < 0:
+            return None
+        pos = nl + 1
+    first = last = None
+    for i in range(max(0, count)):
+        if pos > len(text):
+            break
+        nl = text.find("\n", pos)
+        end = len(text) if nl < 0 else nl
+        if pos >= lo and end <= hi:
+            first = base + i if first is None else first
+            last = base + i
+        elif first is not None:
+            break
+        if nl < 0:
+            break
+        pos = nl + 1
+    return (first, last) if first is not None else None
+
+
 def window_source(src: str, budget_tokens: int, goal: str, symbol_id: str = "", part_lines: int = 110) -> tuple[str, dict]:
     """Show the most task-relevant lines of an oversized function instead of its first N lines.
     Always keeps the header (signature/docstring) and the tail (returns), picks middle chunks by relevance to the goal,
@@ -292,7 +352,6 @@ def window_source(src: str, budget_tokens: int, goal: str, symbol_id: str = "", 
     if n <= cap:
         return src, {"shown": n, "total": n, "elided": []}
     head, tail = min(8, cap // 4), min(5, cap // 6)
-    body = range(head, n - tail)
     chunk = max(5, (cap - head - tail) // 3)
     words = set(split_ident(goal))
     stab = {"return", "raise", "assert", "clamp", "clip", "eps", "epsilon", "nan", "inf", "norm", "grad", "detach", "stable", "if", "else"}
@@ -396,6 +455,34 @@ POLICIES = {
 }
 
 
+_CHANGE_VERBS = (r"(?:edit|modify|change|update|implement|fix|repair|add|remove|delete|patch|rewrite|alter|refactor\w*|rename|"
+                 r"restructure|extract|move|clean ?up|dedup\w*|simplif\w*|resolve|correct|make|create|generate|scaffold|write|"
+                 r"convert|replace|migrate|split|merge|optimi[sz]e|improve|insert|append)")
+# An instruction to change something: an imperative at the start, or a change verb after a request phrase.
+_IMPERATIVE = re.compile(rf"^\s*(?:ok(?:ay)?[,.]?\s+|now[,]?\s+|then[,]?\s+)?(?:please\s+)?{_CHANGE_VERBS}\b")
+_REQUEST = re.compile(rf"\b(?:please|help me|can you|could you|would you|will you|let'?s|go ahead and)\s+(?:please\s+)?"
+                      rf"{_CHANGE_VERBS}\b")
+# In statements "I need to / you should / we must <verb>" also asks for a change; in questions it usually does not.
+_NEED = re.compile(rf"\b(?:need|want|should|must)\s+(?:to\s+)?{_CHANGE_VERBS}\b")
+# Weaker signal used only for statements: a change verb followed by its object ("add a method", "fix the bug").
+_OBJECT_CHANGE = re.compile(rf"\b{_CHANGE_VERBS}\s+(?:a|an|the|this|that|these|those|new|existing|it|them|my|our)\b")
+_QUESTION = re.compile(r"^\s*(?:why|what|how|where|who|whom|whose|when|which|is|are|was|were|does|do|did|has|have|had|"
+                       r"should|shall|would|could|can|will|isn'?t|aren'?t|doesn'?t|don'?t)\b")
+
+
+def is_question(task: str) -> bool:
+    t = (task or "").strip().lower()
+    return bool(t) and (t.endswith("?") or bool(_QUESTION.match(t)))
+
+
+def asks_for_change(task: str) -> bool:
+    """True when the task is phrased as an instruction to change something (not merely about a bug or a move)."""
+    t = (task or "").strip().lower()
+    if _IMPERATIVE.search(t) or _REQUEST.search(t):
+        return True
+    return not is_question(t) and bool(_NEED.search(t) or _OBJECT_CHANGE.search(t))
+
+
 def classify_task(task: str) -> Policy:
     t = task.lower()
     for name, rx in _RX:
@@ -404,6 +491,12 @@ def classify_task(task: str) -> Policy:
             break
     else:
         pol = POLICIES["answer"]
+    if not pol.readonly and not asks_for_change(t):
+        # Debugging/refactoring words in a question or a plain statement do not ask for an edit. Answer it read-only;
+        # if a write does happen anyway, the finish gate still asks for verification of that write.
+        pol = Policy(pol.name, True, ("read",),
+                     "This is a question, not a change request: investigate (read the code, run read-only checks or tests "
+                     "if useful) and answer from the evidence. Do not edit files unless the user asks for a change.")
     if _MATH.search(t) and not pol.readonly and "probe" not in pol.needs:
         pol = Policy(pol.name + "+math", pol.readonly, pol.needs + ("probe",),
                      pol.advice + " This is numerical code: also probe real values/shapes with python_eval before and after the change.")
@@ -422,19 +515,46 @@ _FILE_IN_OBS = re.compile(r"(?:^|[\s`'\"(\[])((?:[\w.\-]+/)*[\w.\-]+\.py)\b")
 class Sufficiency:
     """Deterministic task-progress controller; model claims never count as completed work."""
 
+    WHOLE = (1, 10 ** 9)
+
     def __init__(self, policy: Policy):
         self.policy = policy
         self.read_files: set[str] = set()
+        self.ranges: dict[str, list[tuple[int, int]]] = {}   # file -> line ranges actually shown to the model
         self.tools: list[tuple[str, bool]] = []
         self.last_change_idx = -1
         self.last_verify_idx = -1
         self.edited: set[str] = set()
         self.change_results: list[str] = []
+        # changed file -> impacted test files (None = unknown) still awaiting a passing verification
+        self.pending: dict[str, list[str] | None] = {}
+        self.impacted = None          # optional callable(files) -> impacted test files, supplied by the agent
+        self.weak = False             # finished with a change that no existing test covers
+
+    @staticmethod
+    def _norm(path) -> str:
+        p = str(path or "").strip().replace("\\", "/")
+        while p.startswith("./"):
+            p = p[2:]
+        return p
+
+    def mark_read(self, path, first: int | None = None, last: int | None = None):
+        """Record that lines first..last of `path` (whole file when omitted) were shown to the model."""
+        path = self._norm(path)
+        if not path:
+            return
+        rng = self.WHOLE if first is None or last is None else (max(1, int(first)), int(last))
+        if rng[1] < rng[0]:
+            return
+        self.read_files.add(path)
+        rows = self.ranges.setdefault(path, [])
+        if rng not in rows:
+            rows.append(rng)
 
     def seed(self, text: str):
-        """Files whose code was already put in front of the model (RAG cards, @attachments, editor context)."""
+        """Files whose code was already put in front of the model (RAG cards, retrieve results)."""
         for f in _FILE_IN_OBS.findall(text or ""):
-            self.read_files.add(f)
+            self.mark_read(f)
 
     @staticmethod
     def _committed_change(tool: str, obs: str, mutated: bool) -> bool:
@@ -444,37 +564,99 @@ class Sufficiency:
         # explicit commit receipt and at least one affected path.
         return bool(re.search(r"committed \(\d+ changed lines in \[(?!\])", obs, re.I))
 
-    def note(self, tool: str, args: dict, ok: bool, obs: str, mutated: bool = False):
+    def _record_change(self, idx: int, tool: str, obs: str, files):
+        self.last_change_idx = idx
+        self.last_verify_idx = -1
+        self.change_results.append(f"{tool}: {(obs.splitlines() or [''])[0][:180]}")
+        files = [self._norm(f) for f in files if self._norm(f)]
+        self.edited.update(files)
+        for f in files:
+            self.mark_read(f)                       # the model wrote it; it knows the new content
+            impacted = None
+            if self.impacted is not None:
+                try:
+                    impacted = list(self.impacted([f]))
+                except Exception:
+                    impacted = None
+            self.pending[f] = impacted
+
+    def _verified(self, idx: int, files=None, paths=None):
+        """A passing verifier. `files` limits it to those changed files; `paths` are the test paths that ran."""
+        for f, impacted in list(self.pending.items()):
+            if files is not None and f not in files:
+                continue
+            if paths is not None and impacted:
+                covered = any(p in (".", "") or t == p or t.startswith(p.rstrip("/") + "/")
+                              for p in paths for t in impacted)
+                if not covered:
+                    continue                        # an unrelated passing test does not verify this change
+            self.pending.pop(f, None)
+        if not self.pending:
+            self.last_verify_idx = idx
+
+    def note(self, tool: str, args: dict, ok: bool, obs: str, mutated: bool = False, *, committed: bool | None = None,
+             files=None, reads=None, receipt: dict | None = None):
+        """Record one tool result. Structured callers pass `committed`/`files` (the workspace commit receipt, whatever
+        tool produced it), `reads` [(path, first, last)] and the tool's `receipt`; the text of `obs` is then not parsed."""
         idx = len(self.tools)
         self.tools.append((tool, ok))
+        args = args if isinstance(args, dict) else {}
+        if committed is not None:                    # structured receipts
+            for path, first, last in reads or []:
+                self.mark_read(path, first, last)
+            if committed:
+                self._record_change(idx, tool, obs, files or [])
+                verdicts = (receipt or {}).get("verdicts") or {}
+                if verdicts.get("tests") == "PASSED":   # the edit's own impacted tests passed
+                    self._verified(idx, files={self._norm(f) for f in files or []})
+                return
+            if not ok:
+                return
+            if tool == "retrieve":
+                self.seed(obs)
+            if tool == "run_tests" and self.last_change_idx >= 0:
+                paths = args.get("paths") or ["tests"]
+                paths = paths if isinstance(paths, list) else [paths]
+                self._verified(idx, paths=[self._norm(p) for p in paths])
+            elif tool in VERIFY_TOOLS and self.last_change_idx >= 0:
+                self._verified(idx)
+            return
+        # legacy text receipts (direct callers that do not supply structured results)
         if not ok:
             return
         if tool == "read_symbol":
-            m = re.match(r"# (\S+?):\d+-\d+", obs)
+            m = re.match(r"# (\S+?):(\d+)-(\d+)", obs)
             if m:
-                self.read_files.add(m.group(1))
+                self.mark_read(m.group(1), int(m.group(2)), int(m.group(3)))
         elif tool in {"read_file", "read_notebook"}:
-            self.read_files.add(str(args.get("path", "")).replace("\\", "/"))
+            self.mark_read(str(args.get("path", "")))
         elif tool == "retrieve":
             self.seed(obs)
         if self._committed_change(tool, obs, mutated):
-            self.last_change_idx = idx
-            self.last_verify_idx = -1
-            self.change_results.append(f"{tool}: {obs.splitlines()[0][:180]}")
+            files = []
             for f in re.findall(r"in \[([^\]]+)\]", obs):
-                self.edited.update(x.strip(" '\"") for x in f.split(",") if x.strip())
-            # Shell/Python-created files are adopted by the workspace but are not
-            # model-directed typed edits; they do not satisfy this task's write receipt.
-            self.read_files.update(self.edited)
+                files += [x.strip(" '\"") for x in f.split(",") if x.strip()]
+            self._record_change(idx, tool, obs, files)
         elif tool in VERIFY_TOOLS and self.last_change_idx >= 0:
             # Only successful verifier results count. A failed test run, timeout,
             # skipped suite, or mere command invocation cannot unlock completion.
             if tool == "run_tests" and "PASSED" not in obs.upper():
                 return
-            self.last_verify_idx = idx
+            self._verified(idx)
 
     def unread(self, files) -> list[str]:
         return [f for f in files if f not in self.read_files and f not in self.edited]
+
+    def unread_at(self, path, first: int, last: int) -> bool:
+        """True when no shown range of `path` overlaps lines first..last."""
+        path = self._norm(path)
+        if path in self.edited:
+            return False
+        return not any(a <= last and first <= b for a, b in self.ranges.get(path, []))
+
+    def weak_ok(self) -> bool:
+        """Every unverified change touches only files that no existing test exercises."""
+        return bool(self.pending) and all(v is not None and not v for v in self.pending.values())
 
     def _have(self, kind: str) -> bool:
         used = {t for t, ok in self.tools if ok}
@@ -491,7 +673,7 @@ class Sufficiency:
         if kind == "change":
             return self.last_change_idx >= 0
         if kind == "verify":
-            return self.last_change_idx >= 0 and self.last_verify_idx > self.last_change_idx
+            return self.last_change_idx >= 0 and not self.pending
         return True
 
     LABEL = {"read": "target source read", "callers": "callers/impact checked", "verify": "successful verification after the latest change",
@@ -522,8 +704,12 @@ class Sufficiency:
         have, miss = self.assess()
         rows = [f"# EXECUTION PLAN / TODO (task type: {self.policy.name})"]
         if self.policy.readonly:
-            return (f"# EXECUTION PLAN / TODO (task type: {self.policy.name})\\n"
-                    "# EVIDENCE STATUS\\nRead-only; no file change is required.")
+            if self.last_change_idx >= 0 and not self._have("verify"):
+                return (f"# EXECUTION PLAN / TODO (task type: {self.policy.name})\n"
+                        "# EVIDENCE STATUS\nNo file change was required, but one was committed: "
+                        f"{self.TODO['verify']} before finishing.")
+            return (f"# EXECUTION PLAN / TODO (task type: {self.policy.name})\n"
+                    "# EVIDENCE STATUS\nRead-only; no file change is required.")
         for item in self.plan():
             mark = "x" if item["status"] == "completed" else " "
             required = "required" if item["required"] else "recommended"
@@ -557,10 +743,16 @@ class Sufficiency:
 
     def finish_gate(self) -> str:
         """Block completion only on requirements declared by this task's policy."""
+        self.weak = False
         if self.policy.readonly:
-            return ""
-        required = [key for key in self.policy.needs if key in {"read", "change", "verify"}]
+            # A read-only task never requires a change, but a write that did happen still needs verification.
+            required = ["verify"] if self.last_change_idx >= 0 else []
+        else:
+            required = [key for key in self.policy.needs if key in {"read", "change", "verify"}]
         missing = [key for key in required if not self._have(key)]
+        if missing == ["verify"] and self.weak_ok():
+            self.weak = True                          # no test exists for what changed: finish, weakly verified
+            return ""
         if not missing:
             return ""
         details = "; ".join(f"{self.LABEL[k]}: {self.TODO[k]}" for k in missing)
@@ -569,5 +761,3 @@ class Sufficiency:
         if "read" in missing:
             return "NOT COMPLETE: the target source has not been read. " + details + ". Read the actual target before changing it."
         return "NOT COMPLETE: the latest committed change has no successful verification after it. " + details + ". Repair any failures, then run the relevant tests/verifier. Do not claim completion."
-
-property 

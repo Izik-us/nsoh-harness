@@ -41,7 +41,7 @@ class McpServer:
         if name == "nsoh_ask" and self.llm is not None:
             ctx = self._ctx()
             res = AgentLoop(ctx.ws, self.llm, self.reg, self.mem, self.cfg, perms=Permissions(None, mode="ask")).run(str(args.get("task", "")))
-            return res.final + (f"\n\n[sandbox patch: {len(res.patch.splitlines())} lines; apply with `nsoh` /apply]" if res.patch else ""), not res.ok
+            return res.final + (f"\n\n[sandbox patch: {len(res.patch.splitlines())} lines; saved under .nsoh/runs/ when this MCP session ends, then `nsoh apply-run` applies it]" if res.patch else ""), not res.ok
         if name not in self.exposed:
             return f"unknown or non-exposed tool {name!r}", True
         r = self.reg.call(name, args, self._ctx(), 6000)
@@ -69,13 +69,36 @@ class McpServer:
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
 
     def serve(self):
-        for line in self.fin:
-            if not line.strip():
-                continue
-            try:
-                resp = self.handle(json.loads(line))
-            except json.JSONDecodeError:
-                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
-            if resp is not None:
-                self.fout.write(json.dumps(resp) + "\n")
-                self.fout.flush()
+        try:
+            for line in self.fin:
+                if not line.strip():
+                    continue
+                try:
+                    m = json.loads(line)
+                except json.JSONDecodeError:
+                    resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+                else:
+                    if not isinstance(m, dict) or not isinstance(m.get("method", ""), str):
+                        resp = {"jsonrpc": "2.0", "id": m.get("id") if isinstance(m, dict) else None,
+                                "error": {"code": -32600, "message": "invalid request: expected a JSON-RPC object"}}
+                    else:
+                        try:
+                            resp = self.handle(m)
+                        except Exception as e:
+                            resp = {"jsonrpc": "2.0", "id": m.get("id"),
+                                    "error": {"code": -32603, "message": f"internal error: {type(e).__name__}: {e}"}}
+                if resp is not None:
+                    self.fout.write(json.dumps(resp) + "\n")
+                    self.fout.flush()
+        finally:
+            self.close()
+
+    def close(self):
+        """Remove the sandbox (and close the index and evidence store) however the session ends."""
+        if self.ws is not None:
+            try:                                # unapplied verified edits from nsoh_ask are kept under runs/
+                from .patches import PatchStore
+                PatchStore(self.cfg, self.ws).save_pending_agent("unapplied agent edits saved when the MCP session ended")
+            except Exception:
+                pass
+            self.ws.close()                     # idempotent

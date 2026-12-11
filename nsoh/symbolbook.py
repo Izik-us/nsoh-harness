@@ -21,7 +21,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from .textio import read_json, write_json
+from .textio import file_lock, read_json, write_json
 from .util import split_ident
 
 FORMAT_HELP = ("A symbol reference is `path/to/file.py::qualname` (e.g. `pkg/core.py::Calculator.total`) or a bare "
@@ -64,6 +64,7 @@ class SymbolBook:
         self.fingerprint = ""
         self.graph = None                          # set by Workspace: used to rank homonyms by how much calls them
         self._names: dict[str, str] = {}
+        self._dropped: set[str] = set()            # corrections removed on purpose (a save must not merge them back)
         data = read_json(path, {}) if path else {}
         if isinstance(data, dict):
             self.learned = dict(data.get("learned", {}))
@@ -84,20 +85,36 @@ class SymbolBook:
         fp = sha1("\n".join(self.ids))
         changed = fp != self.fingerprint
         self.fingerprint = fp
-        self.learned = {r: i for r, i in self.learned.items() if i in self.index.symbols}   # drop corrections to deleted symbols
-        if changed or not self._saved():
+        # drop corrections to deleted symbols, and corrections whose key is now itself a real symbol name
+        stale = {r for r, i in self.learned.items() if i not in self.index.symbols or r in self._names}
+        self._dropped |= stale
+        self.learned = {r: i for r, i in self.learned.items() if r not in stale}
+        if changed or stale or not self._saved():
             self.save()
         return changed
 
     def _saved(self) -> bool:
         return bool(self.path) and bool(read_json(self.path))
 
+    def _valid_correction(self, r, i) -> bool:
+        return isinstance(r, str) and isinstance(i, str) and i in self.index.symbols and r not in self._names and r not in self._dropped
+
     def save(self):
+        """Read-modify-write under a lock: corrections learned by another process since we loaded are kept."""
         if not self.path:
             return
-        write_json(self.path, {"version": 1, "updated": time.time(), "count": len(self.ids), "fingerprint": self.fingerprint,
-                               "valid": self.ids, "learned": self.learned,
-                               "rejected": dict(sorted(self.rejected.items(), key=lambda kv: -kv[1])[:200])})
+        with file_lock(self.path):
+            d = read_json(self.path, {})
+            if isinstance(d, dict):
+                for r, i in (d.get("learned") or {}).items():
+                    if r not in self.learned and self._valid_correction(r, i):
+                        self.learned[r] = i
+                for r, n in (d.get("rejected") or {}).items():
+                    if isinstance(n, int):
+                        self.rejected[r] = max(self.rejected.get(r, 0), n)
+            write_json(self.path, {"version": 1, "updated": time.time(), "count": len(self.ids), "fingerprint": self.fingerprint,
+                                   "valid": self.ids, "learned": self.learned,
+                                   "rejected": dict(sorted(self.rejected.items(), key=lambda kv: -kv[1])[:200])})
 
     def __len__(self):
         return len(self.ids)
@@ -114,10 +131,15 @@ class SymbolBook:
         r = ref.strip("`'\" ")
         if r in idx.symbols and idx.symbols[r].kind != "module":
             return Resolution(ref, idx.symbols[r], "exact")
-        if r in self.learned and self.learned[r] in idx.symbols:
+        hits = idx.find(r)
+        real_name = any(r in (h.qualname, h.name) for h in hits)      # a real symbol now has this exact name: it wins
+        if real_name and r in self.learned:
+            self.learned.pop(r)
+            self._dropped.add(r)
+            self.save()
+        if not real_name and r in self.learned and self.learned[r] in idx.symbols:
             sid = self.learned[r]
             return Resolution(ref, idx.symbols[sid], "learned", f"[resolved {ref!r} -> {sid}]")
-        hits = idx.find(r)
         if len(hits) == 1:
             s = hits[0]
             how = "name" if (r == s.qualname or r == s.name) else "dotted"

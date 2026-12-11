@@ -7,7 +7,6 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -23,8 +22,10 @@ from ..sensitive import is_sensitive_path
 from ..isolation import capability
 from ..input_broker import InputBroker, run_interactive_python
 from ..util import run
+from ..apcm import shown_source_lines
 from ..verify.traceback import compress_output
-from .registry import Registry, Tool, ToolContext, ToolResult
+from ..verify.checks import passed_count
+from .registry import Registry, Tool, ToolContext, ToolResult, page_bounds as _page_bounds, recall_page_chars
 
 TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
 
@@ -54,6 +55,8 @@ def _workspace_path(root: Path, raw: str) -> tuple[str, Path]:
         rel = resolved.relative_to(base).as_posix()
     except (OSError, ValueError):
         raise ValueError(f"{raw!r} is outside the workspace") from None
+    if any(part.casefold().rstrip(". ") == ".git" for part in Path(rel).parts):
+        raise ValueError(f"{raw!r} is inside a .git directory, which is never accessible")
     return rel or ".", resolved
 
 
@@ -120,7 +123,9 @@ def read_symbol(a, ctx):
         tag = (f"  [PART {part} of {n_parts}, lines {s.lineno + lo}-{s.lineno + hi - 1}]\n"
                f"# PART MAP: {pmap}\n# the rest is NOT shown: call read_symbol(symbol, part=N) for every part you need before editing")
     out = f"# {s.file}:{s.lineno}-{s.end_lineno} [{s.qualname}]{tag}\n{src}" + (_related(ctx, s) if part in (0, 1) else "")
-    return _noted(note, ToolResult(True, out, [(f"{s.id} is `{s.signature}` at {s.file}:{s.lineno}-{s.end_lineno}", [s.file])]))
+    shown = (s.lineno, s.end_lineno) if not tag else (s.lineno + lo, s.lineno + hi - 1)
+    return _noted(note, ToolResult(True, out, [(f"{s.id} is `{s.signature}` at {s.file}:{s.lineno}-{s.end_lineno}", [s.file])],
+                                   reads=[(s.file, shown[0], shown[1])]))
 
 
 def list_symbols(a, ctx):
@@ -146,7 +151,8 @@ def read_file(a, ctx):
     start = max(1, int(a.get("start", 1)))
     end = min(len(lines), int(a.get("end", start + 599)), start + 1999)
     body = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(start, end + 1))
-    return ToolResult(True, f"# {a['path']} lines {start}-{end} of {len(lines)}\n{body}", [(f"read {a['path']}:{start}-{end}", [a["path"]])])
+    return ToolResult(True, f"# {a['path']} lines {start}-{end} of {len(lines)}\n{body}", [(f"read {a['path']}:{start}-{end}", [a["path"]])],
+                      reads=[(rel, start, end)])
 
 
 def read_notebook(a, ctx):
@@ -198,15 +204,33 @@ def read_notebook(a, ctx):
                 return ToolResult(False, "notebook read output did not contain its cell selector; no edit receipt issued",
                                   mutated=False)
             output = output.replace(marker, marker + "\nCELL_READ_RECEIPT: " + receipt, 1)
-    return ToolResult(True, output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])])
+    return ToolResult(True, output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])], reads=[(rel, None, None)])
+
+
+GREP_MAX_PATTERN = 500        # characters
+GREP_FILE_SECONDS = 2.0       # per-file search budget
+GREP_TOTAL_SECONDS = 20.0     # whole-search budget
 
 
 def grep(a, ctx):
+    import time
+    pattern = str(a["pattern"])
+    if len(pattern) > GREP_MAX_PATTERN:
+        return ToolResult(False, f"pattern too long ({len(pattern)} characters; the limit is {GREP_MAX_PATTERN})")
     try:
-        rx = re.compile(a["pattern"])
+        rx = re.compile(pattern)
     except re.error as e:
         return ToolResult(False, f"bad regex: {e}")
     glob, hits, root = a.get("glob", "*"), [], ctx.ws.sb.path
+    slow: list[str] = []
+    total_deadline = time.monotonic() + GREP_TOTAL_SECONDS
+
+    def finish(text: str) -> ToolResult:
+        if slow:
+            text += (f"\n…(skipped the rest of {len(slow)} file(s) after {GREP_FILE_SECONDS:g}s each: "
+                     f"{', '.join(slow[:8])}; simplify the pattern)")
+        return ToolResult(True, text)
+
     sensitive = ctx.ws.con.sensitive_excludes
     for dp, dn, fn in os.walk(root):
         dn[:] = [d for d in dn if d not in SKIP_DIRS and
@@ -216,15 +240,22 @@ def grep(a, ctx):
             if is_sensitive_path(rel, sensitive) or not f.endswith(TEXT_EXT) or not fnmatch.fnmatch(
                     rel, glob if "/" in glob or "*" in glob else f"*{glob}*"):
                 continue
+            if time.monotonic() > total_deadline:
+                return finish(("\n".join(hits) + "\n" if hits else "") +
+                              f"…(search stopped after {GREP_TOTAL_SECONDS:g}s; narrow the pattern or glob)")
+            file_deadline = time.monotonic() + GREP_FILE_SECONDS
             try:
                 for n, line in enumerate(read_text(Path(dp) / f).split("\n"), 1):
                     if rx.search(line):
                         hits.append(f"{rel}:{n}: {line.strip()[:140]}")
                         if len(hits) >= 80:
-                            return ToolResult(True, "\n".join(hits) + "\n…(stopped at 80 hits; narrow the pattern or glob)")
+                            return finish("\n".join(hits) + "\n…(stopped at 80 hits; narrow the pattern or glob)")
+                    if time.monotonic() > file_deadline:
+                        slow.append(rel)
+                        break
             except OSError:
                 continue
-    return ToolResult(True, "\n".join(hits) or "no matches")
+    return finish("\n".join(hits) or "no matches")
 
 
 def _rel(kind):
@@ -320,8 +351,11 @@ def run_tests(a, ctx):
                           env={"PYTHONPATH": str(ctx.ws.sb.path), "PYTHONDONTWRITEBYTECODE": "1"},
                           input_handler=lambda prompt: broker.resolve(prompt, source="pytest"), isolate=False)
     rc, out = execution.rc, execution.output
-    if rc == 0:
+    passed = rc == 0 and passed_count(out) != 0      # None: no summary line (cut output), trust the exit code
+    if passed:
         status = "PASSED"
+    elif rc == 0:
+        status = "SKIPPED — no test passed (all selected tests were skipped); this does not verify anything"
     elif rc == 5:
         status = "SKIPPED — pytest collected no tests (exit 5)"
     elif rc == 124:
@@ -330,7 +364,7 @@ def run_tests(a, ctx):
         status = "NOT RUN — pytest is unavailable"
     else:
         status = f"FAILED — pytest exited {rc}"
-    return ToolResult(rc == 0, status + "\n" + compress_output(out, 2400), display=status + "\n" + out, mutated=False)
+    return ToolResult(passed, status + "\n" + compress_output(out, 2400), display=status + "\n" + out, mutated=False)
 
 
 def python_eval(a, ctx):
@@ -437,8 +471,10 @@ def _verification_label(verdicts) -> str:
     return "ACCEPTED (WEAK: no tests or contracts passed)"
 
 
-def _edit_result(r: dict, title: str) -> ToolResult:
+def _edit_result_text(r: dict, title: str) -> ToolResult:
     ran = " ".join(f"{v.name}={v.status}" for v in r["verdicts"])
+    if r.get("notes"):
+        ran += "\nnote: " + "\nnote: ".join(r["notes"])
     if r["ok"]:
         label = _verification_label(r["verdicts"])
         qualifier = "verified" if label == "VERIFIED" else "accepted with limited verification"
@@ -448,6 +484,17 @@ def _edit_result(r: dict, title: str) -> ToolResult:
     bad = [v for v in r["verdicts"] if v.failed]
     detail = "\n".join(f"[{v.name}] {v.summary}" + (f"\n{v.detail}" if v.detail else "") for v in bad)
     return ToolResult(False, f"REJECTED and rolled back. checks: {ran}\n{detail}", mutated=False)
+
+
+def _receipted(res: ToolResult, r: dict) -> ToolResult:
+    """Attach the structured workspace outcome so controllers never parse the result text."""
+    res.receipt = {"committed": bool(r.get("ok")) and res.ok, "files": list(r.get("files") or []),
+                   "verdicts": {v.name: v.status for v in r.get("verdicts") or []}}
+    return res
+
+
+def _edit_result(r: dict, title: str) -> ToolResult:
+    return _receipted(_edit_result_text(r, title), r)
 
 
 def edit(a, ctx):
@@ -493,11 +540,11 @@ def write_file(a, ctx):
 
 
 def list_dir(a, ctx):
-    root = ctx.ws.sb.path
+    root = Path(ctx.ws.sb.path).resolve()   # resolved once: entries below a resolved base must be relative to it
     base = (root / str(a.get("path", "."))).resolve()
-    if root.resolve() not in base.parents and base != root.resolve() or not base.is_dir():
+    if root not in base.parents and base != root or not base.is_dir():
         return ToolResult(False, f"{a.get('path', '.')} is not a directory inside the repository")
-    base_rel = base.relative_to(root.resolve()).as_posix()
+    base_rel = base.relative_to(root).as_posix()
     if is_sensitive_path(base_rel, ctx.ws.con.sensitive_excludes):
         return ToolResult(False, f"blocked sensitive path: {base_rel}", mutated=False)
     depth, lines = max(1, min(int(a.get("depth", 2)), 6)), []
@@ -547,7 +594,8 @@ def shell(a, ctx):
     broker = _input_broker(ctx, cmd)
     res = run_shell(cmd, cwd, timeout, env={"PYTHONPATH": str(cwd)},
                     on_line=(lambda l: ctx.emit("output", {"line": l})) if live else None,
-                    input_handler=lambda prompt: broker.resolve(prompt, source="shell command"))
+                    input_handler=lambda prompt: broker.resolve(prompt, source="shell command"),
+                    mode=where)
     ro = is_readonly(cmd, where)
     note, ok_all = "", res.rc == 0
     if not ro and where == "sandbox":
@@ -600,16 +648,32 @@ def recall_step(a, ctx):
             body = e["text"]
             freshness = f" [source status={ev.status(rec['ev'], ctx.ws.index)}]"
     head = f"# step {rec['n']}: {rec['tool']}({json.dumps(rec['args'], ensure_ascii=False)}) {'ok' if rec['ok'] else 'FAILED'}{freshness}\n"
-    pages = max(1, -(-len(body) // PAGE_CHARS))
+    # A page is never larger than what the model can see of one tool result, so a page is never clipped again.
+    page = recall_page_chars(getattr(ctx, "view_chars", 0), PAGE_CHARS)
+    bounds = _page_bounds(body, page)
+    pages = len(bounds)
     part = int(a.get("part", 0) or 0)
-    if pages == 1 or (part == 0 and len(body) <= PAGE_CHARS * 2):      # short enough: everything at once
-        return ToolResult(True, head + body)
+    if part < 0 or part > pages:
+        return ToolResult(False, f"step {rec['n']} output has only {pages} page(s) of up to {page} chars; use part=1..{pages}",
+                          mutated=False)
     part = max(1, part)
-    if part > pages:
-        return ToolResult(False, f"step {rec['n']} output has only {pages} page(s)")
-    chunk = body[(part - 1) * PAGE_CHARS: part * PAGE_CHARS]
-    nxt = f"\n[page {part} of {pages}; recall_step(n={rec['n']}, part={part + 1}) for the next page]" if part < pages else f"\n[page {part} of {pages}: end]"
-    return ToolResult(True, head + chunk + nxt)
+    lo, hi = bounds[part - 1]
+    chunk = body[lo:hi]
+    if pages == 1:
+        nxt = ""
+    elif part < pages:
+        nxt = f"\n[page {part} of {pages}; recall_step(n={rec['n']}, part={part + 1}) for the next page]"
+    else:
+        nxt = f"\n[page {part} of {pages}: end]"
+    reads = []
+    path = (rec.get("args") or {}).get("path") if rec["tool"] == "read_file" else None
+    if rec["tool"] == "read_symbol":
+        m = re.search(r"^# (\S+?):\d+-\d+ \[", body, re.MULTILINE)
+        path = m.group(1) if m else None
+    shown = shown_source_lines(rec["tool"], body, lo, hi) if rec["ok"] and path else None
+    if shown:
+        reads.append((str(path), shown[0], shown[1]))
+    return ToolResult(True, head + chunk + nxt, mutated=False, reads=reads)
 
 
 def tool_help(a, ctx):
@@ -771,6 +835,29 @@ def edit_notebook_cell(a, ctx):
     return edited
 
 
+def _settle_execution_changes(ctx, title: str, rc: int) -> tuple[str, bool, bool]:
+    """Roll back or adopt sandbox files an executed program left behind, as the shell tool does.
+
+    Returns (note, ok, mutated)."""
+    sb = ctx.ws.sb
+    if rc != 0:
+        changed = sb.changed_files()
+        if not changed:
+            return "", True, False
+        sb.reset()
+        return (f"\n[sandbox] program exited {rc}; {len(changed)} file change(s) were rolled back: "
+                f"{', '.join(changed[:8])}", True, True)
+    r = ctx.ws.adopt_changes(title)
+    if r["noop"]:
+        return "", True, False
+    if r["ok"]:
+        return (f"\n[sandbox] {len(r['files'])} file(s) changed by the program — "
+                f"{_verification_label(r['verdicts'])} and committed: {', '.join(r['files'])}\n{r['diff']}",
+                True, True)
+    bad = "; ".join(f"[{v.name}] {v.summary}" for v in r["verdicts"] if v.failed)
+    return f"\n[sandbox] the program's file changes FAILED verification and were rolled back: {bad}", False, True
+
+
 def execute_language(a, ctx):
     """Execute supported source through the sandbox shell and its configured isolation wrapper."""
     try:
@@ -818,14 +905,20 @@ def execute_language(a, ctx):
                 return ToolResult(False, f"NOT RUN - {reason}", mutated=False)
             built = run_shell(compile_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"})
             if built.rc != 0:
-                return ToolResult(False, f"[{language}] compile failed\n{built.output}", mutated=False)
-            broker = _input_broker(ctx, read_text(path))
-            result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"},
-                               input_handler=lambda prompt: broker.resolve(prompt, source=language))
-            iso = capability()
-            return ToolResult(result.rc == 0,
-                f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
-                mutated=False)
+                result = None
+            else:
+                broker = _input_broker(ctx, read_text(path))
+                result = run_shell(run_cmd, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"},
+                                   input_handler=lambda prompt: broker.resolve(prompt, source=language))
+        # The temporary build directory is gone here, so only the program's own files remain to settle.
+        note, settled_ok, mutated = _settle_execution_changes(
+            ctx, f"execute_language: {rel}", built.rc if result is None else result.rc)
+        if result is None:
+            return ToolResult(False, f"[{language}] compile failed\n{built.output}{note}", mutated=mutated)
+        iso = capability()
+        return ToolResult(result.rc == 0 and settled_ok,
+            f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}{note}\n[isolation] {iso.mode}: {iso.description}",
+            mutated=mutated)
     elif language == "matlab":
         octave, matlab = shutil.which("octave"), shutil.which("matlab")
         if octave:
@@ -845,10 +938,11 @@ def execute_language(a, ctx):
     broker = _input_broker(ctx, read_text(path))
     result = run_shell(command, root, timeout, env={"PYTHONDONTWRITEBYTECODE": "1"},
                        input_handler=lambda prompt: broker.resolve(prompt, source=language))
+    note, settled_ok, mutated = _settle_execution_changes(ctx, f"execute_language: {rel}", result.rc)
     iso = capability()
-    return ToolResult(result.rc == 0,
-        f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}\n[isolation] {iso.mode}: {iso.description}",
-        mutated=False)
+    return ToolResult(result.rc == 0 and settled_ok,
+        f"[{language}] exit {result.rc} · {result.secs:.1f}s\n{result.output}{note}\n[isolation] {iso.mode}: {iso.description}",
+        mutated=mutated)
 
 
 def execute_notebook_tool(a, ctx):

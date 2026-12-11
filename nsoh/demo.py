@@ -113,7 +113,6 @@ class DemoLLM:
             self.seen[task] = i + 1
             data = self._script(task, prompt, i)
         text = json.dumps(data, ensure_ascii=False)
-        t0 = time.time()
         for k in range(0, len(text), 4):
             if on_token:
                 on_token(text[k:k + 4])

@@ -31,15 +31,25 @@ class SpecReport:
         self.findings.append(Finding(sev, kind, msg))
 
 
-def _signature_params(index, sym):
+def _signature_params(index, sym, graph=None):
+    """Parameters of a call target. A class's constructor is resolved through its bases; None when it cannot be."""
     if sym.kind == "class":
         init = next((m for m in index.children(sym.id) if m.name == "__init__"), None)
-        return (init.params if init else sym.params)
+        if init is None and any("dataclass" in d for d in sym.decorators):   # generated __init__: own fields only
+            return None if sym.bases else sym.params
+        if init is None and graph is not None:
+            iid = graph._method_in_mro(sym.id, "__init__")
+            init = index.symbols.get(iid) if iid else None
+        if init is not None:
+            return init.params
+        return None if sym.bases else sym.params   # inherited from something unresolvable: do not guess
     return sym.params
 
 
-def _check_kwargs(rep, index, sym, call: ast.Call, where: str):
-    params = _signature_params(index, sym)
+def _check_kwargs(rep, index, sym, call: ast.Call, where: str, graph=None):
+    params = _signature_params(index, sym, graph)
+    if params is None:
+        return
     names = {p["name"] for p in params}
     if any(p["kind"] == "kwarg" for p in params):
         return
@@ -61,7 +71,6 @@ def check_snippet(code: str, index, graph: CodeGraph, rep: SpecReport, label: st
     local: dict[str, object] = {}
     for n in ast.walk(tree):
         if isinstance(n, ast.ImportFrom) and n.module:
-            top = n.module.split(".")[0]
             mod_file = graph.mod_file.get(n.module)
             if mod_file is None:
                 continue  # external or unknown package
@@ -75,12 +84,12 @@ def check_snippet(code: str, index, graph: CodeGraph, rep: SpecReport, label: st
         if not isinstance(n, ast.Call):
             continue
         if isinstance(n.func, ast.Name) and n.func.id in local:
-            _check_kwargs(rep, index, local[n.func.id], n, label)
+            _check_kwargs(rep, index, local[n.func.id], n, label, graph)
         elif isinstance(n.func, ast.Attribute):
             cands = [index.symbols[c] for c in graph.by_name.get(n.func.attr, [])
                      if index.symbols[c].kind == "method" and not index.symbols[c].is_test]
             if len(cands) == 1:
-                _check_kwargs(rep, index, cands[0], n, label)
+                _check_kwargs(rep, index, cands[0], n, label, graph)
 
 
 _TICK = re.compile(r"`([A-Za-z_][A-Za-z0-9_\.]{3,})`")

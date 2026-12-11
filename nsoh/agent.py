@@ -13,22 +13,29 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 
-from .apcm import ContextBudgetError, Policy, Section, Sufficiency, classify_task, fit_sections, manifest_block
+from .apcm import (ContextBudgetError, Policy, Section, Sufficiency, classify_task, fit_sections, manifest_block,
+                   shown_source_lines)
+from .config import reply_limit
 from .llm.client import extract_json, validate
 from .memory.manager import MemoryManager
 from .prompting import GRAPH_SCHEMA, build_system, tool_schema
 from .session import Session
 from .skills import SkillLibrary
 from .toolbook import ToolBook
-from .tools.registry import Registry, ToolContext, ToolResult
-from .util import clip, est_tokens
+from .tools.registry import Registry, ToolContext, ToolResult, page_bounds, recall_page_chars
+from .util import clip, est_tokens, run as run_cmd
 
 LONG_OUT = ("shell", "run_tests", "python_eval", "read_notebook")
+NO_REPLAY = {"ask_user", "git_log"}          # answers depend on the human / the real repository: never replay a cached result
+VIEW_FLOOR = 1400                            # smallest per-result view in the fullest history level (chars)
+FINISH_GATE_LIMIT = 2                        # consecutive finish-gate refusals before an answer is accepted as unverified
 RETRIEVAL_TOOLS = {
     "find_callers", "find_callees", "grep", "impact", "list_dir", "list_symbols",
     "overview", "reach", "read_file", "read_symbol", "read_notebook", "repo_map", "retrieve",
@@ -215,6 +222,7 @@ class AgentResult:
     steps: list = field(default_factory=list)
     patch: str = ""
     stopped: str = "final"
+    verification: str = ""           # "" = gate satisfied, "weak" = no test covers the change, "unverified" = gate overridden
 
 
 class AgentLoop:
@@ -233,6 +241,101 @@ class AgentLoop:
         self.policy = classify_task("")
         self.suff = Sufficiency(self.policy)
         self.state_v = 0
+        self.fence = secrets.token_hex(4)          # per-run tool-output delimiter token (see build_system)
+        self._view_cap = VIEW_FLOOR                # chars of one tool result shown in the fullest history level
+        self._est_ratio = 1.0                      # server-reported / estimated prompt tokens (>= 1 shrinks budgets)
+        self._last_manifest = None
+        self._ctx = None
+        self._attach_notes: list[str] = []
+
+    # ------------------------------------------------------------------ window / budgets
+    def _window(self) -> int:
+        """Planning window: the configured one, clamped to the model's maximum / loaded context when the client knows it."""
+        window = int(self.cfg.num_ctx)
+        sent = getattr(self.llm, "num_ctx", None)               # the window the client actually requests from the server
+        if isinstance(sent, int) and not isinstance(sent, bool) and sent > 0:
+            window = min(window, sent)
+        probe = getattr(self.llm, "window", None)
+        if callable(probe):
+            try:
+                known = probe()
+            except Exception:
+                known = None
+            if isinstance(known, int) and not isinstance(known, bool) and known > 0:
+                window = min(window, known)
+        return window
+
+    def _reply_tokens(self) -> int:
+        return reply_limit(self.cfg, self._window())
+
+    def _available(self) -> int:
+        """Estimated prompt tokens that fit: window minus the reply reserve, corrected by the observed estimate ratio."""
+        return int((self._window() - self._reply_tokens()) / max(1.0, self._est_ratio))
+
+    def _calibrate(self, stats, estimated: int):
+        """Compare the server-reported prompt size with our estimate; adjust the ratio and warn near the window."""
+        actual = getattr(stats, "prompt_tokens", None)
+        if not isinstance(actual, int) or isinstance(actual, bool) or actual <= 0 or estimated <= 0:
+            return
+        ratio = actual / estimated
+        self._est_ratio = max(0.5, min(3.0, 0.5 * self._est_ratio + 0.5 * ratio))
+        window = self._window()
+        if actual >= 0.9 * (window - self._reply_tokens()):
+            message = (f"the server counted {actual} prompt tokens (estimated {estimated}); that is close to the "
+                       f"{window}-token window, so later prompts are planned smaller")
+            self.on_event("context_warning", {"prompt_tokens": actual, "estimated": estimated, "window": window,
+                                              "message": message})
+            self.on_event("context", {"notes": [message]})          # rendered by the terminal UI
+
+    def _impacted_tests(self, files) -> list[str]:
+        idx, graph = self.ws.index, self.ws.graph
+        files = set(files)
+        ids = [sid for sid, s in idx.symbols.items() if s.file in files]
+        tests = list(graph.tests_for(ids)) if ids else []
+        for f in files:
+            mod = idx.symbols.get(f"{f}::<module>")
+            if mod is not None and getattr(mod, "is_test", False):
+                tests.append(f)
+        return list(dict.fromkeys(tests))
+
+    def _commit_files(self, r) -> list[str]:
+        files = list((getattr(r, "receipt", None) or {}).get("files") or [])
+        if files:
+            return files
+        rc, out = run_cmd(["git", "diff", "--name-only", "HEAD~1", "HEAD"], self.ws.sb.path, 30)
+        return [line.strip() for line in out.splitlines() if line.strip()] if rc == 0 else []
+
+    def _shown_reads(self, tool: str, r, text: str) -> list:
+        """Structured read ranges, limited to the lines the model actually sees of this result."""
+        reads = []
+        for path, first, last in getattr(r, "reads", None) or []:
+            if first is None or last is None or len(text) <= self._view_cap or tool not in ("read_file", "read_symbol"):
+                reads.append((path, first, last))
+                continue
+            shown = shown_source_lines(tool, text, 0, self._view_cap)
+            if shown:
+                reads.append((path, max(first, shown[0]), min(last, shown[1])))
+        return reads
+
+    def _normalize_reply(self, data) -> tuple[object, dict]:
+        """Run argument alias normalisation BEFORE schema validation, so a known alias is repaired, not rejected."""
+        if not isinstance(data, dict):
+            return data, {}
+        data, fixes = copy.deepcopy(data), {}
+        calls = [data.get("action")] + (list(data.get("also")) if isinstance(data.get("also"), list) else [])
+        for i, call in enumerate(calls):
+            if not isinstance(call, dict) or not isinstance(call.get("tool"), str) or not isinstance(call.get("args"), dict):
+                continue
+            spec = self.reg.tools.get(call["tool"])
+            if spec is None:
+                continue
+            try:
+                call["args"], notes = self.book.normalize(call["tool"], call["args"], spec, self.ws.sb.path)
+            except ValueError:
+                continue
+            if notes:
+                fixes[i] = notes
+        return data, fixes
 
     @property
     def got(self):
@@ -242,19 +345,35 @@ class AgentLoop:
     def _system(self, task: str = "") -> str:
         rules = list(self.ws.con.invariants) + list(self.ws.con.notes)
         mode = self.perms.mode if self.perms is not None else "ask"
-        return build_system(self.reg, mode, rules, self.policy if task else None, self.book, self.cfg.num_ctx)
+        return build_system(self.reg, mode, rules, self.policy if task else None, self.book, self._window(),
+                            gen_reserve=self._reply_tokens(), fence=self.fence)
 
-    @staticmethod
-    def _view(s: Step, limit: int) -> str:
+    def _view(self, s: Step, limit: int) -> str:
         o = s.obs
         if len(o) <= limit:
             return o
+        # recall_step pages are sized to the view; a page is never clipped again while it still fits the fullest view
+        if s.tool == "recall_step" and len(o) <= max(limit, self._view_cap):
+            return o
+        bounds = page_bounds(o, recall_page_chars(self._view_cap))
+
+        def part_at(offset: int) -> int:                         # the recall_step page that holds this offset
+            return next((k for k, (_, hi) in enumerate(bounds, 1) if hi > offset), len(bounds))
+
         if s.tool in LONG_OUT:                                   # errors/summaries live at the END of command output
             h = int(limit * 0.35)
-            return f"{o[:h]}\n…[{len(o) - limit} chars omitted from your view; full text: recall_step(n={s.n})]…\n{o[-(limit - h):]}"
-        return f"{o[:limit]}…[+{len(o) - limit} chars not shown; full text: recall_step(n={s.n})]"
+            part = part_at(h)
+            return (f"{o[:h]}\n…[{len(o) - limit} chars omitted from your view; the omitted part starts in "
+                    f"recall_step(n={s.n}, part={part})]…\n{o[-(limit - h):]}")
+        part = part_at(limit)
+        return f"{o[:limit]}…[+{len(o) - limit} chars not shown; continue with recall_step(n={s.n}, part={part})]"
 
-    def _history(self, steps: list[Step], full_last: int, keep: int, view: int = 1400) -> str:
+    def _fenced(self, s: Step, text: str) -> str:
+        """Tool output is data: wrap it so no line inside can pose as a harness section."""
+        text = text.replace(self.fence, "[fence]")
+        return f"<<<TOOL OUTPUT {self.fence} step {s.n}>>>\n{text}\n<<<END TOOL OUTPUT {self.fence}>>>"
+
+    def _history(self, steps: list[Step], full_last: int, keep: int, view: int = VIEW_FLOOR) -> str:
         out = []
         if len(steps) > keep:
             out.append(f"[{len(steps) - keep} earlier step(s) this turn omitted; recall_step(n) reads any of them in full]")
@@ -265,8 +384,9 @@ class AgentLoop:
                 out.append(f"… step {s.n}: {s.tool} {'ok' if s.ok else 'FAILED'}{tag}; full: recall_step(n={s.n})")
                 continue
             head = f"step {s.n}: {s.tool}({clip(json.dumps(s.args, ensure_ascii=False), 140)}) {'ok' if s.ok else 'FAILED'}{tag}"
-            out.append(head + ("\n" + self._view(s, view) if i >= len(steps) - full_last else
-                              f" -> {s.summary}" + (f"  [full: recall_step({s.n})]" if len(s.obs) > len(s.summary) + 40 else "")))
+            summary = s.summary.replace(self.fence, "[fence]")
+            out.append(head + ("\n" + self._fenced(s, self._view(s, view)) if i >= len(steps) - full_last else
+                              f" -> {summary}" + (f"  [full: recall_step({s.n})]" if len(s.obs) > len(s.summary) + 40 else "")))
         return "\n".join(out)
 
     def _retrieval_memory(self, steps: list[Step]) -> str:
@@ -298,7 +418,62 @@ class AgentLoop:
                 "Check this index before repeating a read/search. If details are omitted, use the listed "
                 "recall_step(n=...) instead of rerunning the same request.\n" + "\n".join(rows))
 
-    def _sections(self, task, editor, cards, steps, n, max_steps, note) -> list[Section]:
+    def _levels(self, budget: int) -> list[tuple[int, int, int]]:
+        """History levels (full steps, kept steps, view chars). The fullest view follows the budget left after the fixed
+        sections, never below the old fixed value."""
+        top = max(VIEW_FLOOR, int(budget * 3.4 * 0.5) // 2)
+        mid = max(VIEW_FLOOR, top // 3)
+        return [(2, 14, top), (2, 9, mid), (2, 9, VIEW_FLOOR), (1, 6, 1200), (1, 4, 900), (1, 3, 600), (0, 2, 300)]
+
+    def _editor_variants(self, editor: str) -> list[str]:
+        return [f"# EDITOR CONTEXT\n{clip(editor, m)}" for m in (3000, 1500, 700, 400)]
+
+    def _seed_shown_editor(self, editor: str, user: str):
+        """Mark attached/selected lines as read only if, and as far as, they were actually included in the prompt."""
+        if not editor:
+            return
+        variant = next((v for v in self._editor_variants(editor) if v in user), "")
+        shown = variant[len("# EDITOR CONTEXT\n"):] if variant else ""
+        head = re.compile(r"^(?:attached file: (?P<a>\S+) lines (?P<a1>\d+)-(?P<a2>\d+)"
+                          r"|active file: (?P<f>[^\n(]+?)(?: \([^\n]*\))?\nselected lines (?P<f1>\d+)-(?P<f2>\d+):)$", re.MULTILINE)
+        marks = list(head.finditer(editor))
+        for i, m in enumerate(marks):
+            path = (m.group("a") or m.group("f") or "").strip()
+            first = int(m.group("a1") or m.group("f1"))
+            stop = marks[i + 1].start() if i + 1 < len(marks) else len(editor)
+            body = editor[m.end() + 1:stop].split("\n") if m.end() < stop else []
+            body = body[:max(0, int(m.group("a2") or m.group("f2")) - first + 1)]    # the block declares its own length
+            prefix = editor[m.start():m.end()]
+            k = 0
+            for j in range(len(body), 0, -1):              # the longest complete prefix of the block that was shown
+                candidate = prefix + "\n" + "\n".join(body[:j])
+                if candidate in shown and (j == len(body) or candidate + "\n" in shown):
+                    k = j
+                    break
+            if k:
+                self.suff.mark_read(path, first, first + k - 1)
+            if k < len(body):
+                last = first + len(body) - 1
+                self._attach_notes.append(
+                    f"attachment {path}:{first}-{last} was not included (dropped to fit the window)" if not k else
+                    f"attachment {path}:{first}-{last} was cut to lines {first}-{first + k - 1} to fit the window")
+        # VS Code selections carry text, not line numbers: locate the selected text in the file.
+        sel = re.search(r"^active file: (?P<f>[^\n]+?)(?: \([^\n]*\))?\nselected text:\n(?P<t>.*?)(?=\ndiagnostic line |\Z)",
+                        editor, re.MULTILINE | re.DOTALL)
+        if sel and sel.group("t").strip() and ("selected text:\n" + sel.group("t")) not in shown:
+            self._attach_notes.append(f"the selection in {sel.group('f').strip()} was not fully included (dropped to fit the window)")
+        if sel and sel.group("t").strip() and ("selected text:\n" + sel.group("t")) in shown:
+            path = sel.group("f").strip()
+            try:
+                content = (self.ws.sb.path / path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return
+            pos = content.find(sel.group("t"))
+            if pos >= 0:
+                first = content.count("\n", 0, pos) + 1
+                self.suff.mark_read(path, first, first + sel.group("t").count("\n"))
+
+    def _sections(self, task, editor, cards, steps, n, max_steps, note, budget: int = 0) -> list[Section]:
         sess, got = self.session, self.got
         S: list[Section] = []
         S.append(Section("conversation", [sess.conversation_block(m) for m in (1400, 900, 400)] + [""], 4,
@@ -315,7 +490,7 @@ class AgentLoop:
             S.append(Section("recipes", [self.skills.block(task, self.policy.name, 600), ""], 2, labels=["", "proven recipes not shown"]))
         S.append(Section("task", [f"# TASK\n{task}"], 10, essential=True))
         if editor:
-            S.append(Section("editor", [f"# EDITOR CONTEXT\n{clip(editor, m)}" for m in (3000, 1500, 700, 400)], 6,
+            S.append(Section("editor", self._editor_variants(editor), 6,
                              labels=["", "editor context shortened", "editor context shortened", "editor context cut to its first 400 chars"]))
         S.append(Section("status", [self.suff.block(), self.suff.compact_block()], 8, essential=True,
                          labels=["", "compact evidence status; detailed status omitted"]))
@@ -334,7 +509,7 @@ class AgentLoop:
                              labels=["", "some retrieval receipts omitted; use recall_step(n=...) for details",
                                      "retrieval receipts not shown; use recall_step(n=...)"]))
         if steps:
-            lv = [(2, 14, 1400), (2, 9, 1400), (1, 6, 1200), (1, 4, 900), (1, 3, 600), (0, 2, 300)]
+            lv = self._levels(budget)
             # The manifest is the last-resort recovery path when APCM removes history.
             # Give the model executable, concrete selectors rather than the ambiguous
             # prose "recall_step n"; preserve the omitted-content marker as well.
@@ -347,6 +522,7 @@ class AgentLoop:
             ]
             history_variants.append("# HISTORY (compact)\n" + self._history(steps, 0, 2, 0) + "\n" + latest_recovery)
             history_labels = ["", f"older steps summarized; {history_recovery}",
+                              f"older steps summarized; {history_recovery}",
                               f"older steps summarized; {history_recovery}",
                               f"only newest steps shown in full; {history_recovery}",
                               f"only newest steps shown in full; {history_recovery}",
@@ -368,8 +544,7 @@ class AgentLoop:
     def _fit(self, system, task, editor, cards, steps, n, max_steps, note) -> str:
         """Fit both prompt messages under the estimated context limit or fail before calling the model."""
         footer = (f"# NOTE\n{note}\n\n" if note else "") + f"Step {n} of {max_steps}. Reply with the JSON object."
-        available = self.cfg.num_ctx - self.cfg.gen_reserve
-        sections = self._sections(task, editor, cards, steps, n, max_steps, note)
+        available = self._available()
         base_tokens = est_tokens(system)
         footer_tokens = est_tokens(footer)
         budget = available - est_tokens(system + "\n\n" + footer) - 2
@@ -378,12 +553,17 @@ class AgentLoop:
                 "mandatory context cannot fit: no prompt budget remains "
                 f"(available={available}, system≈{base_tokens}, footer≈{footer_tokens}, note_chars={len(note)})"
             )
+        self._view_cap = self._levels(budget)[0][2]
+        if self._ctx is not None:
+            self._ctx.view_chars = self._view_cap
+        sections = self._sections(task, editor, cards, steps, n, max_steps, note, budget)
         for _ in range(32):
             text, notes = fit_sections(sections, budget, self.ORDER)
             man = manifest_block(notes, budget_tokens=max(0, budget - est_tokens(text)))
             user = "\n\n".join(x for x in (text, man, footer) if x)
             if est_tokens(system + "\n\n" + user) <= available:
                 self._last_manifest = notes
+                self._seed_shown_editor(editor, user)
                 return user
             budget -= 1
         raise ContextBudgetError("mandatory context cannot fit after accounting for the complete system and user prompts")
@@ -395,17 +575,42 @@ class AgentLoop:
         if self.perms is not None and self.perms.mode == "plan":
             return ""
         root = self.ws.sb.path
+
+        def rel(value) -> str:
+            p = str(value or "").strip().replace("\\", "/")
+            while p.startswith("./"):                        # remove only an exact leading "./" (keeps .github/...)
+                p = p[2:]
+            return p
+
         if tool == "edit":
-            files = [str(e.get("file", "")).strip().replace("\\", "/").lstrip("./") for e in (args.get("edits") or []) if isinstance(e, dict)]
+            pairs = [(rel(e.get("file", "")), e.get("search")) for e in (args.get("edits") or []) if isinstance(e, dict)]
         else:
-            files = [str(args.get("path", "")).strip().replace("\\", "/").lstrip("./")]
-        files = [f for f in dict.fromkeys(files) if f and (root / f).is_file()]
+            pairs = [(rel(args.get("path", "")), None)]
+        pairs = [(f, s) for f, s in pairs if f and (root / f).is_file()]
+        files = list(dict.fromkeys(f for f, _ in pairs))
         un = self.suff.unread(files)
-        if not un:
-            return ""
-        return (f"READ FIRST: you have not read {', '.join(un)} in this session, so the text you want to replace would be a guess. "
-                f"Call read_symbol(symbol=<the function/class you will change>) or read_file(path=\"{un[0]}\", start=1, end=120), "
-                f"then repeat the edit with `search` copied exactly from that result.")
+        if un:
+            return (f"READ FIRST: you have not read {', '.join(un)} in this session, so the text you want to replace would be a guess. "
+                    f"Call read_symbol(symbol=<the function/class you will change>) or read_file(path=\"{un[0]}\", start=1, end=120), "
+                    f"then repeat the edit with `search` copied exactly from that result.")
+        for f, search in pairs:                              # the edit location must overlap lines actually shown
+            if not isinstance(search, str) or not search.strip():
+                continue
+            try:
+                content = (root / f).read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+            except OSError:
+                continue
+            pos = content.find(search.replace("\r\n", "\n"))
+            if pos < 0:
+                continue                                     # the edit tool reports a missing search text itself
+            first = content.count("\n", 0, pos) + 1
+            last = first + search.strip("\n").count("\n")
+            if self.suff.unread_at(f, first, last):
+                shown = ", ".join(f"{a}-{b}" if b < 10 ** 8 else "all" for a, b in self.suff.ranges.get(f, [])) or "none"
+                return (f"READ FIRST: the text you want to replace is at {f} lines {first}-{last}, but you were only shown "
+                        f"lines {shown} of that file. Call read_file(path=\"{f}\", start={max(1, first - 10)}, end={last + 10}) "
+                        f"or read_symbol on the enclosing function, then repeat the edit with `search` copied from that result.")
+        return ""
 
     # ------------------------------------------------------------------ run
     def run(self, task: str, max_steps: int | None = None, editor: str = "") -> AgentResult:
@@ -417,20 +622,23 @@ class AgentLoop:
         t_start, commits_before = time.time(), len(self.ws.commits)
         self.mem.ledger.invalidate(self.ws.index, self.ws.graph)
         ctx = ToolContext(self.ws, self.mem, cfg, self.llm, got, self.perms, sess, self.ask_user, emit)
+        self._ctx = ctx
         self.policy = classify_task(task)
         if self.perms is not None and self.perms.mode == "plan":
             self.policy = Policy(self.policy.name + "+plan", True, ("map", "read"),
                                  "Read-only planning: inspect the target and return an actionable plan without changing files.")
         self.suff = Sufficiency(self.policy)
-        self.suff.seed(editor)                                    # attached/active files were shown to the model in full
+        self.suff.impacted = self._impacted_tests
+        # Attached/active files count as read only after prompt fitting, for the lines actually included (see _fit).
         emit("task_plan", {"task": task, "items": self.suff.plan()})
         system = self._system(task)
         steps: list[Step] = []
         cards = ""
 
-        def finish(answer: str, ok: bool, stopped: str) -> AgentResult:
+        def finish(answer: str, ok: bool, stopped: str, verification: str = "") -> AgentResult:
             sess.end_turn(answer, stopped, time.time() - t_start, list(self.ws.commits[commits_before:]))
             self.mem.ledger.save()
+            self.book.mark(sess.id, turn=turn["n"])               # recipe distillation for this turn happens live (below)
             self.book.save()
             if self.skills is not None and ok and stopped == "final":
                 try:
@@ -440,7 +648,7 @@ class AgentLoop:
                         emit("skill", {"recipe": sk["recipe"], "wins": sk["wins"]})
                 except Exception:
                     pass
-            return AgentResult(answer, ok, steps, self.ws.patch() if (self.ws.commits or not ok) else "", stopped)
+            return AgentResult(answer, ok, steps, self.ws.patch() if (self.ws.commits or not ok) else "", stopped, verification)
 
         if self.use_rag:
             try:
@@ -452,7 +660,9 @@ class AgentLoop:
                 emit("interrupted", {})
                 return finish("Interrupted by you before the agent started.", False, "interrupted")
         seen: dict[tuple, tuple] = {}
-        repeats = invalid = unreachable = turn_i = 0
+        attach_told: set[str] = set()
+        self._attach_notes = []
+        repeats = invalid = unreachable = turn_i = gate_refusals = 0
         temp, note = 0.2, ""
         try:
             while True:
@@ -471,50 +681,80 @@ class AgentLoop:
                     emit("context_error", {"error": str(exc)})
                     return finish(f"Cannot proceed safely: {exc}", False, "context-overflow")
                 msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-                emit("thinking", {"turn": turn_i, "limit": limit, "prompt_tokens": est_tokens(system) + est_tokens(user)})
+                estimated = est_tokens(system) + est_tokens(user)
+                emit("thinking", {"turn": turn_i, "limit": limit, "prompt_tokens": estimated})
+                if self._attach_notes:                      # tell the user, not only the model, that an attachment was dropped
+                    fresh = [x for x in dict.fromkeys(self._attach_notes) if x not in attach_told]
+                    attach_told.update(fresh)
+                    self._attach_notes = []
+                    if fresh:
+                        emit("context", {"notes": fresh})
                 if self._last_manifest and turn_i == 1 or (self._last_manifest and self._last_manifest != getattr(self, "_shown_manifest", None)):
                     emit("context", {"notes": self._last_manifest})
                     self._shown_manifest = list(self._last_manifest)
-                res = self.llm.chat(msgs, schema=self.schema, temperature=temp, purpose="agent",
+                reply_tokens = self._reply_tokens()
+                res = self.llm.chat(msgs, schema=self.schema, temperature=temp, max_tokens=reply_tokens, purpose="agent",
                                     on_token=lambda t: emit("token", {"text": t}))
+                self._calibrate(getattr(res, "stats", None), estimated)
+                kind = getattr(res, "kind", "") or ""
+                pre_fixes: dict = {}
+                if not res.ok and kind == "schema" and isinstance(res.data, dict):
+                    res.ok, res.error = True, ""                 # re-checked below, after alias normalisation
                 if res.ok:
                     try:
                         if res.data is None:
                             if not isinstance(res.text, str):
                                 raise ValueError("response text must be a string")
                             res.data = extract_json(res.text)
+                        res.data, pre_fixes = self._normalize_reply(res.data)
                         errors = validate(res.data, self.schema)
                     except (ValueError, RecursionError) as exc:
-                        res.ok, res.error = False, f"invalid model response: {exc}"
+                        res.ok, res.error, kind = False, f"invalid model response: {exc}", "parse"
                     else:
                         if errors:
-                            res.ok, res.error = False, "agent response failed schema validation: " + "; ".join(errors[:3])
+                            res.ok, kind = False, "schema"
+                            res.error = "agent response failed schema validation: " + "; ".join(errors[:3])
                 if not res.ok:
                     turn_i -= 1                                   # a bad reply does not eat the step budget
-                    if self.strict and res.error.startswith("ollama:") and ("HTTP Error 4" in res.error or "HTTP Error 5" in res.error):
+                    error = str(res.error or "")
+                    status = getattr(res, "http_status", None)
+                    legacy_http = not kind and error.startswith("ollama:") and ("HTTP Error 4" in error or "HTTP Error 5" in error)
+                    if self.strict and ((kind == "http" and status == 400 and re.search(r"format|grammar|schema", error, re.I))
+                                        or legacy_http):
                         # the server rejected the per-tool schema (older Ollama / llama.cpp grammar limits): degrade, do not die
                         self.strict, self.schema = False, tool_schema(self.reg, cfg.max_also, False)
-                        emit("schema_fallback", {"error": res.error})
+                        emit("schema_fallback", {"error": error})
                         continue
-                    if res.error.startswith("ollama:"):
+                    if kind in ("transport", "http", "server") or (not kind and error.startswith("ollama:")):
+                        # Server/transport failures are not the model's fault: their own counter, never "invalid".
                         unreachable += 1
                         if unreachable >= 2:
-                            return finish(f"The model server is unreachable ({res.error}). Is Ollama running?", False, "model-unreachable")
+                            if kind == "transport" or not kind:
+                                return finish(f"The model server is unreachable ({error}). Is Ollama running?", False, "model-unreachable")
+                            return finish(f"The model server returned an error twice in a row: {error}", False, "model-error")
                     else:
                         invalid += 1
                     # Formatting/schema failures are not improved by injecting sampling randomness.
                     # Keep the agent's low deterministic temperature and provide actionable diagnostics.
                     temp = 0.2
-                    detail = res.error[:500]
-                    note = (
-                        "RESPONSE RECOVERY: Your previous response was rejected by the harness. "
-                        f"Failure: {detail}. Return a fresh complete response matching the system JSON contract. "
-                        "Do not continue the previous response, emit prose, markdown fences, or code. "
-                        "Required top-level keys are thought and action; graph and also are optional."
-                    )
+                    detail = error[:500]
+                    if kind == "truncated":
+                        note = (
+                            f"REPLY TRUNCATED: your previous reply hit the {reply_tokens}-token reply limit and was cut off, "
+                            "so it was not executed. Do not repeat it. Make the next reply shorter: split a large write into "
+                            "several smaller `edit` calls (one function or block per call), keep `thought` to one sentence, "
+                            "and return a complete JSON object."
+                        )
+                    else:
+                        note = (
+                            "RESPONSE RECOVERY: Your previous response was rejected by the harness. "
+                            f"Failure: {detail}. Return a fresh complete response matching the system JSON contract. "
+                            "Do not continue the previous response, emit prose, markdown fences, or code. "
+                            "Required top-level keys are thought and action; graph and also are optional."
+                        )
                     raw = res.text if isinstance(res.text, str) else ""
                     emit("invalid", {
-                        "n": turn_i + 1, "error": res.error, "count": invalid,
+                        "n": turn_i + 1, "error": error, "count": invalid, "kind": kind,
                         "raw_response": raw[:4000], "raw_truncated": len(raw) > 4000,
                         "response_meta": getattr(res, "response_meta", {}) or {},
                         "temperature": temp,
@@ -534,35 +774,54 @@ class AgentLoop:
                 if tool == "final":
                     ans = str(args.get("answer") or thought) if isinstance(args, dict) else thought
                     gate = (self.suff.finish_gate() if not (self.perms is not None and self.perms.mode == "plan") else "")
-                    if gate:                                       # deterministic plan gate: never bypass missing work
+                    if gate and gate_refusals < FINISH_GATE_LIMIT:  # deterministic plan gate
+                        gate_refusals += 1
                         note = gate
                         emit("gate", {"message": gate})
                         continue
+                    if gate:
+                        # Refused twice already: accept the answer, but say plainly that it is not verified.
+                        emit("gate_override", {"message": gate, "refusals": gate_refusals})
+                        ans = f"{ans}\n\n[NOT VERIFIED: the harness accepted this answer after {gate_refusals} refusals; {gate}]"
+                        emit("final", {"answer": ans})
+                        return finish(ans, True, "final-unverified", "unverified")
+                    verification = ""
+                    if self.suff.weak:
+                        verification = "weak"
+                        ans = f"{ans}\n\n[WEAKLY VERIFIED: no existing test covers the changed files ({', '.join(sorted(self.suff.pending))})]"
                     emit("final", {"answer": ans})
-                    return finish(ans, True, "final")
+                    return finish(ans, True, "final", verification)
+                gate_refusals = 0
                 calls = [(tool, args, False)] + [(str(c.get("tool")), c.get("args") or {}, True) for c in (d.get("also") or [])[:cfg.max_also]]
                 skipped = []
+                runnable = []
                 for idx, (tool, args, is_also) in enumerate(calls):
-                    argument_error = ""
-                    if not isinstance(args, dict):
-                        argument_error, args = "tool arguments must be an object", {}
                     spec = self.reg.tools.get(tool)
                     if is_also and (spec is None or not spec.readonly or spec.local_only):
                         skipped.append(tool)
                         continue
+                    runnable.append((idx, tool, args, is_also))
+                for pos, (idx, tool, args, is_also) in enumerate(runnable):
+                    argument_error = ""
+                    if not isinstance(args, dict):
+                        argument_error, args = "tool arguments must be an object", {}
+                    spec = self.reg.tools.get(tool)
                     try:
                         args, fixes = self.book.normalize(tool, args, spec, self.ws.sb.path)
                     except ValueError as exc:
                         argument_error, fixes = str(exc), []
+                    fixes = list(pre_fixes.get(idx, [])) + list(fixes)
                     n = sess.step_no + 1
                     emit("action", {"n": n, "tool": tool, "args": args, "also": is_also, "thought": thought if idx == 0 else ""})
                     t0 = time.time()
+                    replayable = tool not in NO_REPLAY and not (tool == "shell" and args.get("where") == "repo")
                     sig = (tool, json.dumps(args, sort_keys=True, default=str), self.state_v)
                     cached = 0
                     ev = ""
-                    if sig in seen:
+                    prefix = ("[args fixed: " + "; ".join(fixes) + "]\n") if fixes else ""
+                    if replayable and sig in seen:
                         repeats += 1
-                        k, p_ok, p_obs, p_disp = seen[sig]
+                        k, p_ok, p_obs, p_disp, p_reads = seen[sig]
                         if repeats >= cfg.loop_limit:
                             return finish(f"Stopped: {repeats} consecutive repeats of calls that changed nothing. The agent was going in circles; rephrase the task or give it a hint.", False, "loop")
                         r_ok = p_ok
@@ -573,6 +832,8 @@ class AgentLoop:
                                f"already ran at step {k}; nothing has changed since. "
                                f"replaying its cached result (no tool rerun).\n"
                                f"{p_obs}")
+                        for path, first, last in p_reads:      # the replayed result is shown again: keep the gate's record in step
+                            self.suff.mark_read(path, first, last)
                         disp, cached = p_disp, k
                         note = (f"DUPLICATE RECOVERY: {tool} with these exact arguments already ran at step {k}. "
                                 "Its cached result is included in the latest tool observation above. Read and use "
@@ -582,8 +843,16 @@ class AgentLoop:
                         streamed = False
                         emit("nudge", {"n": n, "repeats": repeats, "of": k, "replayed": True})
                     else:
-                        repeats = 0
                         blocked = self._gate(tool, args)
+                        if blocked:
+                            # A refused call made no progress: it counts toward the loop limit like a repeat.
+                            repeats += 1
+                            if repeats >= cfg.loop_limit:
+                                return finish(f"Stopped: {repeats} consecutive calls made no progress (the last was refused: "
+                                              f"{blocked[:160]}).", False, "loop")
+                        else:
+                            repeats = 0
+                        commits_at = len(self.ws.commits)
                         if blocked:
                             r = ToolResult(False, blocked, mutated=False)
                             emit("gate", {"message": blocked})
@@ -592,8 +861,11 @@ class AgentLoop:
                         else:
                             r = self.reg.call(tool, args, ctx)
                         r_ok, obs, disp, streamed = r.ok, r.output, r.display, r.streamed
+                        committed = len(self.ws.commits) > commits_at
                         mutated = r.mutated if r.mutated is not None else bool(spec and not spec.readonly)
-                        if mutated:
+                        # Only a call that actually changed something advances the state: identical failures repeat.
+                        changed = committed or (mutated and (r_ok or (tool == "shell" and args.get("where") == "repo")))
+                        if changed:
                             self.state_v += 1
                             self.mem.ledger.invalidate(self.ws.index, self.ws.graph)
                         sha = lambda files: {f: self.ws.index.files[f].sha for f in files if f in self.ws.index.files}
@@ -602,27 +874,30 @@ class AgentLoop:
                         for subj, verb, obj, files, *ids in r.relations:
                             self.mem.ledger.add(f"{subj} {verb} {obj}", f"step {n} {tool}", sha(files), "relation",
                                                 {"a": ids[0][0], "b": ids[0][1]} if ids else None)
-                        if not blocked:                            # a refusal is not a result: the same call may be right after reading
-                            seen[sig] = (n, r_ok, obs, disp)
+                        reads = self._shown_reads(tool, r, prefix + obs) if r_ok else []
+                        if not blocked and replayable:             # a refusal is not a result: the same call may be right after reading
+                            seen[sig] = (n, r_ok, obs, disp, reads)
                         self.book.record(tool, args, r_ok, obs)
-                        self.suff.note(tool, args, r_ok, obs, mutated=mutated)
+                        self.suff.note(tool, args, r_ok, obs, mutated=mutated, committed=committed,
+                                       files=self._commit_files(r) if committed else [], reads=reads,
+                                       receipt=getattr(r, "receipt", None) or {})
                         emit("task_progress", {"items": self.suff.plan()})
                         try:                                       # the COMPLETE output, immutable, addressable by id
                             files = {f: sha1v for f, sha1v in sha([m for _, fs in r.facts for m in fs]).items()}
                             ev = self.ws.evidence.put("step", f"session {sess.id} step {n} {tool}", disp if disp is not None else obs, files)
                         except Exception:
                             ev = ""
-                    if fixes:
-                        obs = "[args fixed: " + "; ".join(fixes) + "]\n" + obs
+                    obs = prefix + obs
                     if idx == 0 and graph_errs:
                         obs += "\n[graph] " + "; ".join(graph_errs[:3])
+                    if skipped and pos == len(runnable) - 1:       # before the step is saved, so the note persists
+                        obs += f"\n[also] skipped {skipped}: only read-only calls can be batched with `also`."
                     st = Step(n, thought if idx == 0 else "", tool, args, r_ok, obs, time.time() - t0, res.stats if idx == 0 else None,
                               turn["n"], disp, streamed, is_also, cached, ev)
                     steps.append(st)
                     sess.record_step(st)
+                    self.book.mark(sess.id, step=n)                 # recorded live: `nsoh learn` must not count it again
                     emit("step", {"step": st})
-                if skipped:
-                    steps[-1].obs += f"\n[also] skipped {skipped}: only read-only calls can be batched with `also`." if steps else ""
         except KeyboardInterrupt:
             emit("interrupted", {})
             return finish("Interrupted by you. The session is saved; the work so far (graph, facts, steps) is kept.", False, "interrupted")

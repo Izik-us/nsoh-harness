@@ -7,7 +7,6 @@ import importlib.util
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +23,8 @@ def parse_notebook(path: Path, text: str) -> AdapterResult:
         doc = json.loads(text)
     except json.JSONDecodeError as exc:
         return AdapterResult(False, diagnostics=[f"line {exc.lineno}: {exc.msg}"])
+    except RecursionError:
+        return AdapterResult(False, diagnostics=["invalid notebook: JSON is nested too deeply"])
     if (not isinstance(doc, dict) or doc.get("nbformat") != 4
             or not isinstance(doc.get("nbformat_minor"), int)
             or isinstance(doc.get("nbformat_minor"), bool)
@@ -35,7 +36,8 @@ def parse_notebook(path: Path, text: str) -> AdapterResult:
     summary = []
     seen_ids: set[str] = set()
     for index, cell in enumerate(doc["cells"]):
-        if not isinstance(cell, dict) or cell.get("cell_type") not in {"code", "markdown", "raw"}:
+        if (not isinstance(cell, dict) or not isinstance(cell.get("cell_type"), str)
+                or cell["cell_type"] not in {"code", "markdown", "raw"}):
             return AdapterResult(False, diagnostics=[f"invalid cell {index}: unsupported or missing cell_type"])
         if not isinstance(cell.get("metadata"), dict):
             return AdapterResult(False, diagnostics=[f"invalid cell {index}: metadata must be an object"])
@@ -72,8 +74,77 @@ def parse_notebook(path: Path, text: str) -> AdapterResult:
 
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _sha256(text: str) -> str:
+    """Fingerprint of cell text; lone surrogates (valid in JSON escapes) must not raise."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _detect_style(text: str) -> dict:
+    """How an existing notebook file is formatted, so an edit can write it back the same way."""
+    body = text.lstrip("﻿")
+    m = re.match(r"\{\r?\n([ \t]*)\S", body)
+    if m:
+        indent = m.group(1)
+        indent = len(indent) if indent and set(indent) == {" "} else (indent or 0)
+        separators = None
+    else:
+        indent = None
+        separators = (",", ":") if re.search(r'"\s*:\S', body) and '": ' not in body else None
+    escaped = (all(ord(ch) < 128 for ch in body)
+               and re.search(r"\\u(?:00[89a-fA-F]|0[1-9a-fA-F]|[1-9a-fA-F])", body) is not None)
+    list_source = None
+    try:
+        doc = json.loads(text)
+    except (ValueError, TypeError):
+        doc = None
+    cells = doc.get("cells") if isinstance(doc, dict) else None
+    if isinstance(cells, list):
+        forms = [isinstance(c.get("source"), list) for c in cells if isinstance(c, dict) and "source" in c]
+        if forms:
+            list_source = sum(forms) * 2 >= len(forms)
+    return {"indent": indent, "separators": separators, "ensure_ascii": escaped,
+            "trailing_newline": body.endswith("\n"), "list_source": bool(list_source),
+            "sort_keys": isinstance(doc, dict) and _keys_sorted(doc)}
+
+
+def _keys_sorted(value) -> bool:
+    if isinstance(value, dict):
+        keys = list(value)
+        return keys == sorted(keys) and all(_keys_sorted(v) for v in value.values())
+    if isinstance(value, list):
+        return all(_keys_sorted(v) for v in value)
+    return True
+
+
+_DEFAULT_STYLE = {"indent": 1, "separators": None, "ensure_ascii": False, "trailing_newline": True,
+                  "list_source": False, "sort_keys": False}
+
+
+def _split_source(source: str) -> list[str]:
+    """nbformat's multiline list form: every element but the last ends with a newline."""
+    return re.findall(r"[^\n]*\n|[^\n]+$", source)
+
+
+def _dump(document: dict, style: dict) -> str:
+    rendered = json.dumps(document, ensure_ascii=style["ensure_ascii"], indent=style["indent"],
+                          separators=style["separators"], sort_keys=style["sort_keys"])
+    if _SURROGATE.search(rendered):
+        # Lone surrogates can only sit inside string literals; keep them as JSON escapes so the file stays valid
+        # UTF-8 and the cell text round-trips instead of becoming U+FFFD on write.
+        rendered = _SURROGATE.sub(lambda m: "\\u%04x" % ord(m.group()), rendered)
+    return rendered + ("\n" if style["trailing_newline"] else "")
+
+
+def _supports_cell_ids(document: dict) -> bool:
+    minor = document.get("nbformat_minor")
+    return document.get("nbformat", 4) > 4 or (isinstance(minor, int) and minor >= 5)
+
+
 def _new_cell(cell_type: str, source: str, metadata: dict | None = None,
-              used_ids: set[str] | None = None) -> dict:
+              used_ids: set[str] | None = None, with_id: bool = True) -> dict:
     """Construct one clean nbformat cell; code cells start without stale outputs."""
     if cell_type not in {"code", "markdown", "raw"}:
         raise ValueError("cell_type must be code, markdown, or raw")
@@ -93,15 +164,17 @@ def _new_cell(cell_type: str, source: str, metadata: dict | None = None,
         "metadata": deepcopy(metadata),
         "source": source,
     }
+    if not with_id:
+        del cell["id"]
     if cell_type == "code":
         cell["execution_count"] = None
         cell["outputs"] = []
     return cell
 
 
-def _validated_document(path: Path, document: dict) -> AdapterResult:
+def _validated_document(path: Path, document: dict, style: dict | None = None) -> AdapterResult:
     try:
-        rendered = json.dumps(document, ensure_ascii=False, indent=1) + "\n"
+        rendered = _dump(document, style or _DEFAULT_STYLE)
     except (TypeError, ValueError) as exc:
         return AdapterResult(False, diagnostics=[f"cannot serialize notebook: {exc}"])
     checked = parse_notebook(path, rendered)
@@ -171,12 +244,16 @@ def insert_notebook_cell(path: Path, text: str, cell_type: str, source: str,
     if position < 0 or position > len(cells):
         return AdapterResult(False, diagnostics=[f"position out of range: expected 0-{len(cells)}, got {position}"])
     used_ids = {cell["id"] for cell in cells if isinstance(cell.get("id"), str)}
+    style = _detect_style(text)
     try:
-        new_cell = _new_cell(cell_type, source, metadata, used_ids)
+        # Cell ids exist from nbformat 4.5; adding one to an older notebook makes it invalid.
+        new_cell = _new_cell(cell_type, source, metadata, used_ids, with_id=_supports_cell_ids(document))
     except ValueError as exc:
         return AdapterResult(False, diagnostics=[str(exc)])
+    if style["list_source"]:
+        new_cell["source"] = _split_source(source)
     cells.insert(position, new_cell)
-    return _validated_document(Path(path), document)
+    return _validated_document(Path(path), document, style)
 
 
 def _cell_source(cell: dict) -> str:
@@ -280,7 +357,7 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
                 "index": index,
                 "id": cell.get("id") if isinstance(cell.get("id"), str)
                       and id_counts.get(cell.get("id")) == 1 else None,
-                "source_sha256": hashlib.sha256(_cell_source(cell).encode("utf-8")).hexdigest(),
+                "source_sha256": _sha256(_cell_source(cell)),
             })
     return AdapterResult(True, output="\n".join(rows), data={
         "indices": selected, "total_cells": len(cells), "cell_refs": cell_refs,
@@ -331,7 +408,7 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
         if (not isinstance(expected_source_sha256, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", expected_source_sha256)):
             return AdapterResult(False, diagnostics=["expected_source_sha256 must be a lowercase SHA-256 digest"])
-        actual_digest = hashlib.sha256(current.encode("utf-8")).hexdigest()
+        actual_digest = _sha256(current)
         if actual_digest != expected_source_sha256:
             return AdapterResult(False, diagnostics=[
                 f"stale notebook cell {target}: the current cell source fingerprint does not match the read receipt; re-read this cell before editing"
@@ -341,14 +418,15 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
             f"stale notebook cell {target}: cell source changed since it was read; re-read this cell before editing"
         ])
     cell = doc["cells"][target]
-    cell["source"] = source
+    # Keep the cell's own source form (nbformat list of lines, or one string).
+    cell["source"] = _split_source(source) if isinstance(cell.get("source"), list) else source
     # A code edit invalidates its previous execution state. Keep all other
     # cell metadata and notebook-level metadata intact.
     if cell.get("cell_type") == "code":
         cell["execution_count"] = None
         cell["outputs"] = []
     try:
-        rendered = json.dumps(doc, ensure_ascii=False, indent=1)
+        rendered = _dump(doc, _detect_style(text))
     except (TypeError, ValueError) as exc:
         return AdapterResult(False, diagnostics=[f"cannot serialize notebook: {exc}"])
     return AdapterResult(True, data=rendered)
@@ -364,7 +442,9 @@ def _notebook_input_bootstrap(input_values: list[str]) -> str:
     on every cell; a ``pre_run_cell`` event and the plain ``builtins.input`` assignment are belt and braces for other
     IPython front ends and for running this bootstrap outside a kernel.
     """
-    encoded = json.dumps(input_values, ensure_ascii=True)
+    # A Python literal, not JSON: JSON escapes characters outside the basic plane as surrogate pairs, which Python
+    # source reads back as two lone surrogates. ascii() uses \U0001xxxx escapes that round-trip exactly.
+    encoded = ascii([str(value) for value in input_values])
     return (
         "import builtins as __nsoh_builtins\n"
         f"__nsoh_input_values = {encoded}\n"
@@ -441,35 +521,125 @@ def _execute_notebook_live(path: Path, cwd: Path, timeout: int, input_handler, o
                         task.cancel()
                 await asyncio.gather(iopub_task, stdin_task, return_exceptions=True)
 
+    # Secret (password) answers must never come back in results; ordinary answers are part of the run's output.
+    secrets: list[str] = []
+    user_handler = input_handler
+
+    def input_handler(prompt, secret=False):
+        answer = user_handler(prompt, secret=secret)
+        if secret and answer is not None:
+            secrets.append(str(answer))
+        return answer
+
+    # The kernel runs in the notebook's own directory so relative data paths and sibling imports work.
+    kernel_dir = str(path.parent)
     try:
         notebook = nbformat.read(path, as_version=4)
         client = InteractiveNotebookClient(
             notebook, timeout=max(1, min(timeout, 3600)),
-            resources={"metadata": {"path": str(cwd)}}, allow_errors=False,
+            resources={"metadata": {"path": kernel_dir}}, allow_errors=False,
         )
-        executed = client.execute(cwd=str(cwd))
-        rendered = nbformat.writes(executed).encode("utf-8")
-        return AdapterResult(True, "PASSED - notebook executed with live input support",
-                             data=rendered[:output_limit])
+        executed = client.execute(cwd=kernel_dir)
+        document = json.loads(nbformat.writes(executed))
+        summary = _redact(_summarize_outputs(document), secrets)
+        return AdapterResult(True, "PASSED - notebook executed with live input support\n" + summary[:output_limit],
+                             data=_sanitized_json(document, secrets))
     except Exception as exc:
-        detail = f"{type(exc).__name__}: {exc}"
+        detail = _redact(f"{type(exc).__name__}: {exc}", secrets)
         if "NSOH_INPUT_CANCELLED:" in detail:
             return AdapterResult(False, "NOT RUN - notebook execution cancelled while waiting for input",
                                  diagnostics=[detail])
-        partial = b""
+        partial = None
+        summary = ""
         try:
-            partial = nbformat.writes(client.nb).encode("utf-8") if "client" in locals() else b""
+            if "client" in locals():
+                document = json.loads(nbformat.writes(client.nb))
+                summary = _redact(_summarize_outputs(document), secrets)
+                partial = _sanitized_json(document, secrets)
         except Exception:
             pass
-        return AdapterResult(False, "FAILED - live notebook execution failed", detail[:output_limit],
-                             diagnostics=[detail], data=partial[:output_limit] or None)
+        return AdapterResult(False, ("FAILED - live notebook execution failed"
+                                     + ("\n" + summary if summary else ""))[:output_limit],
+                             diagnostics=[detail[:output_limit]], data=partial)
 
 
-def _inject_notebook_input_handler(notebook_path: Path, input_values: list[str]) -> None:
-    """Add an NSOH-only bootstrap cell to the temporary notebook copy."""
-    document = json.loads(notebook_path.read_text(encoding="utf-8"))
+_CELL_OUTPUT_CAP = 2_000
+
+
+def _is_internal(cell) -> bool:
+    meta = cell.get("metadata") if isinstance(cell, dict) else None
+    tags = meta.get("tags") if isinstance(meta, dict) else None
+    return isinstance(tags, list) and "nsoh-internal" in tags
+
+
+def _joined(value) -> str:
+    return "".join(str(part) for part in value) if isinstance(value, list) else str(value or "")
+
+
+def _summarize_outputs(document: dict, cap: int = _CELL_OUTPUT_CAP) -> str:
+    """Readable text of every executed cell's stream output, results and errors (NSOH's helper cell excluded)."""
+    cells = [c for c in (document.get("cells") or []) if isinstance(c, dict) and not _is_internal(c)]
+    rows = []
+    for index, cell in enumerate(cells):
+        if cell.get("cell_type") != "code":
+            continue
+        parts = []
+        for out in cell.get("outputs") or []:
+            if not isinstance(out, dict):
+                continue
+            kind = out.get("output_type")
+            if kind == "stream":
+                parts.append(_joined(out.get("text")))
+            elif kind in ("execute_result", "display_data"):
+                data = out.get("data") if isinstance(out.get("data"), dict) else {}
+                if "text/plain" in data:
+                    parts.append(_joined(data["text/plain"]) + "\n")
+                elif data:
+                    parts.append(f"[{', '.join(sorted(data))}]\n")
+            elif kind == "error":
+                trace = "\n".join(_ANSI.sub("", str(line)) for line in out.get("traceback") or [])
+                parts.append(f"{out.get('ename', 'Error')}: {out.get('evalue', '')}\n" + (trace + "\n" if trace else ""))
+        if not parts:
+            continue
+        text = "".join(parts).rstrip("\n")
+        if len(text) > cap:
+            text = text[:cap] + f"\n...[{len(text) - cap} more characters of cell output truncated]"
+        label = f"cell {index}" + (f" (id {cell['id']})" if isinstance(cell.get("id"), str) else "")
+        rows.append(f"--- output of {label} ---\n{text}")
+    return "\n".join(rows) if rows else "(no cell output)"
+
+
+def _redact(text: str, values) -> str:
+    """Remove supplied input values from text that goes back to the model or into stored results. Values shorter
+    than three characters are left alone: replacing every '1' or 'y' would destroy the output itself."""
+    for value in sorted({v for v in values or [] if isinstance(v, str) and len(v) >= 3}, key=len, reverse=True):
+        text = text.replace(value, "[input value]")
+    return text
+
+
+def _sanitized_json(document: dict, values) -> str:
+    """The executed notebook as valid JSON, without NSOH's helper cell or supplied input values."""
+    clean = dict(document)
+    clean["cells"] = [c for c in (document.get("cells") or []) if not _is_internal(c)]
+    return _redact(json.dumps(clean, ensure_ascii=False, indent=1), values)
+
+
+def _kernel_language(document) -> str:
+    metadata = document.get("metadata") if isinstance(document, dict) else None
+    metadata = metadata if isinstance(metadata, dict) else {}
+    kernel = metadata.get("kernelspec") if isinstance(metadata.get("kernelspec"), dict) else {}
+    info = metadata.get("language_info") if isinstance(metadata.get("language_info"), dict) else {}
+    # A notebook without any kernel metadata runs in the default (Python) kernel.
+    return str(kernel.get("language") or info.get("name") or "python").strip().lower()
+
+
+def _inject_notebook_input_handler(notebook_path: Path, input_values: list[str], document: dict | None = None) -> None:
+    """Write the notebook with an NSOH-only bootstrap cell to the temporary execution copy at `notebook_path`."""
+    if document is None:
+        document = json.loads(notebook_path.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or not isinstance(document.get("cells"), list):
         raise ValueError("notebook must contain a cells array")
+    document = dict(document, cells=list(document["cells"]))
     used_ids = {
         cell.get("id") for cell in document["cells"]
         if isinstance(cell, dict) and isinstance(cell.get("id"), str)
@@ -477,14 +647,17 @@ def _inject_notebook_input_handler(notebook_path: Path, input_values: list[str])
     cell_id = uuid.uuid4().hex[:12]
     while cell_id in used_ids:
         cell_id = uuid.uuid4().hex[:12]
-    document["cells"].insert(0, {
+    helper = {
         "cell_type": "code",
         "execution_count": None,
         "id": cell_id,
         "metadata": {"tags": ["nsoh-internal"]},
         "outputs": [],
         "source": _notebook_input_bootstrap(input_values),
-    })
+    }
+    if not _supports_cell_ids(document):
+        del helper["id"]
+    document["cells"].insert(0, helper)
     notebook_path.write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n",
                              encoding="utf-8")
 
@@ -528,48 +701,75 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
                 f"For Python notebooks, register this interpreter as a kernel with: \"{sys.executable}\" -m ipykernel install --user --name python3 --display-name \"Python 3\"",
             ],
         )
+    try:
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return AdapterResult(False, "FAILED - cannot prepare notebook for execution", diagnostics=[str(exc)])
+    language = _kernel_language(document)
+    if input_values and not language.startswith("python"):
+        return AdapterResult(False, f"NOT RUN - scripted input_values are supported only for Python kernels "
+                                    f"(this notebook's kernel language is {language!r})",
+                             diagnostics=["Run without input_values, or answer input prompts interactively."])
+    # The kernel must run in the notebook's own directory (relative data files, sibling imports). nbconvert runs a
+    # notebook in the directory that contains it, so the executed input is either the original notebook or, when a
+    # helper cell is needed, a hidden copy next to it. The executed result goes to a hidden directory and is removed.
     with tempfile.TemporaryDirectory(prefix=".nsoh-notebook-", dir=str(cwd)) as td:
         out = Path(td)
-        copied = out / path.name
-        shutil.copy2(path, copied)
+        source = path
+        if input_values:
+            source = path.parent / f".nsoh-notebook-{uuid.uuid4().hex[:12]}-{path.name}"
         try:
-            _inject_notebook_input_handler(copied, input_values)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            return AdapterResult(False, "FAILED - cannot prepare notebook for execution",
-                                 diagnostics=[str(exc)])
-        command_parts = [
-            sys.executable, "-c", "from jupyter_core.command import main; main()", "nbconvert", "--to", "notebook", "--execute",
-            "--output", "executed.ipynb",
-            f"--ExecutePreprocessor.timeout={max(1, min(timeout, 3600))}",
-            str(copied),
-        ]
-        command = (subprocess.list2cmdline(command_parts) if os.name == "nt"
-                   else " ".join(shlex.quote(part) for part in command_parts))
-        proc = run_shell(command, cwd, timeout + 10)
-        text = _ANSI.sub("", proc.output or "").strip()
+            if source != path:
+                try:
+                    _inject_notebook_input_handler(source, input_values, document)
+                except (OSError, ValueError) as exc:
+                    return AdapterResult(False, "FAILED - cannot prepare notebook for execution",
+                                         diagnostics=[str(exc)])
+            command_parts = [
+                sys.executable, "-c", "from jupyter_core.command import main; main()", "nbconvert", "--to", "notebook", "--execute",
+                "--output", "executed.ipynb", "--output-dir", str(out),
+                f"--ExecutePreprocessor.timeout={max(1, min(timeout, 3600))}",
+                str(source),
+            ]
+            command = (subprocess.list2cmdline(command_parts) if os.name == "nt"
+                       else " ".join(shlex.quote(part) for part in command_parts))
+            proc = run_shell(command, cwd, timeout + 10)
+        finally:
+            if source != path:
+                try:
+                    source.unlink()
+                except OSError:
+                    pass
+        text = _redact(_ANSI.sub("", proc.output or "").strip(), input_values)
         if proc.timed_out:
             return AdapterResult(False, "NOT RUN - notebook execution timed out",
                                  diagnostics=[text or "timeout"])
         if proc.rc != 0:
-            if "NSOH_INPUT_REQUIRED:" in text:
+            if ("NSOH_INPUT_REQUIRED:" in text or "StdinNotImplementedError" in text
+                    or "raw_input was called" in text):
                 return AdapterResult(
                     False,
-                    "NOT RUN - notebook needs input() values before execution can continue",
-                    text[:output_limit],
+                    "NOT RUN - notebook needs input() values before execution can continue\n" + text[:output_limit],
                     diagnostics=[
                         "Pass input_values as strings in the order the notebook asks for them.",
                         "Example: execute_notebook(path='Class 1.ipynb', input_values=['303'])",
                         "Input values are supplied only to the temporary execution copy; the original notebook is unchanged.",
                     ],
                 )
-            return AdapterResult(False, "NOT RUN - notebook execution failed"
-                                 if "NoSuchKernel" in text or "Kernel not found" in text
-                                 else f"FAILED - notebook execution exited {proc.rc}",
-                                 text[:output_limit], diagnostics=[text[:output_limit]])
+            return AdapterResult(False, ("NOT RUN - notebook execution failed"
+                                         if "NoSuchKernel" in text or "Kernel not found" in text
+                                         else f"FAILED - notebook execution exited {proc.rc}"),
+                                 diagnostics=[text[:output_limit]])
         executed = out / "executed.ipynb"
-        data = executed.read_bytes()[:output_limit] if executed.exists() else None
-        return AdapterResult(True, text[:output_limit] or "PASSED - notebook executed",
-                             data=data)
+        try:
+            result_doc = json.loads(executed.read_text(encoding="utf-8")) if executed.exists() else None
+        except (OSError, ValueError):
+            result_doc = None
+        if not isinstance(result_doc, dict):
+            return AdapterResult(True, "PASSED - notebook executed\n" + (text[:output_limit] or "(no executed notebook was written)"))
+        summary = _redact(_summarize_outputs(result_doc), input_values)
+        return AdapterResult(True, ("PASSED - notebook executed\n" + summary)[:output_limit],
+                             data=_sanitized_json(result_doc, input_values))
 
 
 class NotebookAdapter(LanguageAdapter):

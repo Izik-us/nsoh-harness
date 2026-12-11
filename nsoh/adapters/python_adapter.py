@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from collections import deque
 from pathlib import Path
 
 from ..input_broker import InputBroker, run_interactive_python
@@ -22,18 +23,21 @@ class PythonAdapter(LanguageAdapter):
         except SyntaxError as exc:
             return AdapterResult(False, diagnostics=[f"{exc.lineno}:{exc.offset or 1}: {exc.msg}"], data=exc)
         symbols = []
-        for node in ast.walk(tree):
+        # One breadth-first walk (same order as ast.walk) that carries each node's direct
+        # parent, instead of re-walking the whole tree for every definition.
+        queue = deque([(tree, None)])
+        while queue:
+            node, owner = queue.popleft()
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                 kind = "class" if isinstance(node, ast.ClassDef) else "function"
-                parent = next((owner.name for owner in ast.walk(tree)
-                               if isinstance(owner, ast.ClassDef)
-                               and node in ast.iter_child_nodes(owner)), None)
+                parent = owner.name if isinstance(owner, ast.ClassDef) else None
                 if parent:
                     kind = "method"
                 symbols.append(SymbolMetadata(node.name, kind, str(path),
                                               getattr(node, "lineno", 1),
                                               getattr(node, "end_lineno", getattr(node, "lineno", 1)),
                                               parent))
+            queue.extend((child, node) for child in ast.iter_child_nodes(node))
         return AdapterResult(True, data=tree, symbols=symbols)
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:

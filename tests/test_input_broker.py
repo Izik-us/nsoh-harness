@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from nsoh.input_broker import run_interactive_python
 

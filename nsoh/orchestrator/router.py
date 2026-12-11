@@ -25,9 +25,12 @@ class Signals:
     overflow: bool = False     # target code did not fit the context budget
     decomposed: bool = False
     needs_resolved: bool = False   # model asked for symbols the harness could resolve
+    status: str = ""           # status of the failing verdict: FAILED | NOT RUN | ERROR | SKIPPED
 
 
 def decide(s: Signals) -> Action:
+    if s.status in ("NOT RUN", "ERROR") and s.failure_kind != "coverage":
+        return Action.ESCALATE    # the environment failed (missing tool, timeout, skipped mandatory check), not the patch
     if s.overflow and not s.decomposed:
         return Action.DECOMPOSE
     k = s.failure_kind

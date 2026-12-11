@@ -43,6 +43,7 @@ class VerifyContext:
     allow_removals: bool = False
     cache: dict = field(default_factory=dict)
     input_broker: Any = None           # shared runtime input resolver; absent in headless contexts
+    allow_test_edits: Any = False      # True, or the set of existing test files this change may modify
 
     @property
     def root(self) -> Path:

@@ -60,3 +60,7 @@ Desktop.ini
 *.orig
 *.rej
 *.pre-*
+
+# Leftovers from the removed update_nsoh.py script
+*.v0.4.new
+.nsoh-backup-*/
