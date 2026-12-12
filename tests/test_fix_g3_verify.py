@@ -248,7 +248,7 @@ def test_gate_applies_the_same_rules_and_cleans_up(toy, monkeypatch):
     from nsoh import zenith
     made, names = [], []
     real_mkstemp, real_sandbox = tempfile.mkstemp, zenith.Sandbox
-    monkeypatch.setattr(zenith.tempfile, "mkstemp", lambda **k: (lambda r: made.append(r[1]) or r)(real_mkstemp(**k)))
+    monkeypatch.setattr(tempfile, "mkstemp", lambda **k: (lambda r: made.append(r[1]) or r)(real_mkstemp(**k)))
 
     class Spy(real_sandbox):
         def __init__(self, repo, state_dir, name, *a, **k):

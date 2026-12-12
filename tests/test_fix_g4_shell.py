@@ -75,6 +75,13 @@ def test_repo_mode_is_never_wrapped(monkeypatch, tmp_path):
     assert result.rc == 0 and result.output.strip() == "1"
 
 
+def test_run_shell_preserves_argv_without_shell_reparsing(tmp_path):
+    argument = str(tmp_path / "path with spaces")
+    result = run_shell([sys.executable, "-c", "import sys; print(sys.argv[1])", argument],
+                       tmp_path, timeout=30, mode="repo")
+    assert result.rc == 0 and result.output.strip() == argument
+
+
 def test_shell_tool_passes_where_to_run_shell(monkeypatch, tmp_path):
     seen = []
 

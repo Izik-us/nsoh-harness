@@ -1,8 +1,6 @@
 """ZENITH adapter: expose the harness as the CODEX agent's engine, with the verifier stack as the Action Gate."""
 from __future__ import annotations
 
-import os
-import tempfile
 import time
 import uuid
 
@@ -12,9 +10,7 @@ from .index.store import Index
 from .llm.client import LLM, OllamaLLM
 from .memory.constitution import Constitution
 from .orchestrator.machine import Orchestrator
-from .patching.sandbox import Sandbox
-from .textio import write_patch
-from .util import run
+from .patching.sandbox import Sandbox, apply_patch_to_repo
 from .verify.base import Pipeline, VerifyContext
 from .verify.checks import default_verifiers
 from .input_broker import InputBroker
@@ -36,17 +32,14 @@ class CodexEngine:
         """Action Gate: simulate any proposed patch (from any agent) in a fresh sandbox and verify before approval."""
         name = f"gate-{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:8]}"
         sb = Sandbox(self.cfg.repo, self.cfg.state_dir, name, self.con.sensitive_excludes).create()
-        idx, pname = None, None
+        idx = None
         try:
             idx = Index(sb.path, self.cfg.state_dir / "index.db", self.con.ignore,
                         sensitive_excludes=self.con.sensitive_excludes)
             idx.update()
             g = CodeGraph(idx)
-            fd, pname = tempfile.mkstemp(suffix=".patch")
-            os.close(fd)
-            write_patch(pname, patch_text)
-            rc, out = run(["git", "-c", "core.quotepath=false", "apply", pname], sb.path)
-            if rc != 0:
+            ok, out = apply_patch_to_repo(sb.path, patch_text)
+            if not ok:
                 return {"approved": False, "strength": "", "reason": f"patch does not apply: {out[:300]}", "verdicts": []}
             changes = sb.changes()
             if not changes or not sb.diff().strip():
@@ -64,11 +57,6 @@ class CodexEngine:
                     "verdicts": [{"name": v.name, "ok": v.ok, "skipped": v.skipped, "status": v.status, "summary": v.summary}
                                  for v in verdicts]}
         finally:
-            if pname:
-                try:
-                    os.unlink(pname)
-                except OSError:
-                    pass
             if idx is not None:
                 idx.close()
             sb.cleanup()

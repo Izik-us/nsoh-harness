@@ -370,7 +370,7 @@ def ascii_locale_with_fake_tools(tmp_path, monkeypatch):
         tool.write_text(_FAKE_TOOL, encoding="utf-8")
         tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + "/usr/bin" + os.pathsep + "/bin")
-    monkeypatch.setattr(locale, "getencoding", lambda: "ascii")
+    monkeypatch.setattr(locale, "getencoding", lambda: "ascii", raising=False)
     monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=True: "ascii")
     if hasattr(subprocess, "_text_encoding"):
         monkeypatch.setattr(subprocess, "_text_encoding", lambda: "ascii")
@@ -409,7 +409,7 @@ def test_adapters_decode_subprocess_output_without_locale(ascii_locale_with_fake
 
 
 def test_python_adapter_output_does_not_depend_on_locale(tmp_path, monkeypatch):
-    monkeypatch.setattr(locale, "getencoding", lambda: "ascii")
+    monkeypatch.setattr(locale, "getencoding", lambda: "ascii", raising=False)
     monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=True: "ascii")
     if hasattr(subprocess, "_text_encoding"):
         monkeypatch.setattr(subprocess, "_text_encoding", lambda: "ascii")

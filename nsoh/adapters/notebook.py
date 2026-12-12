@@ -4,10 +4,7 @@ from __future__ import annotations
 import json
 import hashlib
 import importlib.util
-import os
 import re
-import shlex
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -731,9 +728,10 @@ def execute_notebook(path: Path, cwd: Path | None = None, timeout: int = 600,
                 f"--ExecutePreprocessor.timeout={max(1, min(timeout, 3600))}",
                 str(source),
             ]
-            command = (subprocess.list2cmdline(command_parts) if os.name == "nt"
-                       else " ".join(shlex.quote(part) for part in command_parts))
-            proc = run_shell(command, cwd, timeout + 10)
+            jupyter_config = out / "jupyter-config"
+            jupyter_config.mkdir()
+            proc = run_shell(command_parts, cwd, timeout + 10,
+                             env={"JUPYTER_CONFIG_DIR": str(jupyter_config)})
         finally:
             if source != path:
                 try:

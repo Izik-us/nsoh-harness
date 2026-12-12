@@ -102,7 +102,7 @@ class ShellResult:
     timed_out: bool = False
 
 
-def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_line=None,
+def run_shell(cmd: str | list[str], cwd, timeout: int = 120, env: dict | None = None, on_line=None,
               max_bytes: int = 4_000_000, input_handler=None, isolate: bool = True,
               mode: str = "sandbox") -> ShellResult:
     """Run a command, streaming output. ``mode`` is the shell tool's ``where``: "repo" commands are explicitly
@@ -110,17 +110,19 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
     t0 = time.time()
     e = child_env({"PYTHONDONTWRITEBYTECODE": "1", "PAGER": "cat", "GIT_PAGER": "cat", "TERM": "dumb", **(env or {})})
     try:
+        argv = not isinstance(cmd, str)
+        command = shlex.join(cmd) if argv else cmd
         if isolate and mode != "repo":
-            wrapped, isolated = wrap_command(cmd, Path(cwd))
+            wrapped, isolated = wrap_command(command, Path(cwd))
         else:
-            wrapped, isolated = cmd, False
-        shell_required = _requires_shell(cmd)
-        tokens = shlex.split(cmd, posix=True) if not shell_required else []
+            wrapped, isolated = (cmd if argv else command), False
+        shell_required = False if argv else _requires_shell(command)
+        tokens = list(cmd) if argv else shlex.split(command, posix=True) if not shell_required else []
         if isolated and isinstance(wrapped, list):
             p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
-        elif os.name == "nt" and _requires_bash_heredoc(cmd):
+        elif not argv and os.name == "nt" and _requires_bash_heredoc(command):
             # Here-documents are Bash syntax; cmd.exe and PowerShell do not implement
             # the same input/redirection contract. Never pass them to shell=True.
             bash = shutil.which("bash")
@@ -130,24 +132,24 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
                     "Use write_file/create_notebook for file creation, or install Git for Windows "
                     "and ensure bash.exe is on PATH."
                 )
-            p = subprocess.Popen([bash, "--noprofile", "--norc", "-c", cmd], shell=False,
+            p = subprocess.Popen([bash, "--noprofile", "--norc", "-c", command], shell=False,
                                  cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=False)
-        elif shell_required and os.name == "nt" and _requires_windows_shell_expansion(cmd):
+        elif shell_required and os.name == "nt" and _requires_windows_shell_expansion(command):
             # cmd.exe does not expand POSIX-style $VARS or globs; PowerShell does.
             powershell = shutil.which("pwsh") or shutil.which("powershell")
             if not powershell:
                 raise OSError("PowerShell is required for variable/glob expansion on Windows")
             names = {a or b for a, b in re.findall(
-                r"\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}", cmd
+                r"\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}", command
             )}
             bindings = []
             for name in sorted(names):
                 key = next((item for item in e if item.lower() == name.lower()), None)
                 if key is not None:
                     bindings.append(f"${name} = $env:{key}")
-            powershell_command = "; ".join([*bindings, cmd])
+            powershell_command = "; ".join([*bindings, command])
             p = subprocess.Popen([powershell, "-NoProfile", "-Command", powershell_command], shell=False,
                                  cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -157,16 +159,16 @@ def run_shell(cmd: str, cwd, timeout: int = 120, env: dict | None = None, on_lin
             known = os.path.basename(tokens[0]).lower() in {"python", "python.exe", "python3", "git", "git.exe",
                                                              "pytest", "pytest.exe", "ruff", "ruff.exe",
                                                              "mypy", "mypy.exe", "pip", "pip.exe"}
-            if executable or known:
+            if argv or executable or known:
                 p = subprocess.Popen(tokens, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      start_new_session=(os.name == "posix"))
             else:
-                p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
+                p = subprocess.Popen(command, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      start_new_session=(os.name == "posix"))
         else:
-            p = subprocess.Popen(cmd, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
+            p = subprocess.Popen(command, shell=True, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
     except OSError as ex:

@@ -2,7 +2,6 @@
 import difflib
 import json
 import os
-import shlex
 import stat
 import sys
 import time
@@ -69,6 +68,7 @@ def test_rollback_restores_original_bytes_and_mode_after_failure_on_second_file(
     first_bytes = b"caf\xe9\r\nline\nmore\r\x00tail"           # cp1252 text with mixed endings
     first.write_bytes(first_bytes)
     os.chmod(first, 0o640)
+    original_mode = stat.S_IMODE(first.stat().st_mode)
     second.write_text("hello\n", encoding="utf-8")
     real = edits_mod.write_file
     calls = []
@@ -83,7 +83,7 @@ def test_rollback_restores_original_bytes_and_mode_after_failure_on_second_file(
     with pytest.raises(EditError, match="disk full"):
         apply_edits(tmp_path, [Edit("first.txt", "more", "MORE"), Edit("second.txt", "hello", "bye")])
     assert first.read_bytes() == first_bytes
-    assert stat.S_IMODE(first.stat().st_mode) == 0o640
+    assert stat.S_IMODE(first.stat().st_mode) == original_mode
 
 
 def test_keyboard_interrupt_during_write_rolls_back_and_propagates(tmp_path, monkeypatch):
@@ -196,13 +196,12 @@ def _nb(path, sources, kernel=None, minor=5):
 def _fake_nbconvert(monkeypatch, observed, outputs=None):
     monkeypatch.setattr(nbmod.importlib.util, "find_spec", lambda _name: object())
 
-    def fake_run_shell(command, cwd, timeout):
-        argv = shlex.split(command)
+    def fake_run_shell(argv, cwd, timeout, env=None):
         source = Path(argv[-1])
         out_dir = Path(argv[argv.index("--output-dir") + 1])
         doc = json.loads(source.read_text(encoding="utf-8"))
         observed.update(source=source, out_dir=out_dir, cwd=Path(cwd), document=doc,
-                        source_existed=source.exists())
+                        source_existed=source.exists(), config_dir_exists=Path(env["JUPYTER_CONFIG_DIR"]).is_dir())
         executed = json.loads(json.dumps(doc))
         for cell, outs in zip([c for c in executed["cells"]
                                if "nsoh-internal" not in c["metadata"].get("tags", [])], outputs or []):
@@ -224,6 +223,7 @@ def test_notebook_runs_from_its_own_directory_and_cleans_up(tmp_path, monkeypatc
     assert result.ok, result
     assert observed["source"].parent == sub                      # nbconvert runs a notebook in its own directory
     assert observed["source"].name.startswith(".nsoh-notebook-")
+    assert observed["config_dir_exists"]
     assert not observed["source"].exists()                       # hidden copy removed
     assert not observed["out_dir"].exists()                      # hidden output directory removed
     assert sorted(p.name for p in sub.iterdir()) == ["work.ipynb"]

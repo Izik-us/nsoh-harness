@@ -348,16 +348,11 @@ def adapt_patch_line_endings(repo: Path, patch: str) -> str:
             return body + (newline if has_ending else "")
         return line
 
-    chunks = re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE)
-    prepared = []
-    for chunk in chunks:
-        if not chunk.startswith("diff --git "):
-            prepared.append(chunk)
-            continue
-        newline = destination_newline(chunk)
-        in_hunk = False
+    def convert_section(section: str) -> str:
+        newline = destination_newline(section)
         converted = []
-        for line in chunk.splitlines(keepends=True):
+        in_hunk = False
+        for line in section.splitlines(keepends=True):
             if line.startswith("@@"):
                 in_hunk = True
                 converted.append(line)
@@ -365,7 +360,19 @@ def adapt_patch_line_endings(repo: Path, patch: str) -> str:
                 converted.append(convert_hunk_line(line, newline))
             else:
                 converted.append(line)
-        prepared.append("".join(converted))
+        return "".join(converted)
+
+    chunks = re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE)
+    if not any(chunk.startswith("diff --git ") for chunk in chunks):
+        sections = re.split(r"(?=^--- .*\r?\n\+\+\+ .*(?:\r?\n|$))", patch, flags=re.MULTILINE)
+        return "".join(convert_section(section) for section in sections)
+
+    prepared = []
+    for chunk in chunks:
+        if not chunk.startswith("diff --git "):
+            prepared.append(chunk)
+            continue
+        prepared.append(convert_section(chunk))
     return "".join(prepared)
 
 
@@ -398,7 +405,19 @@ def patch_paths(patch: str) -> list[str]:
         if value and not rel.is_absolute() and ".." not in rel.parts and value not in found:
             found.append(value)
 
-    for chunk in re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE):
+    chunks = re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE)
+    if not any(chunk.startswith("diff --git ") for chunk in chunks):
+        sections = re.split(r"(?=^--- .*\r?\n\+\+\+ .*(?:\r?\n|$))", patch, flags=re.MULTILINE)
+        for section in sections:
+            for line in section.splitlines():
+                if line.startswith("@@"):
+                    break
+                for prefix in ("--- ", "+++ "):
+                    if line.startswith(prefix):
+                        add(_unquote_patch_path(line[len(prefix):]), True)
+        return found
+
+    for chunk in chunks:
         if not chunk.startswith("diff --git "):
             continue
         named = False

@@ -94,10 +94,14 @@ def tokenize(cmd: str) -> list[tuple[str, str]]:
                     cur.append(c)
                     i += 1
             elif ch == "\\":
-                if i + 1 >= n:
+                if cur and re.match(r"^[A-Za-z]:", "".join(cur)):
+                    cur.append(ch)
+                    i += 1
+                elif i + 1 >= n:
                     raise ValueError("trailing backslash")
-                cur.append(cmd[i + 1])
-                i += 2
+                else:
+                    cur.append(cmd[i + 1])
+                    i += 2
             else:
                 cur.append(ch)
                 i += 1
@@ -302,23 +306,27 @@ def _commands(cmd: str, depth: int = 0) -> tuple[list[tuple[list[str], list[str]
 
 
 def _norm_target(a: str) -> str:
-    home = os.path.expanduser("~").rstrip("/") or "/"
+    home = os.path.expanduser("~").replace("\\", "/").rstrip("/") or "/"
     t = a
     if t == "~" or t.startswith("~/"):
         t = home + t[1:]
     for v in ("${HOME}", "$HOME"):
         if t.startswith(v):
             t = home + t[len(v):]
-    while t.endswith("/*") or (t.endswith("/") and len(t) > 1):
+    t = t.replace("\\", "/")
+    while t.endswith("/*") or (t.endswith("/") and len(t) > 1
+                               and not re.fullmatch(r"[A-Za-z]:/", t)):
         t = t[:-2] if t.endswith("/*") else t[:-1]
     if not t:
         t = "/"
-    return os.path.normpath(t) if t.startswith("/") else t
+    return os.path.normpath(t).replace("\\", "/") if t.startswith("/") else t
 
 
 def _is_root_or_home(a: str) -> bool:
     t = _norm_target(a)
-    return t in ("/", "//", os.path.normpath(os.path.expanduser("~")))
+    home = os.path.expanduser("~").replace("\\", "/").rstrip("/") or "/"
+    return (t in ("/", "//", os.path.normpath(home).replace("\\", "/"))
+            or bool(re.fullmatch(r"[A-Za-z]:/", t)))
 
 
 def _positionals(args: list[str]) -> list[str]:

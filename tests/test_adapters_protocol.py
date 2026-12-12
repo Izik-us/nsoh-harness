@@ -162,8 +162,8 @@ def test_notebook_execution_uses_active_python_module_on_windows(tmp_path, monke
         lambda _name: object(),
     )
 
-    def fake_run_shell(command, cwd, timeout):
-        calls.append((command, cwd, timeout))
+    def fake_run_shell(command, cwd, timeout, env=None):
+        calls.append((command, cwd, timeout, env))
         return SimpleNamespace(output="simulated nbconvert failure", rc=1,
                                timed_out=False, secs=0.1)
 
@@ -172,9 +172,10 @@ def test_notebook_execution_uses_active_python_module_on_windows(tmp_path, monke
     assert not result.ok
     assert calls
     command = calls[0][0]
-    assert sys.executable in command
-    assert "jupyter_core.command import main" in command
+    assert command[0] == sys.executable
+    assert command[2] == "from jupyter_core.command import main; main()"
     assert "nbconvert" in command
+    assert calls[0][3]["JUPYTER_CONFIG_DIR"].endswith("jupyter-config")
 
 
 def test_execute_notebook_tool_does_not_duplicate_not_run_prefix(tmp_path, monkeypatch):
@@ -1033,7 +1034,7 @@ def test_notebook_execution_supplies_input_values_to_temporary_copy(tmp_path, mo
     )
     observed = {}
 
-    def fake_run_shell(command, cwd, timeout):
+    def fake_run_shell(command, cwd, timeout, env=None):
         copied = next(Path(cwd).glob(".nsoh-notebook-*-Class 1.ipynb"))   # hidden copy next to the notebook (9.1)
         prepared = json.loads(copied.read_text(encoding="utf-8"))
         observed["document"] = prepared

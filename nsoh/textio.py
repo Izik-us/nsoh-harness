@@ -348,7 +348,19 @@ def write_bytes_atomic(path, data: bytes, mode: int | None = None) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(tmp, mode)
-        os.replace(tmp, p)
+        if os.name == "nt":
+            import time
+            deadline = time.monotonic() + 1
+            while True:
+                try:
+                    os.replace(tmp, p)
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.005)
+        else:
+            os.replace(tmp, p)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -519,9 +531,11 @@ def setup_stdio() -> None:
 
 
 def child_env(extra: dict | None = None) -> dict:
-    """Environment for subprocesses: UTF-8 everywhere they honour it, plain output, no pagers, and no credentials
-    (variables whose names contain KEY, TOKEN, SECRET or PASSWORD are dropped; `extra` is applied as given)."""
-    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
+    """Environment for subprocesses: UTF-8 output, no pagers, credentials, or inherited Git config overrides."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if not _SECRET_ENV.search(k) and not k.upper().startswith("GIT_CONFIG_")
+    }
     return {**env, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **(extra or {})}
 
 

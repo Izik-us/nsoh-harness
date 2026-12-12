@@ -22,7 +22,7 @@ from nsoh.repl import Repl
 from nsoh.session import Session
 from nsoh.symbolbook import SymbolBook
 from nsoh.telemetry import Telemetry
-from nsoh.textio import read_json, write_json
+from nsoh.textio import child_env, read_json, write_json
 from nsoh.toolbook import ToolBook
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
@@ -346,6 +346,14 @@ def test_write_json_concurrent_writers_do_not_collide(tmp_path):
         t.join()
     assert not errors and isinstance(read_json(path), dict)
     assert not [p for p in tmp_path.iterdir() if p.name != "state.json"]
+
+
+def test_child_environment_drops_incomplete_git_config(monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "explicit")
+    env = child_env()
+    assert not any(key.startswith("GIT_CONFIG_") for key in env)
 
 
 def test_two_toolbook_writers_lose_no_update(tmp_path):
