@@ -6,6 +6,7 @@ from collections import deque
 from pathlib import Path
 
 from ..input_broker import InputBroker, run_interactive_python
+from ..pysafe import parse_python
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 
@@ -19,7 +20,7 @@ class PythonAdapter(LanguageAdapter):
 
     def parse(self, path: Path, text: str) -> AdapterResult:
         try:
-            tree = ast.parse(text, filename=str(path))
+            tree = parse_python(text, filename=str(path))
         except SyntaxError as exc:
             return AdapterResult(False, diagnostics=[f"{exc.lineno}:{exc.offset or 1}: {exc.msg}"], data=exc)
         symbols = []

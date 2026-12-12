@@ -423,3 +423,82 @@ def test_ledger_requires_overlap_and_recency_is_secondary():
     assert got[0] == "parser handles unicode input"
     assert all("filler" not in t for t in got)
     assert len(led.relevant("", 3)) == 3                # an empty query still lists recent facts
+
+
+# ---------------------------------------------------------------- 4.2b native-stack safety (Python 3.10 on Windows)
+# CPython 3.10 on Windows can overflow the NATIVE stack inside ast.parse for a very deep syntax tree and kill the whole
+# process; no exception handler can catch that. The harness must therefore refuse such source BEFORE parsing it. These
+# tests prove the parser is never reached, so they protect every platform even where the crash cannot be reproduced.
+PATHOLOGICAL = {
+    "binary-chain": "x = " + "+".join(["a"] * 50000) + "\n",
+    "unary-chain": "x = " + "-" * 200000 + "1\n",
+    "not-chain": "x = " + "not " * 5000 + "a\n",
+    "power-chain": "x = " + "**".join(["a"] * 5000) + "\n",
+    "attribute-chain": "x = a" + ".b" * 20000 + "\n",
+    "call-chain": "x = f" + "()" * 20000 + "\n",
+    "subscript-chain": "x = a" + "[0]" * 20000 + "\n",
+    "ternary-chain": "x = " + "a if b else " * 3000 + "c\n",
+    "lambda-chain": "x = " + "lambda: " * 5000 + "1\n",
+    "multiline-chain": "x = (\n" + "    a +\n" * 5000 + "    a)\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(PATHOLOGICAL))
+def test_pathological_source_never_reaches_the_native_parser(name, monkeypatch):
+    import ast
+
+    def forbidden(*a, **k):
+        raise AssertionError("ast.parse was called on pathological source")
+    monkeypatch.setattr(ast, "parse", forbidden)
+    fi = index_source("p.py", PATHOLOGICAL[name])
+    assert fi.error and "too complex" in fi.error and fi.symbols == []
+
+
+def test_complexity_guard_covers_every_parse_site(tmp_path, monkeypatch):
+    import ast
+
+    from nsoh.adapters.python_adapter import PythonAdapter
+    from nsoh.index.spec import SpecReport, check_snippet
+    from nsoh.verify.checks import _call_shapes
+    monkeypatch.setattr(ast, "parse", lambda *a, **k: (_ for _ in ()).throw(AssertionError("parser reached")))
+    bad = PATHOLOGICAL["binary-chain"]
+    res = PythonAdapter().parse(tmp_path / "p.py", bad)
+    assert not res.ok and "too complex" in " ".join(res.diagnostics)
+    assert _call_shapes(bad, "f", "g") is None
+    make_repo(tmp_path, {"ok.py": "def fine():\n    return 1\n"})
+    idx = Index(tmp_path, tmp_path / ".nsoh" / "i.db")
+    idx.update()
+    rep = SpecReport()
+    check_snippet(bad, idx, CodeGraph(idx), rep, "doc")
+    assert any(f.kind == "snippet-syntax" for f in rep.findings)
+
+
+def test_pathological_file_does_not_stop_the_rest_of_the_index(tmp_path):
+    make_repo(tmp_path, {"ok.py": "def fine():\n    return 1\n"})
+    (tmp_path / "huge.py").write_text(PATHOLOGICAL["binary-chain"])
+    (tmp_path / "also_ok.py").write_text("def other():\n    return 2\n")
+    idx = Index(tmp_path, tmp_path / ".nsoh" / "i.db")
+    st = idx.update()
+    assert "ok.py::fine" in idx.symbols and "also_ok.py::other" in idx.symbols
+    assert any("huge.py" in e and "too complex" in e for e in st["parse_errors"])
+
+
+def test_ordinary_and_large_but_flat_code_is_not_rejected():
+    from nsoh.pysafe import MAX_TREE_DEPTH, check_complexity, tree_depth_estimate
+    flat_list = "T = [\n" + "".join(f"    ({i}, 'name{i}', {i} * 2 + 1),\n" for i in range(20000)) + "]\n"
+    flat_bools = "ok = (\n" + " and\n".join(["a"] * 5000) + ")\n"
+    flat_compare = "ok = " + " < ".join(["a"] * 2000) + "\n"
+    banner = "# " + "-" * 5000 + "\nS = '" + "-" * 5000 + "'\nL = '=' * 80\nx = a - -b\n"
+    fluent = "x = df" + ".filter(a)" * 40 + "\nd = {'k': lambda v: v + 1, 'j': lambda v: v - 1}\n"
+    for src in (flat_list, flat_bools, flat_compare, banner, fluent):
+        assert check_complexity(src) is None, tree_depth_estimate(src)
+        assert index_source("f.py", src).error == ""
+    import pathlib
+    for p in pathlib.Path(__file__).resolve().parents[1].joinpath("nsoh").rglob("*.py"):
+        assert tree_depth_estimate(p.read_text(encoding="utf-8"))[0] < MAX_TREE_DEPTH // 4, p
+
+
+def test_complexity_guard_survives_malformed_source():
+    from nsoh.pysafe import tree_depth_estimate
+    for src in ("x = (" * 300, "'''unterminated\n" * 50, "def f(:\n" * 100, "x = 1\x00\n" * 50, "\t\n  x\n" * 100):
+        tree_depth_estimate(src)          # must not raise

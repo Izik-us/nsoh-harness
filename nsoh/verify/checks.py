@@ -228,7 +228,8 @@ def _call_shapes(src: str, caller_qualname: str, callee_name: str) -> list[tuple
     None when the caller no longer exists in `src`."""
     import ast
     try:
-        tree = ast.parse(src)
+        from ..pysafe import parse_python
+        tree = parse_python(src)
     except SyntaxError:
         return None
     node, body = None, tree.body

@@ -382,9 +382,26 @@ def ascii_locale_with_fake_tools(tmp_path, monkeypatch):
 @pytest.mark.skipif(not POSIX, reason="fake executables are POSIX shell scripts")
 def test_adapters_decode_subprocess_output_without_locale(ascii_locale_with_fake_tools, monkeypatch):
     work = ascii_locale_with_fake_tools
-    # The simulation must actually break text-mode capture, or the test proves nothing.
-    with pytest.raises(UnicodeDecodeError):
+    # The simulation must actually break locale-dependent text-mode capture, or the test proves nothing. Faking the
+    # locale only reaches subprocess's internals on some Python versions (3.10 has no locale.getencoding and no
+    # subprocess._text_encoding), so the check does not depend on that: any process started in text mode without an
+    # explicit encoding is recorded and fails the test, on every supported Python and whatever the runner's locale is.
+    text_mode_calls = []
+    real_popen = subprocess.Popen
+
+    class RecordingPopen(real_popen):
+        def __init__(self, *args, **kwargs):
+            if (kwargs.get("text") or kwargs.get("universal_newlines")) and not kwargs.get("encoding"):
+                text_mode_calls.append(args[0] if args else kwargs.get("args"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", RecordingPopen)
+    try:                                  # what a locale-dependent adapter would do (it raises where the locale fake works)
         subprocess.run([shutil.which("node")], capture_output=True, text=True)
+    except UnicodeDecodeError:
+        pass
+    assert len(text_mode_calls) == 1, "the recorder must see locale-dependent text-mode calls"
+    text_mode_calls.clear()
     files = {}
     for name, body in (("a.js", "1;"), ("a.ts", "1;"), ("a.c", "int x;"), ("a.cpp", "int x;"), ("a.m", "x = 1;")):
         files[name] = work / name
@@ -406,6 +423,7 @@ def test_adapters_decode_subprocess_output_without_locale(ascii_locale_with_fake
     for call in calls:
         result = call()
         assert "caf\u00e9" in (result.output + " ".join(result.diagnostics)), result
+    assert text_mode_calls == [], f"adapters started processes in locale-dependent text mode: {text_mode_calls}"
 
 
 def test_python_adapter_output_does_not_depend_on_locale(tmp_path, monkeypatch):

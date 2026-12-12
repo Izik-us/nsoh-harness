@@ -5,6 +5,7 @@ import ast
 import re
 from dataclasses import asdict, dataclass, field
 
+from ..pysafe import parse_python
 from ..util import sha1
 
 _TEST_RE = re.compile(r"(^|/)(tests?)/|(^|/)test_[^/]*\.py$|_test\.py$|(^|/)conftest\.py$")
@@ -148,7 +149,7 @@ def _index_source(rel: str, src: str) -> FileIndex:
     sha, loc = sha1(src), src.count("\n") + 1
     test_file = is_test_file(rel)
     try:
-        tree = ast.parse(src)
+        tree = parse_python(src)
     except SyntaxError as e:
         return FileIndex(rel, sha, loc, [], [], False, f"SyntaxError line {e.lineno}: {e.msg}")
     lines = src.split("\n")

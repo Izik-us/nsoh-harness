@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..pysafe import parse_python
 from ..textio import read_text
 from .graph import CodeGraph
 
@@ -64,7 +65,7 @@ def _check_kwargs(rep, index, sym, call: ast.Call, where: str, graph=None):
 
 def check_snippet(code: str, index, graph: CodeGraph, rep: SpecReport, label: str):
     try:
-        tree = ast.parse(code)
+        tree = parse_python(code)
     except SyntaxError as e:
         rep.add("warn", "snippet-syntax", f"{label}: snippet does not parse ({e.msg})")
         return
