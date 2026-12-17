@@ -29,6 +29,13 @@ def agent(toy, script, rag=False):
     return AgentLoop(ws, llm, default_registry(), mem, cfg, on_event=lambda k, d: events.append(k), use_rag=rag), ws, mem, llm, events
 
 
+def test_full_history_views_are_capped_for_large_context_budgets(toy):
+    ag, ws, *_ = agent(toy, [act("final", {"answer": "ok"})])
+    assert ag._levels(0)[0] == (2, 14, 1400)
+    assert ag._levels(100_000)[0] == (2, 14, 6000)
+    ws.close()
+
+
 def test_agent_reads_edits_verifies_finishes(toy):
     ag, ws, mem, llm, ev = agent(toy, [
         act("read_symbol", {"symbol": "pkg/core.py::add"}, graph=[{"op": "add", "kind": "hypothesis", "text": "add subtracts", "parent": "g1"}]),

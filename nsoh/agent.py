@@ -35,6 +35,7 @@ from .util import clip, est_tokens, run as run_cmd
 LONG_OUT = ("shell", "run_tests", "python_eval", "read_notebook")
 NO_REPLAY = {"ask_user", "git_log"}          # answers depend on the human / the real repository: never replay a cached result
 VIEW_FLOOR = 1400                            # smallest per-result view in the fullest history level (chars)
+VIEW_CEILING = 6000                          # full output remains available via recall_step
 FINISH_GATE_LIMIT = 2                        # consecutive finish-gate refusals before an answer is accepted as unverified
 RETRIEVAL_TOOLS = {
     "find_callers", "find_callees", "grep", "impact", "list_dir", "list_symbols",
@@ -421,7 +422,7 @@ class AgentLoop:
     def _levels(self, budget: int) -> list[tuple[int, int, int]]:
         """History levels (full steps, kept steps, view chars). The fullest view follows the budget left after the fixed
         sections, never below the old fixed value."""
-        top = max(VIEW_FLOOR, int(budget * 3.4 * 0.5) // 2)
+        top = min(VIEW_CEILING, max(VIEW_FLOOR, int(budget * 3.4 * 0.5) // 2))
         mid = max(VIEW_FLOOR, top // 3)
         return [(2, 14, top), (2, 9, mid), (2, 9, VIEW_FLOOR), (1, 6, 1200), (1, 4, 900), (1, 3, 600), (0, 2, 300)]
 
