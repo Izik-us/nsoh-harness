@@ -58,7 +58,9 @@ class Tool:
                     a.append(f"one of ({alternatives})")
                     emitted_group = True
                 continue
-            a.append(f"{k}{'' if required else '?'}: {typ}")
+            enum = (self.param_schemas.get(k) or {}).get("enum")
+            shown = "|".join(f'"{x}"' for x in enum) if enum else typ
+            a.append(f"{k}{'' if required else '?'}: {shown}")
         return f"{self.name}({', '.join(a)}) — {self.description}"
 
     def json_schema(self, for_model: bool = False) -> dict:

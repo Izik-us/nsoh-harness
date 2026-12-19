@@ -35,6 +35,7 @@ Required top-level fields:
 Optional top-level fields:
 - "graph": array of reasoning-graph operations; omit it or use [] when there is nothing to record.
 - "also": array of at most 3 additional READ-ONLY tool calls; omit it or use [] when not needed.
+Argument names are EXACT and case-sensitive: use only the keys in the tool's signature (`cell_type`, never `type`; `read_receipt`, never `receipt`). A renamed or extra key rejects the whole reply; if unsure of a tool's arguments call tool_help.
 Never omit "thought" or "action". Never wrap the response in another object. Never output a tool call as plain text.
 The harness validates the complete outer object, not an inner JSON example or fragment. If uncertain, emit the smallest valid action object rather than explanatory prose.
 
@@ -197,10 +198,14 @@ def _arg_schema(t) -> dict:
     return t.json_schema(for_model=True)
 
 
-def tool_schema(reg, max_also: int = 3, strict: bool = True) -> dict:
+def tool_schema(reg, max_also: int = 3, strict: bool = True, focus: str | None = None) -> dict:
     """The decoding schema for one agent step. strict=True: `action` is a union of {tool: <name>, args: <that tool's exact
     parameters>} so the model cannot emit an unknown tool or argument name. strict=False: the v0.3 loose schema."""
     names = reg.names()
+    if focus is not None and focus in reg.tools:
+        # Retry schema after a bad call: `action` may only be that one tool (with its exact arguments) or `final`, and no
+        # `also` calls. A much smaller grammar than the full union, and the model cannot repeat the same mistake.
+        strict, max_also, names = True, 0, [focus]
     call_loose = {"type": "object", "required": ["tool"], "properties": {"tool": {"type": "string", "enum": names + ["final"]}, "args": {"type": "object"}}}
     if not strict:
         action = call_loose
@@ -211,9 +216,9 @@ def tool_schema(reg, max_also: int = 3, strict: bool = True) -> dict:
         final = {"type": "object", "required": ["tool", "args"], "properties": {"tool": {"type": "string", "enum": ["final"]},
                                                                                  "args": {"type": "object", "required": ["answer"], "properties": {"answer": {"type": "string"}}}}}
         action = {**call_loose, "anyOf": [variant(reg.tools[n]) for n in names] + [final]}
-        ro = [n for n in names if reg.tools[n].readonly and not reg.tools[n].local_only]
-        also_item = {"type": "object", "required": ["tool"], "properties": {"tool": {"type": "string", "enum": ro}, "args": {"type": "object"}},
-                     "anyOf": [variant(reg.tools[n]) for n in ro]}
+        ro = [n for n in names if reg.tools[n].readonly and not reg.tools[n].local_only] if max_also > 0 else []
+        also_item = ({"type": "object", "required": ["tool"], "properties": {"tool": {"type": "string", "enum": ro}, "args": {"type": "object"}},
+                      "anyOf": [variant(reg.tools[n]) for n in ro]} if ro else {})
     props = {"thought": {"type": "string"},
              "graph": GRAPH_SCHEMA,
              "action": action}

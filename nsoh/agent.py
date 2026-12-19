@@ -20,6 +20,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
+from . import argguard
 from .apcm import (ContextBudgetError, Policy, Section, Sufficiency, classify_task, fit_sections, manifest_block,
                    shown_source_lines)
 from .config import reply_limit
@@ -237,6 +238,8 @@ class AgentLoop:
         self.names = registry.names()
         self.strict = bool(getattr(cfg, "strict_schema", True))
         self.schema = tool_schema(registry, cfg.max_also, self.strict)
+        self._focus: tuple[str, bool] | None = None     # (tool, failed inside `also`) after a bad call: narrows the next decode
+        self._last_problem = ""
         self.book: ToolBook = getattr(ws, "toolbook", None) or ToolBook()
         self.skills = SkillLibrary(cfg.state_dir / "skills.json") if getattr(cfg, "use_skills", True) else None
         self.policy = classify_task("")
@@ -318,24 +321,54 @@ class AgentLoop:
                 reads.append((path, max(first, shown[0]), min(last, shown[1])))
         return reads
 
+    def _request_schema(self) -> dict:
+        """The decoding schema for the next request: normally the full one; after a bad call, narrowed to that tool."""
+        if self._focus and self._focus[0] in self.reg.tools:
+            tool, in_also = self._focus
+            return tool_schema(self.reg, 0, self.strict) if in_also else tool_schema(self.reg, self.cfg.max_also, True, focus=tool)
+        return self.schema
+
+    @staticmethod
+    def _safe_repair(spec, args):
+        try:
+            return argguard.repair_args(spec, args)
+        except Exception:
+            return args, []
+
     def _normalize_reply(self, data) -> tuple[object, dict]:
         """Run argument alias normalisation BEFORE schema validation, so a known alias is repaired, not rejected."""
         if not isinstance(data, dict):
             return data, {}
-        data, fixes = copy.deepcopy(data), {}
+        data = copy.deepcopy(data)
+        try:
+            data, shape_notes = argguard.repair_reply(data, self.reg, repair_arguments=False)
+        except Exception:                                   # a repair helper must never take the agent loop down
+            shape_notes = []
+        fixes = {0: shape_notes} if shape_notes else {}
         calls = [data.get("action")] + (list(data.get("also")) if isinstance(data.get("also"), list) else [])
         for i, call in enumerate(calls):
+            if isinstance(call, dict) and isinstance(call.get("args"), str) and isinstance(call.get("tool"), str):
+                call["args"], parsed = self._safe_repair(self.reg.tools.get(call["tool"]), call["args"])   # args sent as a JSON string
+                if parsed:
+                    fixes[i] = fixes.get(i, []) + parsed
             if not isinstance(call, dict) or not isinstance(call.get("tool"), str) or not isinstance(call.get("args"), dict):
                 continue
             spec = self.reg.tools.get(call["tool"])
             if spec is None:
+                if call["tool"] == "final":
+                    call["args"], notes = self._safe_repair(None, call["args"])
+                    if notes:
+                        fixes[i] = fixes.get(i, []) + notes
                 continue
             try:
                 call["args"], notes = self.book.normalize(call["tool"], call["args"], spec, self.ws.sb.path)
             except ValueError:
                 continue
+            # then the schema-driven repair: near-miss names (`type` -> `cell_type`), decorative extras, enum case, number strings
+            call["args"], more = self._safe_repair(spec, call["args"])
+            notes = list(notes) + more
             if notes:
-                fixes[i] = notes
+                fixes[i] = fixes.get(i, []) + notes
         return data, fixes
 
     @property
@@ -694,7 +727,7 @@ class AgentLoop:
                     emit("context", {"notes": self._last_manifest})
                     self._shown_manifest = list(self._last_manifest)
                 reply_tokens = self._reply_tokens()
-                res = self.llm.chat(msgs, schema=self.schema, temperature=temp, max_tokens=reply_tokens, purpose="agent",
+                res = self.llm.chat(msgs, schema=self._request_schema(), temperature=temp, max_tokens=reply_tokens, purpose="agent",
                                     on_token=lambda t: emit("token", {"text": t}))
                 self._calibrate(getattr(res, "stats", None), estimated)
                 kind = getattr(res, "kind", "") or ""
@@ -720,6 +753,9 @@ class AgentLoop:
                     error = str(res.error or "")
                     status = getattr(res, "http_status", None)
                     legacy_http = not kind and error.startswith("ollama:") and ("HTTP Error 4" in error or "HTTP Error 5" in error)
+                    if self._focus and kind == "http" and status == 400 and re.search(r"format|grammar|schema", error, re.I):
+                        self._focus = None                        # the server refused the narrowed schema: use the normal one
+                        continue
                     if self.strict and ((kind == "http" and status == 400 and re.search(r"format|grammar|schema", error, re.I))
                                         or legacy_http):
                         # the server rejected the per-tool schema (older Ollama / llama.cpp grammar limits): degrade, do not die
@@ -747,11 +783,20 @@ class AgentLoop:
                             "and return a complete JSON object."
                         )
                     else:
+                        try:
+                            specific, bad_tool, bad_in_also = argguard.explain_failure(
+                                self.reg, res.data if isinstance(res.data, dict) else None, [error])
+                        except Exception:
+                            specific, bad_tool, bad_in_also = "", None, False
+                        repeated = bool(self._last_problem) and specific == self._last_problem
+                        self._last_problem = specific
+                        self._focus = (bad_tool, bad_in_also) if bad_tool else None
                         note = (
-                            "RESPONSE RECOVERY: Your previous response was rejected by the harness. "
-                            f"Failure: {detail}. Return a fresh complete response matching the system JSON contract. "
-                            "Do not continue the previous response, emit prose, markdown fences, or code. "
-                            "Required top-level keys are thought and action; graph and also are optional."
+                            ("REPEATED MISTAKE: your last reply failed for exactly the same reason. Do not resend it; apply every fix below.\n"
+                             if repeated else "")
+                            + "RESPONSE RECOVERY: Your previous response was rejected by the harness and NOT executed. "
+                            f"Failure: {detail}\n{specific}\n"
+                            "Return ONE fresh complete JSON object. No prose, markdown fences or code outside it."
                         )
                     raw = res.text if isinstance(res.text, str) else ""
                     emit("invalid", {
@@ -761,9 +806,10 @@ class AgentLoop:
                         "temperature": temp,
                     })
                     if invalid >= cfg.invalid_limit:
-                        return finish(f"The model could not produce valid actions ({invalid} invalid replies in a row).", False, "invalid-json")
+                        return finish(f"The model could not produce valid actions ({invalid} invalid replies in a row). Last problem: {error[:300]}", False, "invalid-json")
                     continue
                 invalid = unreachable = 0
+                self._focus, self._last_problem = None, ""
                 temp, note = 0.2, ""
                 d = res.data
                 thought = str(d.get("thought", ""))
