@@ -10,6 +10,7 @@ import shutil
 import threading
 import time
 import queue
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -90,6 +91,45 @@ def _requires_windows_shell_expansion(command: str) -> bool:
     return bool(re.search(variable_pattern, "".join(variable_chars)) or
                 re.search(glob_pattern, "".join(glob_chars)))
 
+
+def _windows_posix_compat(command: str) -> str | list[str] | None:
+    """Translate the small POSIX command subset needed by repository workflows on Windows."""
+    if os.name != "nt":
+        return None
+    if _requires_bash_heredoc(command):
+        return None
+    try:
+        argv = shlex.split(command, posix=True)
+    except ValueError:
+        return None
+    if not argv:
+        return None
+    name = os.path.basename(argv[0]).lower()
+    if name == "cat" and len(argv) >= 2:
+        code = (
+            "import pathlib,sys;"
+            "sys.stdout.write(''.join(pathlib.Path(p).read_text(errors='replace') for p in sys.argv[1:]))"
+        )
+        return [sys.executable, "-c", code, *argv[1:]]
+    if name == "sed" and len(argv) >= 4 and argv[1] in ("-i", "-i.bak"):
+        expression = argv[2]
+        if len(expression) >= 4 and expression[0] == "s":
+            delimiter = expression[1]
+            parts = expression[2:].split(delimiter)
+            if len(parts) >= 2:
+                old, new = parts[0], parts[1]
+                flags = parts[2] if len(parts) > 2 else ""
+                code = (
+                    "import pathlib,re,sys;"
+                    "p=pathlib.Path(sys.argv[1]); s=p.read_text(errors='replace');"
+                    "count=0 if sys.argv[4]=='g' else 1;"
+                    "s=re.sub(re.escape(sys.argv[2]),lambda m:sys.argv[3],s,count=count);"
+                    "p.write_text(s)"
+                )
+                return [sys.executable, "-c", code, *argv[3:], old, new, flags]
+    return None
+
+
 _READ_CHUNK = 64 * 1024      # no single read from the child may exceed this
 _CAP_GRACE_SECS = 1.0        # time a process gets to finish after its output passed the cap
 
@@ -112,6 +152,11 @@ def run_shell(cmd: str | list[str], cwd, timeout: int = 120, env: dict | None = 
     try:
         argv = not isinstance(cmd, str)
         command = shlex.join(cmd) if argv else cmd
+        if not argv:
+            compat = _windows_posix_compat(command)
+            if compat is not None:
+                argv, cmd = True, compat
+                command = shlex.join(compat)
         if isolate and mode != "repo":
             wrapped, isolated = wrap_command(command, Path(cwd))
         else:

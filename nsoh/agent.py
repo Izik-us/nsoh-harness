@@ -399,6 +399,12 @@ class AgentLoop:
             part = part_at(h)
             return (f"{o[:h]}\n…[{len(o) - limit} chars omitted from your view; the omitted part starts in "
                     f"recall_step(n={s.n}, part={part})]…\n{o[-(limit - h):]}")
+        if s.tool in ("read_file", "read_symbol"):              # source views keep the tail too, so end-of-range lines
+            h = int(limit * 0.70)                               # remain visible without exceeding the view budget
+            t = limit - h
+            part = part_at(limit)
+            return (f"{o[:h]}\n…[{len(o) - limit} chars omitted from your view; continue with "
+                    f"recall_step(n={s.n}, part={part})]…\n{o[-t:]}")
         part = part_at(limit)
         return f"{o[:limit]}…[+{len(o) - limit} chars not shown; continue with recall_step(n={s.n}, part={part})]"
 
