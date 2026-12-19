@@ -23,6 +23,7 @@ from ..isolation import capability
 from ..input_broker import InputBroker, run_interactive_python
 from ..util import run
 from ..apcm import shown_source_lines
+from ..cmdhints import command_hint
 from ..verify.traceback import compress_output
 from ..verify.checks import passed_count
 from .registry import Registry, Tool, ToolContext, ToolResult, page_bounds as _page_bounds, recall_page_chars
@@ -620,7 +621,9 @@ def shell(a, ctx):
     isolation_note = ""
     if where == "sandbox":
         isolation_note = f"\n[isolation] {iso.mode}: {iso.description}"
-    out = f"exit {res.rc} · {res.secs:.1f}s · {where}\n{res.output}{note}{isolation_note}"
+    hint = command_hint(cmd, res.rc, res.output)
+    hint_note = f"\n[hint] {hint}" if hint else ""        # last, so the model's bounded view (which keeps the tail) still shows it
+    out = f"exit {res.rc} · {res.secs:.1f}s · {where}\n{res.output}{note}{isolation_note}{hint_note}"
     return ToolResult(ok_all, out, [(f"`{cmd}` exited {res.rc} ({where})", [])] if res.rc == 0 and not ro else [],
                       display=out, mutated=(not ro), streamed=live and bool(res.output))
 
