@@ -101,6 +101,12 @@ def test_shell_tool_passes_where_to_run_shell(monkeypatch, tmp_path):
     assert seen == ["repo", "sandbox"]
 
 
+def test_shell_and_test_timeouts_default_to_30_minutes(toy):
+    cfg = HarnessConfig.load(toy)
+    assert cfg.shell_timeout == 1800
+    assert cfg.test_timeout == 1800
+
+
 def test_capability_probes_bwrap_once_and_falls_back_to_policy_only(monkeypatch):
     calls = []
 

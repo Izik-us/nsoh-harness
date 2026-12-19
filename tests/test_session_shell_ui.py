@@ -577,6 +577,20 @@ def test_repl_bang_shell_mentions_and_session_commands(toy):
     assert "plan: the agent is strictly read-only" in text and "shell(pytest)" in text and "new session" in text and "I read it" in text
 
 
+def test_repl_shell_passthrough_timeout_is_capped_at_30_minutes(monkeypatch, toy):
+    cfg = HarnessConfig.load(toy)
+    repl = Repl(cfg, ScriptedLLM([]), Telemetry(), io.StringIO(), inp=lambda *_: "", color=False, live=False)
+    seen = []
+
+    def fake_run_shell(command, cwd, timeout, **kwargs):
+        seen.append(timeout)
+        return types.SimpleNamespace(rc=0)
+
+    monkeypatch.setattr("nsoh.repl.run_shell", fake_run_shell)
+    repl.shell_passthrough("echo test")
+    assert seen == [1800]
+
+
 def test_repl_resume_without_id_opens_interactive_session_picker(toy):
     cfg = HarnessConfig.load(toy)
     previous = Session.new(cfg.state_dir)

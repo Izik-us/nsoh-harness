@@ -277,7 +277,7 @@ class Repl:
         if self.ui.live:                                  # real terminal: inherit stdio so interactive programs work
             rc = subprocess.call(command, shell=True, cwd=str(self.cfg.repo), env=child_env())
         else:
-            res = run_shell(command, self.cfg.repo, self.cfg.shell_timeout * 5, on_line=lambda l: self.p("  " + self.c("90", "│ ") + sanitize(l)))
+            res = run_shell(command, self.cfg.repo, min(self.cfg.shell_timeout * 5, 1800), on_line=lambda l: self.p("  " + self.c("90", "│ ") + sanitize(l)))
             rc = res.rc
         mark = self.c("32", "✓") if rc == 0 else self.c("31", "✗")
         self.p(f"  {self.c('90', '⎿')} {mark} exit {rc} · {time.time() - t0:.1f}s")

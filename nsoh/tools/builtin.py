@@ -1080,7 +1080,7 @@ BUILTIN = [
     T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
     T("execute_language", "execute JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox; flushed runtime prompts are brokered when detectable (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
     T("shell", "run a shell command (like a terminal) with brokered, flushed input prompts. where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
-      {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 120")}, shell, readonly=False),
+      {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 1800")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),
     T("edit", "apply search/replace edits to ordinary text files only; use edit_notebook_cell for .ipynb; changes are verified and committed or rolled back",
       {"edits": (A, True, "[{file, search, replace}]"), "title": (S, False, "short description")}, edit, readonly=False),

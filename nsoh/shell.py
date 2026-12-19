@@ -142,7 +142,7 @@ class ShellResult:
     timed_out: bool = False
 
 
-def run_shell(cmd: str | list[str], cwd, timeout: int = 120, env: dict | None = None, on_line=None,
+def run_shell(cmd: str | list[str], cwd, timeout: int = 1800, env: dict | None = None, on_line=None,
               max_bytes: int = 4_000_000, input_handler=None, isolate: bool = True,
               mode: str = "sandbox") -> ShellResult:
     """Run a command, streaming output. ``mode`` is the shell tool's ``where``: "repo" commands are explicitly

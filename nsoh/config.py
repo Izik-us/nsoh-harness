@@ -75,10 +75,10 @@ class HarnessConfig:
     max_also: int = 3              # extra read-only calls the model may batch into one turn
     loop_limit: int = 5            # consecutive no-progress repeats tolerated before stopping
     invalid_limit: int = 6         # consecutive invalid replies tolerated before stopping
-    shell_timeout: int = 120
+    shell_timeout: int = 1800
     temps: tuple = (0.2, 0.5, 0.8)
     use_embeddings: bool = False
-    test_timeout: int = 600
+    test_timeout: int = 1800
     contract_timeout: int = 300
     max_changed_lines: int = 600
     gen_reserve: int = 3000        # tokens kept free for the model's reply when fitting prompts
