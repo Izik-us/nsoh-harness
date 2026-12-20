@@ -5,7 +5,8 @@ They make "I did everything the spec says" a checkable claim:
   * every row marked DONE cites evidence that really exists (file, symbol, a test that really asserts something);
   * phases are completed one at a time, in order, and a phase gate only passes when every earlier row is DONE;
   * the W0 deliverables are real (baseline counts, file plan) and the hard-rule checklist is not ticked early;
-  * hard rules that a machine can check are checked (stdlib-only package, no new dependencies, no Google/Bing scraping).
+  * hard rules that a machine can check are checked (stdlib-only package, no new dependencies, no Google/Bing scraping);
+  * nsoh/web contains only the modules of the spec, and each appears only once the previous phase is complete.
 Phase gate:  NSOH_TRACE_PHASE=W3 python -m pytest tests/test_web_trace.py -q   (without the variable the gate test is skipped).
 After the spec or the protected files legitimately change, the human regenerates the constants:  python scripts/webtrace.py --write
 """
@@ -50,6 +51,7 @@ PROTECTED = {
 STATUSES = {"TODO", "DONE", "BLOCKED"}
 KEYS = ("impl", "test", "doc", "note", "gate", "reason")
 PHASE_N = {f"W{i}": i for i in range(10)}
+MODULE_PHASE = {"__init__": 1, "policy": 1, "net": 2, "extract": 3, "cache": 4, "browse": 4, "search": 5, "tools": 7}   # spec section 3 / section 4
 
 
 def rows():
@@ -234,6 +236,18 @@ def test_search_providers_are_exactly_the_ones_in_the_spec():
     if {r["id"]: r["status"] for r in rows()}["PHS-06"] == "DONE":
         for needle in ("html.duckduckgo.com", "wikipedia.org", "arxiv.org", "pypi.org", "api.github.com", "api.stackexchange.com", "NSOH_BRAVE_API_KEY", "web_searx_url"):
             assert needle in text, f"search.py is missing {needle}, required by spec section 3.3"
+
+
+def test_web_modules_exist_only_in_their_phase_and_only_those_in_the_spec():
+    web = ROOT / "nsoh" / "web"
+    if not web.is_dir():
+        return
+    status = {r["id"]: r["status"] for r in rows()}
+    for f in sorted(web.rglob("*.py")):
+        rel = f.relative_to(web).as_posix()
+        assert f.parent == web and f.stem in MODULE_PHASE, f"nsoh/web/{rel} is not a module of the spec (allowed: {sorted(MODULE_PHASE)})"
+        n = MODULE_PHASE[f.stem]
+        assert status[f"PHS-{n:02d}"] == "DONE", f"nsoh/web/{rel} belongs to phase W{n}, but phase W{n - 1} is not complete: one phase at a time"
 
 
 # ---------------------------------------------------------------- phase gate (opt-in)
