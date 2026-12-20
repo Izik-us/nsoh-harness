@@ -55,9 +55,15 @@ def _norm(name: str | None) -> str | None:
 
 def _ansi_codepage() -> str | None:
     try:
+        if os.name == "nt":
+            import ctypes
+            return _norm(f"cp{ctypes.windll.kernel32.GetACP()}")
         return _norm(locale.getpreferredencoding(False))
     except Exception:
-        return None
+        try:
+            return _norm(locale.getpreferredencoding(False))
+        except Exception:
+            return None
 
 
 def _oem_codepage() -> str | None:

@@ -1,4 +1,4 @@
-"""v0.4: the UnicodeEncodeError fix. Every test here would have crashed v0.3 on a Windows (cp1252) machine."""
+"""Mark-4: the UnicodeEncodeError fix. Every test here would have crashed Mark-3 on a Windows (cp1252) machine."""
 import io
 import json
 import os
@@ -70,6 +70,20 @@ def test_ambiguous_detector_cannot_override_windows_ansi_for_cp1252_edits(tmp_pa
 
     assert p.read_bytes() == "x = 'café ≈'\r\n".encode("utf-8")
     assert any("utf-8" in note.casefold() for note in notes)
+
+
+def test_windows_ansi_codepage_is_not_replaced_by_python_utf8_mode(monkeypatch):
+    from types import SimpleNamespace
+
+    import ctypes
+
+    monkeypatch.setattr(T.os, "name", "nt")
+    monkeypatch.setattr(T.locale, "getpreferredencoding", lambda _do_setlocale: "utf-8")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(
+        kernel32=SimpleNamespace(GetACP=lambda: 1252),
+    ), raising=False)
+
+    assert T._ansi_codepage() == "cp1252"
 
 
 def test_crlf_and_encoding_survive_an_edit(tmp_path):
