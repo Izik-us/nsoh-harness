@@ -16,20 +16,32 @@ from ..patching.edits import changed_line_count, diff_symbols
 from ..util import run
 from ..shell import run_shell
 from .base import Verdict, Verifier
+from ..rejections import key_reason
 from .traceback import compress_output, failed_ids
+
+
+def _source_excerpt(src: str, line: int, radius: int = 2) -> str:
+    """The reported line with a little context, so a small model can see what it actually wrote."""
+    lines = src.split("\n")
+    lo, hi = max(1, line - radius), min(len(lines), line + radius)
+    return "\n".join(f"{'>' if i == line else ' '} {i:>4} | {lines[i - 1][:160]}" for i in range(lo, hi + 1))
 
 
 class SyntaxVerifier(Verifier):
     name, cost = "syntax", 0
 
     def run(self, ctx):
-        errs = []
+        errs, details = [], []
         for f in ctx.py_changed:
             fi = index_source(f, ctx.changes[f][1])
             if fi.error:
                 errs.append(f"{f}: {fi.error}")
+                m = re.search(r"line (\d+)", fi.error)
+                if m:
+                    details.append(f"{f}\n{_source_excerpt(ctx.changes[f][1], int(m.group(1)))}")
         ctx.cache.setdefault("examined", set()).update(ctx.py_changed)
-        return Verdict(self.name, not errs, summary="; ".join(errs) if errs else "all changed files parse")
+        return Verdict(self.name, not errs, summary="; ".join(errs) if errs else "all changed files parse",
+                       detail="\n".join(details))
 
 
 def _is_new_test_module(f: str) -> bool:
@@ -435,7 +447,8 @@ class ContractVerifier(Verifier):
                     required_skips.append(c["name"])
             elif rc != 0:
                 status = "ERROR" if rc == 124 else "NOT RUN" if rc == 127 else "FAILED"
-                failed.append((c, compress_output(out, 2000), out, status))
+                head = f"contract {c['name']} {status}: {key_reason(out)}" + (f"\nwhat to do: {c['hint']}" if c.get("hint") else "")
+                failed.append((c, head + "\n" + compress_output(out, 2000), out, status))
                 res.append(f"{c['name']}: {status}")
             else:
                 res.append(f"{c['name']}: ok")

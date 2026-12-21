@@ -24,6 +24,7 @@ from ..input_broker import InputBroker, run_interactive_python
 from ..util import run
 from ..apcm import shown_source_lines
 from ..cmdhints import command_hint
+from ..rejections import gone_note
 from ..verify.traceback import compress_output
 from ..verify.checks import passed_count
 from .registry import Registry, Tool, ToolContext, ToolResult, page_bounds as _page_bounds, recall_page_chars
@@ -145,7 +146,7 @@ def read_file(a, ctx):
     if is_sensitive_path(rel, ctx.ws.con.sensitive_excludes):
         return ToolResult(False, f"blocked sensitive path: {rel}", mutated=False)
     if rel == "." or not p.is_file():
-        return ToolResult(False, f"{a['path']} is not a file inside the repository")
+        return ToolResult(False, f"{a['path']} is not a file inside the repository" + gone_note(getattr(ctx.ws, "rejections", None), rel))
     if p.suffix.lower() == ".ipynb":
         return ToolResult(False, f"{rel} is a structured Jupyter notebook. Use read_notebook(path={rel!r}) to preserve cell boundaries, IDs and cell types.", mutated=False)
     lines = read_text(p).split("\n")
@@ -484,7 +485,8 @@ def _edit_result_text(r: dict, title: str) -> ToolResult:
                           display=f"{label} and committed ({r['lines']} changed lines in {r['files']}). checks: {ran}\n{r['diff']}", mutated=True)
     bad = [v for v in r["verdicts"] if v.failed]
     detail = "\n".join(f"[{v.name}] {v.summary}" + (f"\n{v.detail}" if v.detail else "") for v in bad)
-    return ToolResult(False, f"REJECTED and rolled back. checks: {ran}\n{detail}", mutated=False)
+    guidance = ("\n" + r["guidance"]) if r.get("guidance") else ""      # what became of the edit, why, what to do (nsoh/rejections.py)
+    return ToolResult(False, f"REJECTED and rolled back. checks: {ran}\n{detail}{guidance}", mutated=False)
 
 
 def _receipted(res: ToolResult, r: dict) -> ToolResult:

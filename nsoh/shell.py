@@ -111,6 +111,12 @@ def _windows_posix_compat(command: str) -> str | list[str] | None:
             "sys.stdout.write(''.join(pathlib.Path(p).read_text(errors='replace') for p in sys.argv[1:]))"
         )
         return [sys.executable, "-c", code, *argv[1:]]
+    if name == "mkdir" and len(argv) >= 3:
+        flags = [a for a in argv[1:] if a.startswith("-")]
+        paths = [a for a in argv[1:] if not a.startswith("-")]
+        if paths and flags and all(f in ("-p", "-pv", "-vp", "--parents", "-v") for f in flags) and any(f != "-v" for f in flags):
+            code = "import os,sys;[os.makedirs(p,exist_ok=True) for p in sys.argv[1:]]"
+            return [sys.executable, "-c", code, *paths]
     if name == "sed" and len(argv) >= 4 and argv[1] in ("-i", "-i.bak"):
         expression = argv[2]
         if len(expression) >= 4 and expression[0] == "s":

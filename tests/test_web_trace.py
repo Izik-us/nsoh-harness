@@ -99,6 +99,16 @@ def real_test(path: Path, name: str) -> str:
     return f"no function {name} in {path.name}"
 
 
+def where_to_work() -> str:
+    """One sentence for the agent: which phase it is really in, which rows are open, and what to do now."""
+    rs = rows()
+    cur = next((n for n in range(10) if any(PHASE_N[r["due"]] == n and r["status"] != "DONE" for r in rs)), 9)
+    open_rows = [r for r in rs if PHASE_N[r["due"]] == cur and r["status"] != "DONE"]
+    nxt = f" Next row: [{open_rows[0]['id']}] {open_rows[0]['req'][:150]}" if open_rows else ""
+    return (f"THE CURRENT PHASE IS W{cur} (open rows: {', '.join(r['id'] for r in open_rows[:8]) or 'none'}).{nxt} "
+            f"Do those rows now (WEB_EXEC_PROTOCOL.md section 3); do not start later phases.")
+
+
 def evidence_problems(r: dict) -> list[str]:
     toks, bad = tokens(r["ev"]), []
     keys = [k for k, _ in toks]
@@ -185,7 +195,8 @@ def test_phases_are_completed_in_order_and_gates_are_honest():
     for r in rs:
         n = PHASE_N[r["due"]]
         if r["status"] == "DONE" and n > 0:
-            assert gate[n - 1]["status"] == "DONE", f"{r['id']} (due {r['due']}) is DONE but phase W{n - 1} is not complete: one phase at a time"
+            assert gate[n - 1]["status"] == "DONE", (
+                f"{r['id']} (due {r['due']}) is DONE but phase W{n - 1} is not complete: one phase at a time. {where_to_work()}")
     for n, g in gate.items():
         if g["status"] == "DONE":
             open_rows = [r["id"] for r in rs if PHASE_N[r["due"]] <= n and r["status"] != "DONE"]
@@ -220,7 +231,9 @@ def test_web_package_imports_only_the_standard_library_and_nsoh():
         for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             mods = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""] if isinstance(n, ast.ImportFrom) and n.level == 0 else []
             for m in mods:
-                assert m.split(".")[0] in allowed, f"{f.relative_to(ROOT)} imports third-party module {m!r}"
+                assert m.split(".")[0] in allowed, (
+                    f"{f.relative_to(ROOT).as_posix()} imports third-party module {m!r}. The spec allows the standard library only "
+                    f"(hard rule 1): use urllib.request / http.client / ssl / socket / html.parser / sqlite3 instead, then send the file again")
 
 
 def test_no_new_runtime_dependencies():
@@ -245,9 +258,11 @@ def test_web_modules_exist_only_in_their_phase_and_only_those_in_the_spec():
     status = {r["id"]: r["status"] for r in rows()}
     for f in sorted(web.rglob("*.py")):
         rel = f.relative_to(web).as_posix()
-        assert f.parent == web and f.stem in MODULE_PHASE, f"nsoh/web/{rel} is not a module of the spec (allowed: {sorted(MODULE_PHASE)})"
+        assert f.parent == web and f.stem in MODULE_PHASE, f"nsoh/web/{rel} is not a module of the spec (allowed: {sorted(MODULE_PHASE)}). Do not create it."
         n = MODULE_PHASE[f.stem]
-        assert status[f"PHS-{n:02d}"] == "DONE", f"nsoh/web/{rel} belongs to phase W{n}, but phase W{n - 1} is not complete: one phase at a time"
+        assert status[f"PHS-{n:02d}"] == "DONE", (
+            f"nsoh/web/{rel} is a phase-W{n} module and may not exist yet: it is too early to write it. Your write was rolled back, so the "
+            f"file does not exist; do NOT retry it. {where_to_work()}")
 
 
 # ---------------------------------------------------------------- phase gate (opt-in)
@@ -259,7 +274,7 @@ def test_phase_gate_every_row_due_so_far_is_done_and_protected_code_is_untouched
     open_rows = [f"{r['id']}({r['due']},{r['status']})" for r in rows()
                  if PHASE_N[r["due"]] <= PHASE_N[phase] and r["status"] != "DONE" and r["id"] != own_gate]
     assert not open_rows, f"{len(open_rows)} rows due by {phase} are not DONE: {open_rows[:25]}"
-    stubs = [f"{f.relative_to(ROOT)}:{i}" for f in sorted((ROOT / "nsoh" / "web").rglob("*.py")) if (ROOT / "nsoh" / "web").is_dir()
+    stubs = [f"{f.relative_to(ROOT).as_posix()}:{i}" for f in sorted((ROOT / "nsoh" / "web").rglob("*.py")) if (ROOT / "nsoh" / "web").is_dir()
              for i, ln in enumerate(f.read_text(encoding="utf-8").split("\n"), 1)
              if re.search(r"NotImplementedError|#\s*(TODO|FIXME|XXX)|^\s*\.\.\.\s*$|^\s*pass\s*(#.*)?$", ln)]
     assert not stubs, f"stubs or placeholders left in nsoh/web: {stubs[:10]}"

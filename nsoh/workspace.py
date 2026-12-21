@@ -10,6 +10,7 @@ from .index.graph import CodeGraph
 from .index.store import Index
 from .learn import bootstrap_toolbook
 from .memory.constitution import Constitution
+from .rejections import RejectionLog, footer as rejection_footer, reason_of, signature as rejection_signature
 from .patching.edits import EditError, apply_edits, changed_line_count
 from .patching.sandbox import Sandbox, apply_patch_to_repo, sweep_stale_sandboxes
 from .textio import write_patch
@@ -40,6 +41,7 @@ class Workspace:
         self.toolbook = ToolBook(cfg.state_dir / "toolbook.json")         # learned per-tool argument knowledge
         bootstrap_toolbook(self.toolbook, cfg.state_dir)                 # learn from sessions that predate v0.4
         self.commits: list[str] = []
+        self.rejections = RejectionLog()  # what the model was told about rolled-back edits (repeat detection, vanished files)
         self.repo_dirty = False         # a command changed your real tree behind the sandbox's back
         self.refresh()
 
@@ -53,6 +55,13 @@ class Workspace:
         self.book = SymbolBook(self.index, self.cfg.state_dir / "symbolbook.json")   # persistent valid-symbol memory
         self.book.graph = self.graph
 
+    def _rejection_guidance(self, files, verdicts) -> str:
+        """Tell the model what became of its rolled-back edit, why, and what to do; escalate when it repeats."""
+        bad = [v for v in verdicts if v.failed]
+        new_files = [f for f in files if not (self.sb.path / f).exists()]
+        count = self.rejections.rejected(files, rejection_signature(bad), reason_of(bad), new_files)
+        return rejection_footer(files, new_files, bad, count)
+
     def try_edits(self, edits, commit: bool = True, title: str = "agent edit") -> dict:
         """Apply -> verify in the sandbox. Passing edits are committed (state advances); failures are rolled back."""
         sb = self.sb
@@ -62,12 +71,13 @@ class Workspace:
             sb.track(self._existing(apply_edits(sb.path, edits, notes)))
         except EditError as e:
             sb.reset()
-            return {"ok": False, "verdicts": [Verdict("apply", False, summary=str(e)[:700])], "diff": "", "lines": 0, "files": []}
+            verdicts = [Verdict("apply", False, summary=str(e)[:700])]
+            return {"ok": False, "verdicts": verdicts, "diff": "", "lines": 0, "files": [], "guidance": self._rejection_guidance([], verdicts)}
         changes = sb.changes()
         if not changes or not sb.diff().strip():    # a no-op edit must not pass vacuously
             sb.reset()
-            return {"ok": False, "verdicts": [Verdict("noop", False, summary="the edit changes nothing (no file differs)")],
-                    "diff": "", "lines": 0, "files": []}
+            verdicts = [Verdict("noop", False, summary="the edit changes nothing (no file differs)")]
+            return {"ok": False, "verdicts": verdicts, "diff": "", "lines": 0, "files": [], "guidance": self._rejection_guidance([], verdicts)}
         verification_code = "\n\n".join(f"# {name}\n{new or ''}" for name, (_old, new) in changes.items())
         broker = InputBroker(llm=self.llm, task=title, code=verification_code)
         ctx = VerifyContext(self.cfg, sb, self.index, self.graph, self.con, changes, set(),
@@ -77,12 +87,14 @@ class Workspace:
         diff, lines = sb.diff(), sum(changed_line_count(o, n) for o, n in changes.values())
         files = list(changes)
         sb.reset()
+        guidance = "" if ok else self._rejection_guidance(files, verdicts)
         if ok and commit:
             sb.track(self._existing(apply_edits(sb.path, edits)))
             sb.commit(f"nsoh: {title}")
             self.commits.append(title)
+            self.rejections.accepted(files)
             self.refresh()
-        return {"ok": ok, "verdicts": verdicts, "diff": diff, "lines": lines, "files": files, "notes": notes}
+        return {"ok": ok, "verdicts": verdicts, "diff": diff, "lines": lines, "files": files, "notes": notes, "guidance": guidance}
 
     def _existing(self, rels) -> list[str]:
         return [r for r in (rels or []) if (self.sb.path / r).exists()]

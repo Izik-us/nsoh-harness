@@ -51,6 +51,9 @@ nsoh run "…" --apply            # apply the verified patch to the working tree
 ## Honest limits (Mk1 core)
 * Python remains the full reference index. JavaScript/TypeScript/C/C++/MATLAB adapters provide lightweight syntax, symbol, diagnostics, and runtime capabilities; call resolution and cross-language semantics are heuristic or unavailable.
 * Constitution contract scripts (`contracts` in `.nsoh/constitution.json`) are **executed** in the sandbox, just like the project's tests. Only use a constitution you trust.
+* A contract may carry an optional `"hint"` string: it is shown to the agent next to the failure reason ("what to do"). Every rejected edit now ends with a
+  plain statement of what became of it (nothing was written; a new file does not exist), a stronger warning the 2nd and 3rd time the same rejection repeats,
+  and `read_file` on a file whose write was rolled back says so. Windows: `mkdir -p` is translated instead of reaching `cmd.exe`.
 * Contracts that need `torch` (CHIMERA profile) skip with exit code 77 when torch is missing; a skipped or errored mandatory check escalates as an environment problem instead of spending repair rounds.
 * Sandbox is a private copy with its own git history; files > 3 MB are not copied (reported in the run notes).
 * Sequential sample evaluation; parallel worktrees are a straightforward extension.
