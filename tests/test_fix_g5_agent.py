@@ -589,7 +589,7 @@ def test_length_stop_is_reported_as_truncated(ollama):
 def test_keep_alive_is_sent_with_every_chat(ollama):
     OllamaLLM("m", ollama).chat([{"role": "user", "content": "x"}])
     chats = [b for p, b in FakeOllama.bodies if p == "/api/chat"]
-    assert chats and chats[-1]["keep_alive"] == "120m" and chats[-1]["options"]["num_predict"] == 2048
+    assert chats and chats[-1]["keep_alive"] == "60m" and chats[-1]["options"]["num_predict"] == 2048
 
 
 def test_client_window_is_clamped_to_the_model_maximum(ollama):
@@ -613,7 +613,7 @@ def test_model_load_default_window_and_ensure_clamp():
         def show(self, name):
             return {"max_ctx": 32768}
 
-        def load(self, name, num_ctx=8192, keep_alive="120m"):
+        def load(self, name, num_ctx=8192, keep_alive="60m"):
             MM.loaded = num_ctx
             return {"ok": True, "load_s": 0.0}
 
