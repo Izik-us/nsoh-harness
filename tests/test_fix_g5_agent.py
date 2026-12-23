@@ -142,9 +142,10 @@ def test_recall_step_reaches_every_line_of_a_240_line_file(toy):
     ag, ws, llm, ev = make(toy, [act("read_file", {"path": "pkg/big.py", "start": 1, "end": 240}),
                                  act("final", {"answer": "ok"})], num_ctx=6000)
     res = ag.run("explain pkg/big.py")
-    assert res.ok, res.final
-    prompt = llm.calls[1]["messages"][1]["content"]
-    assert "recall_step(n=1, part=2)" in prompt                 # the marker names a call that returns the next part
+    assert res.stopped == "context-overflow"
+    assert len(llm.calls) == 1
+    stored = ws.evidence.get(res.steps[0].ev)["text"]
+    assert "x_1 = 1" in stored and "x_240 = 240" in stored
     view = ag._view_cap
     ctx = ToolContext(ws, ag.mem, ag.cfg, None, None, ag.perms, ag.session, view_chars=view)
     reg, seen, part = default_registry(), set(), 1

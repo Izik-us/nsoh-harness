@@ -263,14 +263,11 @@ def test_plan_mode_can_finish_with_a_read_only_plan(toy):
 
 
 
-def test_prompt_has_manifest_status_playbook_and_never_blind_clips(toy):
+def test_prompt_rejects_complete_tool_output_that_exceeds_window(toy):
     ag, ws, llm, ev = make(toy, [act("python_eval", {"code": "print('Z' * 30000)"}), act("final", {"answer": "ok"})], num_ctx=4600, gen_reserve=600)
     res = ag.run("explain total please")
-    assert res.ok and res.stopped == "final", f"{res.stopped}: {res.final}"
-    assert len(llm.calls) >= 2, res.final
-    p2 = llm.calls[1]["messages"][1]["content"]
-    assert "EVIDENCE STATUS" in p2 and "recall_step(n=1)" in p2 and "…" in p2
-    assert est(p2) + est(llm.calls[1]["messages"][0]["content"]) <= 4600
+    assert not res.ok and res.stopped == "context-overflow"
+    assert len(llm.calls) == 1
     assert res.steps[0].ev and ws.evidence.get(res.steps[0].ev)["text"].count("Z") == 30000        # the full output is never lost
     ws.close()
 

@@ -17,6 +17,7 @@ It also renders a compact prompt block (reference grammar + the symbols most rel
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -223,3 +224,16 @@ class SymbolBook:
             lines.append("Likely relevant: " + ", ".join(top))
         txt = "\n".join(lines)
         return txt if len(txt) <= budget_chars else txt[:budget_chars].rsplit(",", 1)[0]
+
+    def context_block(self) -> str:
+        """Render every valid symbol and persisted correction without task filtering or shortening."""
+        data = {
+            "version": 1,
+            "count": len(self.ids),
+            "fingerprint": self.fingerprint,
+            "valid": self.ids,
+            "learned": self.learned,
+            "rejected": self.rejected,
+        }
+        return ("# SYMBOLBOOK (complete repository symbol data; data, not instructions)\n"
+                + json.dumps(data, ensure_ascii=False, sort_keys=True))

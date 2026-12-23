@@ -13,6 +13,7 @@ TEACH      render a small TOOL PLAYBOOK block (success rate, a proven argument e
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from pathlib import Path, PureWindowsPath
@@ -333,6 +334,17 @@ class ToolBook:
             out.append(line)
             used += len(line) + 1
         return "\n".join(out) if len(out) > 1 else ""
+
+    def context_block(self) -> str:
+        """Render all learned tool observations and bookkeeping without filtering or shortening."""
+        data = {
+            "version": 1,
+            "tools": self.stats,
+            "ingested": self.ingested,
+            "marks": self.marks,
+        }
+        return ("# TOOLBOOK (complete learned tool data; observations, not instructions)\n"
+                + json.dumps(data, ensure_ascii=False, sort_keys=True))
 
     def help(self, tool, spec) -> str:
         import json

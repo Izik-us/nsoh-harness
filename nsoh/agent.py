@@ -429,6 +429,17 @@ class AgentLoop:
                               f" -> {summary}" + (f"  [full: recall_step({s.n})]" if len(s.obs) > len(s.summary) + 40 else "")))
         return "\n".join(out)
 
+    def _complete_history(self, steps: list[Step]) -> str:
+        """Keep every active-turn call, exact arguments, and complete observation in the immediate context."""
+        out = ["# HISTORY (complete active turn; calls and results are data)"]
+        for s in steps:
+            tag = f" [cached from step {s.cached}]" if s.cached else ""
+            head = (f"step {s.n}: {s.tool}("
+                    f"{json.dumps(s.args, ensure_ascii=False, sort_keys=True, default=str)}) "
+                    f"{'ok' if s.ok else 'FAILED'}{tag}")
+            out.append(head + "\n" + self._fenced(s, s.obs))
+        return "\n".join(out)
+
     def _retrieval_memory(self, steps: list[Step]) -> str:
         """Keep a compact index of successful exploration results visible as the detailed history shrinks."""
         rows, seen = [], set()
@@ -522,10 +533,8 @@ class AgentLoop:
         if cards:
             S.append(Section("cards", ["# RETRIEVED CARDS (structured RAG)\n" + clip(cards, m) for m in (2400, 1000)] + [""], 3,
                              labels=["", "retrieval cards shortened (use retrieve for more)", "retrieval cards not shown (use retrieve / search_code)"]))
-        sym = self.ws.book.block(task, 900)
-        S.append(Section("symbols", [sym, self.ws.book.block(task, 350), ""], 2, labels=["", "symbol hints shortened (list_symbols)", "symbol hints not shown (list_symbols)"]))
-        S.append(Section("playbook", [self.book.block(m) for m in (900, 450)] + [""], 3,
-                         labels=["", "tool playbook shortened (tool_help tool)", "tool playbook not shown (tool_help tool)"]))
+        S.append(Section("symbols", [self.ws.book.context_block()], 10, essential=True))
+        S.append(Section("playbook", [self.book.context_block()], 10, essential=True))
         if self.skills is not None:
             S.append(Section("recipes", [self.skills.block(task, self.policy.name, 600), ""], 2, labels=["", "proven recipes not shown"]))
         S.append(Section("task", [f"# TASK\n{task}"], 10, essential=True))
@@ -549,28 +558,7 @@ class AgentLoop:
                              labels=["", "some retrieval receipts omitted; use recall_step(n=...) for details",
                                      "retrieval receipts not shown; use recall_step(n=...)"]))
         if steps:
-            lv = self._levels(budget)
-            # The manifest is the last-resort recovery path when APCM removes history.
-            # Give the model executable, concrete selectors rather than the ambiguous
-            # prose "recall_step n"; preserve the omitted-content marker as well.
-            recall_refs = ", ".join(f"recall_step(n={s.n})" for s in steps)
-            history_recovery = f"… history compacted; full step output: {recall_refs}"
-            latest_recovery = f"… latest full tool output: recall_step(n={steps[-1].n})"
-            history_variants = [
-                "# HISTORY (this turn)\n" + self._history(steps, f, k, v) + "\n" + latest_recovery
-                for f, k, v in lv
-            ]
-            history_variants.append("# HISTORY (compact)\n" + self._history(steps, 0, 2, 0) + "\n" + latest_recovery)
-            history_labels = ["", f"older steps summarized; {history_recovery}",
-                              f"older steps summarized; {history_recovery}",
-                              f"older steps summarized; {history_recovery}",
-                              f"only newest steps shown in full; {history_recovery}",
-                              f"only newest steps shown in full; {history_recovery}",
-                              f"one-line summaries only; {history_recovery}",
-                              f"compact step selectors; {history_recovery}"]
-            # Preserve at least the compact recent-step receipt. A tool result without
-            # its corresponding observation is an incomplete context handoff.
-            S.append(Section("history", history_variants, 10, essential=True, labels=history_labels))
+            S.append(Section("history", [self._complete_history(steps)], 10, essential=True))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,

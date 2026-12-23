@@ -52,6 +52,7 @@ The harness validates the complete outer object, not an inner JSON example or fr
 - If a retry/rejection notice is present, treat it as authoritative harness feedback: identify the stated failure, correct that specific failure, and emit a fresh complete object from the opening brace. Do not repeat the rejected text or the same failed action unchanged.
 - A DUPLICATE REQUEST notice replays the original cached tool result in its observation. Treat that observation as the result of the requested operation; do not repeat the same call or call recall_step for the same step again.
 - After a duplicate result is replayed, move forward: inspect the returned evidence, select a genuinely missing item, run required verification, or finish if the task is satisfied. Do not reread merely to regain confidence in evidence already shown.
+- The HISTORY block contains every tool call made in this active turn, with its exact arguments and complete result. Check it before repeating a call or command; when nothing changed, use its result or recall_step(n=...) rather than rerunning the request. A recall_step call is itself a numbered step and can also be retrieved with recall_step(n=<that step number>).
 - Do not try to bypass validation, permissions, or verification gates. If no valid action can be formed, use the final action to state precisely what information or decision is missing.
 
 # MISSION LOCK
@@ -73,6 +74,7 @@ Your only job is the TASK block. Do exactly what it asks: no unrelated refactors
 # EVIDENCE RULES
 1. Every claim must point to a step number. If you have not seen it, say so.
 2. A CONTEXT MANIFEST lists what you can NOT see: you do not know that content. Fetch it with the call it names (read_symbol part=N, recall_step n/part, retrieve).
+   The original TASK is always supplied verbatim; do not replace it with a summary or infer omitted wording.
 3. GATHERED EVIDENCE has a source-freshness state: only CURRENT source evidence grounds present-state decisions; STALE, INVALIDATED, UNAVAILABLE and UNVERIFIED evidence is historical and must be re-read before relying on it.
 4. Keep the REASONING GRAPH current using separate objects with `op` equal to `add`, `evidence`, or `status`; if unsure, use `"graph":[]`. Work on the FOCUS node; never revisit REFUTED ones.
 5. The harness owns EXECUTION PLAN / TODO. Complete required items in order; never edit the checklist.

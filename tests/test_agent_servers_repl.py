@@ -105,6 +105,41 @@ def test_duplicate_recall_replays_full_original_observation(toy):
     ws.close()
 
 
+def test_prompt_keeps_complete_books_task_and_nested_recall_history(toy):
+    task = "Check λ exactly.\nKeep this second line and its trailing spaces.  "
+    ag, ws, _, llm, _ = agent(toy, [
+        act("read_file", {"path": "pkg/core.py"}),
+        act("recall_step", {"n": 1}),
+        act("recall_step", {"n": 2}),
+        act("recall_step", {"n": 3}),
+        act("final", {"answer": "The original read and recall chain are available."}),
+    ])
+    ag.book.stats["unrelated_history"] = {"calls": 17, "marker": "must remain unfiltered"}
+    expected_symbols = ws.book.context_block()
+
+    res = ag.run(task)
+
+    assert res.ok and res.stopped == "final"
+    assert len(llm.calls) == 5
+    for call in llm.calls:
+        prompt = call["messages"][1]["content"]
+        assert f"# TASK\n{task}" in prompt
+        assert expected_symbols in prompt
+        assert "# TOOLBOOK (complete learned tool data" in prompt
+        assert '"unrelated_history": {"calls": 17, "marker": "must remain unfiltered"}' in prompt
+    final_prompt = llm.calls[4]["messages"][1]["content"]
+    for record in (
+        'step 1: read_file({"path": "pkg/core.py"}) ok',
+        'step 2: recall_step({"n": 1}) ok',
+        'step 3: recall_step({"n": 2}) ok',
+        'step 4: recall_step({"n": 3}) ok',
+    ):
+        assert record in final_prompt
+    assert "return a - b" in final_prompt
+    assert "complete active turn" in final_prompt
+    ws.close()
+
+
 def test_rag_plan_runs_first(toy):
     ag, ws, mem, llm, ev = agent(toy, [{"queries": ["add"], "symbols": ["Calculator.total"]}, act("final", {"answer": "ok"})], rag=True)
     assert ag.run("explain total").ok and "plan" in ev and ev.index("plan") < ev.index("thinking")

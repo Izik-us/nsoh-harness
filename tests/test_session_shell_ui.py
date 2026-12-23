@@ -648,11 +648,12 @@ def test_cumulative_usage_persists_when_a_session_is_resumed(tmp_path):
     assert resumed.usage["prompt_tokens"] == 2000
 
 
-def test_clipped_state_is_not_shown_to_the_user_but_prompt_stays_bounded(toy):
+def test_complete_tool_output_is_kept_for_the_user_and_not_sent_partially(toy):
     ag, ws, mem, llm, ev = make(toy, [act("python_eval", {"code": "print('Z' * 20000)"}), act("final", {"answer": "ok"})])
     res = ag.run("print a lot")
+    assert not res.ok and res.stopped == "context-overflow"
     assert len(res.steps[0].text) > 19000                         # the user (and session) get all of it
-    assert len(llm.calls[1]["messages"][1]["content"]) < 9000     # the 8k-token window still gets a bounded view
+    assert len(llm.calls) == 1                                    # no second request is sent with a clipped history
     ws.close()
 
 
