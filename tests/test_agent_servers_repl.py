@@ -70,6 +70,16 @@ def test_loop_and_invalid_json_guards(toy):
     ws.close()
 
 
+def test_agent_uses_configured_session_temperature(toy):
+    ag, ws, _, llm, _ = agent(toy, [act("final", {"answer": "ok"})])
+    ag.cfg.temperature = 0.73
+
+    res = ag.run("answer briefly")
+
+    assert res.ok and llm.calls[0]["temperature"] == 0.73
+    ws.close()
+
+
 def test_duplicate_read_points_to_gathered_result_and_recall(toy):
     ag, ws, _, llm, _ = agent(toy, [
         act("read_file", {"path": "pkg/core.py"}),

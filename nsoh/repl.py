@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 import subprocess
@@ -42,7 +43,8 @@ Just type to talk to the agent — it remembers earlier messages, what it learne
   /forget  /remember <note>  /notes
   /playbook  /evidence <id> [page]  /symbols [path] [query]  /learn   what the harness has learned / the immutable evidence store
   /find <q>  /map [sym]  /reach <sym>  /impact <sym>  /focus <file[:a-b]>  /chat <msg>
-  /model <n>  /models  /load  /unload  /pull <n>  /set <key> <val>  /tips  /clear  /help  /quit"""
+  /model <n>  /models  /load  /unload  /pull <n>  /set <key> <val>
+  /tune [temperature <0..2>] [ctx <tokens>]  /tips  /clear  /help  /quit"""
 
 
 class Repl:
@@ -533,7 +535,7 @@ class Repl:
     def cmd_chat(self, a, r):
         self.p(self.c("90", "(streaming, no tools)"))
         res = self.llm.chat([{"role": "system", "content": "You are a concise coding assistant."}, {"role": "user", "content": r}],
-                            temperature=0.4, purpose="chat", on_token=lambda t: self.ui.w(t))
+                            temperature=self.cfg.temperature, purpose="chat", on_token=lambda t: self.ui.w(t))
         self.p()
         if not getattr(res, "ok", True):
             self.p(self.c("31", f"chat failed: {getattr(res, 'error', '') or 'unknown error'}"))
@@ -722,6 +724,43 @@ class Repl:
                   "n_samples": 1, "max_repairs": 0, "max_subtasks": 1, "max_also": 0, "loop_limit": 1, "invalid_limit": 1,
                   "shell_timeout": 1, "test_timeout": 1, "contract_timeout": 1, "max_changed_lines": 1}
 
+    def cmd_tune(self, a, r):
+        if not a:
+            return self.p(f"temperature = {self.cfg.temperature:g}; ctx = {self.cfg.num_ctx}")
+        if len(a) % 2:
+            return self.p("usage: /tune [temperature <0..2>] [ctx <tokens>]")
+        changes = {}
+        for key, raw in zip(a[::2], a[1::2]):
+            key = key.lower()
+            if key in ("temperature", "temp"):
+                if "temperature" in changes:
+                    return self.p("temperature was specified more than once")
+                try:
+                    value = float(raw)
+                except ValueError:
+                    return self.p("temperature must be a number from 0 to 2")
+                if not math.isfinite(value) or not 0 <= value <= 2:
+                    return self.p("temperature must be a number from 0 to 2")
+                changes["temperature"] = value
+            elif key in ("ctx", "num_ctx"):
+                if "num_ctx" in changes:
+                    return self.p("ctx was specified more than once")
+                try:
+                    value = int(raw)
+                except ValueError:
+                    return self.p("ctx must be an integer of at least 1024")
+                if value < 1024:
+                    return self.p("ctx must be an integer of at least 1024")
+                changes["num_ctx"] = value
+            else:
+                return self.p(f"unknown tuning option {key!r}; use temperature or ctx")
+        if "temperature" in changes:
+            self.cfg.temperature = changes["temperature"]
+        if "num_ctx" in changes:
+            self.cfg.num_ctx = self.llm.num_ctx = changes["num_ctx"]
+        self.agent = None
+        self.p(f"temperature = {self.cfg.temperature:g}; ctx = {self.cfg.num_ctx}")
+
     def cmd_set(self, a, r):
         if len(a) != 2 or not hasattr(self.cfg, a[0]) or a[0] in ("repo", "state_dir", "state_dirname"):
             return self.p("usage: /set <config key> <value>")
@@ -736,6 +775,8 @@ class Repl:
                 val = type(cur)(text)
             except ValueError:
                 return self.p(self.c("31", f"{key} takes a {type(cur).__name__}, not {text!r}"))
+            if key == "temperature" and (not math.isfinite(val) or not 0 <= val <= 2):
+                return self.p(self.c("31", "temperature must be a number from 0 to 2"))
             low = self.MIN_VALUES.get(key, 0)
             if val < low:
                 return self.p(self.c("31", f"{key} must be at least {low}"))

@@ -73,6 +73,7 @@ nsoh run "goal"           # batch pipeline: plan -> verify -> patch, prints a me
 Terminal: free text goes to the agent (live step trace, per-call `⏱ ttft / tok/s / ctx%`, status footer with model
 state, GPU residency, context bar, throughput). `/help` lists slash commands: `/status /ctx /metrics /tools /find /map
 /reach /impact /graph /facts /memory /remember /run /chat /diff /apply /undo /focus /model /models /load /unload /pull /set`.
+Use `/tune temperature 0.4 ctx 32768` to change the interactive agent/chat temperature and context for the current process; either pair can be supplied alone. `/set temperature <value>` and `/set num_ctx <tokens>` remain available individually.
 
 ## What the agent layer adds
 Warm-load retries with smaller `num_ctx` values only when Ollama reports a memory-allocation failure. The selected fallback applies for the current process; set `num_ctx` in `.nsoh/config.json` to avoid retrying a larger value next launch.

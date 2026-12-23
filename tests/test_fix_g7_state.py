@@ -108,6 +108,47 @@ def test_set_parses_booleans_rejects_bad_values_and_unsupported_keys(toy):
     assert cfg.num_ctx == 60000 and cfg.pack_budget == 45000 and cfg.max_steps == 40
     r.slash("/set num_ctx 8192")
     assert cfg.num_ctx == 8192 and r.llm.num_ctx == 8192
+    r.slash("/set temperature 0.6")
+    assert cfg.temperature == 0.6
+    r.slash("/set temperature 2.1")
+    assert cfg.temperature == 0.6 and "from 0 to 2" in out.getvalue()
+
+
+def test_tune_updates_temperature_and_context_for_session(toy):
+    r, cfg, out = repl_for(toy, OllamaLLM("m", dead_url(), 60000))
+    r.agent = object()
+
+    r.slash("/tune temperature 0.65 ctx 16384")
+
+    assert cfg.temperature == 0.65
+    assert cfg.num_ctx == r.llm.num_ctx == 16384
+    assert r.agent is None
+    assert "temperature = 0.65; ctx = 16384" in out.getvalue()
+
+    r.slash("/tune temp 0.25")
+    assert cfg.temperature == 0.25 and cfg.num_ctx == 16384
+    r.slash("/tune ctx 4096")
+    assert cfg.temperature == 0.25 and cfg.num_ctx == r.llm.num_ctx == 4096
+
+
+def test_tune_rejects_invalid_values_without_partial_changes(toy):
+    r, cfg, out = repl_for(toy)
+    r.slash("/tune temperature 0.8 ctx 512")
+    assert cfg.temperature == 0.2 and cfg.num_ctx == 60000
+    assert "at least 1024" in out.getvalue()
+
+    out.truncate(0)
+    r.slash("/tune temperature NaN")
+    assert cfg.temperature == 0.2 and "from 0 to 2" in out.getvalue()
+
+
+def test_chat_uses_tuned_session_temperature(toy):
+    r, cfg, out = repl_for(toy)
+    cfg.temperature = 0.8
+
+    r.cmd_chat([], "hi")
+
+    assert r.llm.calls[0]["temperature"] == 0.8
 
 
 def test_load_applies_successful_fallback_context_to_runtime(toy):

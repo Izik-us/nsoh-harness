@@ -691,7 +691,7 @@ class AgentLoop:
         attach_told: set[str] = set()
         self._attach_notes = []
         repeats = invalid = unreachable = turn_i = gate_refusals = 0
-        temp, note = 0.2, ""
+        temp, note = self.cfg.temperature, ""
         try:
             while True:
                 if self.cancelled:
@@ -766,8 +766,8 @@ class AgentLoop:
                     else:
                         invalid += 1
                     # Formatting/schema failures are not improved by injecting sampling randomness.
-                    # Keep the agent's low deterministic temperature and provide actionable diagnostics.
-                    temp = 0.2
+                    # Preserve the configured session temperature while providing actionable diagnostics.
+                    temp = self.cfg.temperature
                     detail = error[:500]
                     if kind == "truncated":
                         note = (
