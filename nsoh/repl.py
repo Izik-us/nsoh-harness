@@ -154,12 +154,20 @@ class Repl:
             line = line[:-1].rstrip() + "\n" + self.inp(self.ui.rl(self.c("90", "  … "))).rstrip()
         return line.strip()
 
+    def _adopt_loaded_context(self, result: dict):
+        context = result.get("num_ctx")
+        if (result.get("ready") and result.get("model") in (None, self.llm.model)
+                and isinstance(context, int) and not isinstance(context, bool) and context > 0):
+            self.cfg.num_ctx = self.llm.num_ctx = context
+
     def start(self, warm: bool = True):
         self.ensure_ws()
         if warm and hasattr(self.llm, "url"):
             r = self.models.ensure(self.llm.model, self.cfg.num_ctx)
+            self._adopt_loaded_context(r)
             if r.get("ready"):
-                self.p(self.c("90", f"model loaded in {r['load_s']:.1f}s · {r.get('params', '?')} {r.get('quant', '')} · max ctx {r.get('max_ctx', '?')}"))
+                self.p(self.c("90", f"model loaded in {r['load_s']:.1f}s · {r.get('params', '?')} {r.get('quant', '')} · "
+                                    f"ctx {self.cfg.num_ctx} · max ctx {r.get('max_ctx', '?')}"))
             else:
                 self.p(self.c("31", "model not ready: ") + r.get("error", "unknown"))
             for w in r.get("warnings", []):
@@ -686,7 +694,8 @@ class Repl:
 
     def cmd_load(self, a, r):
         res = self.models.ensure(r or self.llm.model, self.cfg.num_ctx)
-        self.p(f"ready in {res['load_s']:.1f}s" if res.get("ready") else self.c("31", res.get("error", "failed")))
+        self._adopt_loaded_context(res)
+        self.p(f"ready in {res['load_s']:.1f}s · ctx {self.cfg.num_ctx}" if res.get("ready") else self.c("31", res.get("error", "failed")))
         for w in res.get("warnings", []):
             self.p(self.c("33", "warning: ") + w)
 

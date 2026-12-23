@@ -110,6 +110,16 @@ def test_set_parses_booleans_rejects_bad_values_and_unsupported_keys(toy):
     assert cfg.num_ctx == 8192 and r.llm.num_ctx == 8192
 
 
+def test_load_applies_successful_fallback_context_to_runtime(toy):
+    r, cfg, out = repl_for(toy, OllamaLLM("m", dead_url(), 262100))
+    r.models.ensure = lambda name, num_ctx: {"ready": True, "num_ctx": 32768, "load_s": 0.1, "warnings": []}
+
+    r.cmd_load([], "")
+
+    assert cfg.num_ctx == r.llm.num_ctx == 32768
+    assert "ctx 32768" in out.getvalue()
+
+
 def test_set_model_and_url_reach_the_client_and_model_manager(toy):
     llm = OllamaLLM("m1", dead_url(), 8192)
     r, cfg, out = repl_for(toy, llm)

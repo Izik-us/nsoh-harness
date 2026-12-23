@@ -1,6 +1,8 @@
+import io
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.error import HTTPError
 
 import pytest
 
@@ -109,6 +111,70 @@ def test_model_manager(server):
     pulled = mm.ensure("other:7b", auto_pull=True)
     assert pulled["ready"]
     assert not ModelManager("http://127.0.0.1:9").ensure("x")["ready"]
+
+
+def test_model_load_preserves_ollama_http_error_body():
+    mm = ModelManager()
+
+    def fail(*args, **kwargs):
+        raise HTTPError("http://localhost:11434/api/generate", 500, "Internal Server Error", {},
+                        io.BytesIO(b'{"error":"model requires more system memory"}'))
+
+    mm._post = fail
+    result = mm.load("qwen3.5:9b", num_ctx=262100)
+    assert not result["ok"]
+    assert result["error"] == "Ollama HTTP 500: model requires more system memory"
+
+
+def test_model_manager_retries_memory_limited_context_only():
+    class MM(ModelManager):
+        attempts = []
+
+        def reachable(self):
+            return True
+
+        def has(self, name):
+            return True
+
+        def show(self, name):
+            return {"max_ctx": 262144}
+
+        def load(self, name, num_ctx=8192, keep_alive="60m"):
+            self.attempts.append(num_ctx)
+            if num_ctx > 32768:
+                return {"ok": False, "error": "Ollama HTTP 500: model requires more system memory", "load_s": 0.1}
+            return {"ok": True, "load_s": 0.2}
+
+    mm = MM()
+    result = mm.ensure("qwen3.5:9b", num_ctx=262100)
+    assert result["ready"]
+    assert result["num_ctx"] == 32762
+    assert mm.attempts == [262100, 131050, 65525, 32762]
+    assert any("loaded with num_ctx 32762" in warning for warning in result["warnings"])
+
+
+def test_model_manager_does_not_retry_non_memory_load_errors():
+    class MM(ModelManager):
+        attempts = 0
+
+        def reachable(self):
+            return True
+
+        def has(self, name):
+            return True
+
+        def show(self, name):
+            return {}
+
+        def load(self, name, num_ctx=8192, keep_alive="60m"):
+            self.attempts += 1
+            return {"ok": False, "error": "Ollama HTTP 500: invalid model format", "load_s": 0.1}
+
+    mm = MM()
+    result = mm.ensure("qwen3.5:9b", num_ctx=262100)
+    assert not result["ready"]
+    assert result["error"] == "Ollama HTTP 500: invalid model format"
+    assert mm.attempts == 1
 
 
 def test_stream_without_done_is_rejected_and_keeps_diagnostics():

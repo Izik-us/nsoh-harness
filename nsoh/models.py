@@ -1,9 +1,14 @@
 """Model loading system (Ollama): list, pull with progress, warm-load with keep_alive, unload, inspect, readiness check."""
 from __future__ import annotations
 
+import http.client
 import json
 import time
+import urllib.error
 import urllib.request
+
+
+MIN_LOAD_CONTEXT = 1024
 
 
 class ModelManager:
@@ -90,8 +95,29 @@ class ModelManager:
             if isinstance(d, dict) and d.get("error"):
                 return {"ok": False, "error": str(d["error"])[:200], "load_s": time.time() - t}
             return {"ok": True, "load_s": time.time() - t}
+        except urllib.error.HTTPError as e:
+            try:
+                raw = e.read().decode("utf-8", "replace")
+            except (OSError, http.client.HTTPException):
+                raw = ""
+            try:
+                body = json.loads(raw)
+                message = str(body.get("error") or raw) if isinstance(body, dict) else raw
+            except ValueError:
+                message = raw
+            message = " ".join((message or str(e.reason or "")).split())[:300]
+            return {"ok": False, "error": f"Ollama HTTP {e.code}: {message}", "load_s": time.time() - t}
         except Exception as e:
             return {"ok": False, "error": str(e)[:120], "load_s": time.time() - t}
+
+    @staticmethod
+    def _memory_pressure(error: str) -> bool:
+        message = error.lower()
+        return any(term in message for term in (
+            "out of memory", "not enough memory", "more system memory", "requires more memory",
+            "failed to allocate", "unable to allocate", "could not allocate", "memory allocation",
+            "kv cache",
+        ))
 
     def unload(self, name: str) -> bool:
         try:
@@ -120,10 +146,25 @@ class ModelManager:
             # Plan and load against what the model can actually hold, not the larger configured value.
             out["warnings"].append(f"num_ctx {num_ctx} exceeds the model's max context {max_ctx}; using {max_ctx}")
             num_ctx = max_ctx
+        requested_ctx = num_ctx
+        ld = self.load(name, num_ctx, keep_alive)
+        if not ld["ok"] and self._memory_pressure(ld.get("error", "")):
+            candidate = num_ctx
+            while candidate > MIN_LOAD_CONTEXT and self._memory_pressure(ld.get("error", "")):
+                candidate = max(MIN_LOAD_CONTEXT, candidate // 2)
+                retry = self.load(name, candidate, keep_alive)
+                ld = retry
+                if retry["ok"]:
+                    num_ctx = candidate
+                    out["warnings"].append(
+                        f"Ollama could not load num_ctx {requested_ctx} with available memory; "
+                        f"loaded with num_ctx {num_ctx}. Set num_ctx to {num_ctx} in .nsoh/config.json "
+                        "to avoid retrying the larger context next time."
+                    )
+                    break
         out["num_ctx"] = num_ctx
         if num_ctx > 16384:
             out["warnings"].append("large num_ctx raises VRAM use and slows prefill; small verified packs usually work better")
-        ld = self.load(name, num_ctx, keep_alive)
         out["ready"], out["load_s"] = ld["ok"], ld["load_s"]
         if not ld["ok"]:
             out["error"] = ld.get("error", "load failed")

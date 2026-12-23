@@ -75,6 +75,8 @@ state, GPU residency, context bar, throughput). `/help` lists slash commands: `/
 /reach /impact /graph /facts /memory /remember /run /chat /diff /apply /undo /focus /model /models /load /unload /pull /set`.
 
 ## What the agent layer adds
+Warm-load retries with smaller `num_ctx` values only when Ollama reports a memory-allocation failure. The selected fallback applies for the current process; set `num_ctx` in `.nsoh/config.json` to avoid retrying a larger value next launch.
+
 | Piece | Module | Idea |
 |---|---|---|
 | Metrics | `telemetry.py` | Ollama-reported per-request tokens, timing and context occupancy; `ctx(session)` is cumulative prompt + generation tokens for the selected session. The configured/active window denominator and estimated preflight budget are distinct. |
