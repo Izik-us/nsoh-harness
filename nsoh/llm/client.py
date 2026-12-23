@@ -131,7 +131,7 @@ class OllamaLLM:
     """Minimal Ollama client (stdlib only): schema-constrained decoding, streaming, telemetry."""
 
     def __init__(self, model: str, url: str = "http://localhost:11434", num_ctx: int = 8192,
-                 embed_model: str = "nomic-embed-text", timeout: int = 9000, telemetry=None, keep_alive: str = "60m"):
+                 embed_model: str = "nomic-embed-text", timeout: int = 9000, telemetry=None, keep_alive: str = "120m"):
         self.model, self.url, self.num_ctx = model, url.rstrip("/"), num_ctx
         self.embed_model, self.timeout, self.telemetry = embed_model, timeout, telemetry
         self.keep_alive = keep_alive
