@@ -1,23 +1,21 @@
 # WEB PROGRESS
 
-Resume file. The requirements are in WEB_TRACE.md (the ledger); the working rules are in WEB_EXEC_PROTOCOL.md.
+Resume file. Requirements and the ordered step list: WEB_TRACE.md. Working rules: WEB_EXEC_PROTOCOL.md.
 
-## Decision Log
+## Decisions
+- (none yet; record only choices the human made or that the spec leaves open)
 
-- [PP-01] WEB_PROGRESS.md is your memory across restarts. (Verified)
+## Baseline
+- (step S01 fills this: the pass/fail counts and failing test ids of ONE full-suite run made before any change)
+
+## File plan
+- (step S02 fills this: one line per file the spec names, with its exact repository path)
 
 ## Progress
+- (one line per step, added when the step is finished: `- [Wn] Sxx: what changed | files: ... | tests: ... | status: done`)
 
-- [PP-01] WEB_PROGRESS.md is your memory across restarts. (DONE)
+## Next step
+- Run `python -m pytest tests/test_web_trace.py -q -s -k next_step -p no:cacheprovider`; it prints the exact step. The first one is S01.
 
-## Hard Rules
-
-- [HR-01] a rule that blocks you means `ask_user`, never a workaround (Verified)
-- [HR-02] Stdlib only. (Verified)
-- [HR-03] No third-party packages. (Verified)
-- [HR-04] No socket opened without `perms=web`. (Verified)
-- [HR-05] No private/loopback/metadata address. (Verified)
-
-## Next Steps
-
-- [PP-02] ...
+## HARD RULES VERIFICATION
+(Leave this section empty. It is filled in step S41 only.)

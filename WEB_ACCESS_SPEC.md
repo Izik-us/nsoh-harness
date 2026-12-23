@@ -20,7 +20,7 @@ using the old code until restart. So: small verified steps, a checkpoint after e
    fixtures in `tests/fixtures/web/`, and injected resolver/opener arguments. Never edit, skip, delete or loosen an
    existing test. Never add `known_failures`.
 4. **Do not modify** `nsoh/verify/*`, `nsoh/patching/*`, `nsoh/isolation.py`, `nsoh/sensitive.py`, `nsoh/shell.py`, or
-   the shell / hard-deny logic in `nsoh/permissions.py`. The ONLY allowed change in `permissions.py` is an additive
+   the shell / hard-deny logic in `nsoh/permissions.py`. The ONLY allowed change in `nsoh/permissions.py` is an additive
    `web` decision path (section 3.4). Existing behaviour of every other kind must be byte-for-byte unchanged.
 5. **Do not bump `__version__`**, do not touch `.nsoh/`, `.git`, credentials or `fixes.md`.
 6. **Your sandbox has no network** (Bubblewrap / `--net=none`). So you cannot test live. Never try `curl`, `wget`,
@@ -58,7 +58,7 @@ Behaviour contract:
 - Results are compact: search = rank, title, URL, one-line snippet, provider name. Fetch = header line
   (`[web] <final url> | HTTP 200 | text/html | fetched <UTC time> | page 1/3 | cache: miss`), then clean text,
   then a numbered link table (<= 25 links, main-content links first). A fetch never returns more than the
-  model's view budget (`ctx.view_chars` when set, else 6000 chars); the full text is kept in the session and is
+  model's view budget (`ctx.view_chars`, a field of `nsoh/tools/registry.py::ToolContext`, when set, else 6000 chars); the full text is kept in the session and is
   readable with `recall_step(n, part=k)` and with `web_fetch(url, page=k)` (served from cache, no network).
 - `query` mode ranks passages of the page with the existing BM25 code (`nsoh/retrieval/bm25.py`) and returns the top
   5 passages (<= 700 chars each) with their page numbers. This is the main efficiency feature: the model should
@@ -76,15 +76,15 @@ New package `nsoh/web/`:
 
 | file | responsibility | notes |
 |---|---|---|
-| `net.py` | `safe_fetch(url, policy, *, resolver=None, opener=None) -> Fetched` | all network I/O lives here and nowhere else |
-| `extract.py` | HTML -> clean text + links; JSON/XML/RSS/plain handling | `html.parser` based |
-| `cache.py` | sqlite cache `.nsoh/web_cache.db` | ETag / Last-Modified revalidation, TTLs |
-| `search.py` | provider chain + parsers | one small function per provider |
-| `browse.py` | `BrowseSession`: history, link table, per-run budgets, dedupe | |
-| `policy.py` | host matching, SSRF checks, exfiltration guard, per-host rate limiter | pure functions, heavily tested |
-| `tools.py` | `WEB_TOOLS` list of `Tool(...)` + the three handlers | registered with ONE small change in `tools/builtin.py` |
+| `nsoh/web/net.py` | `safe_fetch(url, policy, *, resolver=None, opener=None) -> Fetched` | all network I/O lives here and nowhere else |
+| `nsoh/web/extract.py` | HTML -> clean text + links; JSON/XML/RSS/plain handling | `html.parser` based |
+| `nsoh/web/cache.py` | sqlite cache `.nsoh/web_cache.db` | ETag / Last-Modified revalidation, TTLs |
+| `nsoh/web/search.py` | provider chain + parsers | one small function per provider |
+| `nsoh/web/browse.py` | `BrowseSession`: history, link table, per-run budgets, dedupe | |
+| `nsoh/web/policy.py` | host matching, SSRF checks, exfiltration guard, per-host rate limiter | pure functions, heavily tested |
+| `nsoh/web/tools.py` | `WEB_TOOLS` list of `Tool(...)` + the three handlers | registered with ONE small change in `nsoh/tools/builtin.py` |
 
-### 3.1 Network layer (`net.py`, `policy.py`): reliability
+### 3.1 Network layer (`nsoh/web/net.py`, `nsoh/web/policy.py`): reliability
 - Schemes `http`/`https` only; refuse userinfo (`user:pass@`), non-ASCII hosts shown as both Unicode and punycode,
   URL length <= 2000, strip fragments and tracking params (`utm_*`, `fbclid`, `gclid`, `mc_*`).
 - **SSRF / rebinding defence:** resolve the host once, reject if ANY address is loopback, private (RFC1918),
@@ -104,7 +104,7 @@ New package `nsoh/web/`:
 - Cache: key = normalised URL; TTL 1 h for HTML, 24 h for docs/API/static; revalidate with ETag / If-Modified-Since;
   `304` serves cache. Cache stores clean text + link table + metadata, never cookies or request headers.
 
-### 3.2 Extraction (`extract.py`): quality
+### 3.2 Extraction (`nsoh/web/extract.py`): quality
 - Drop `script, style, nav, footer, aside, form, svg, iframe, noscript, template`, elements with `hidden`,
   `aria-hidden="true"`, `display:none`, HTML comments, and zero-width / bidi / Unicode-tag characters.
 - Prefer `<main>` / `<article>` / `[role=main]`, else the block with the best text-to-markup ratio.
@@ -114,10 +114,10 @@ New package `nsoh/web/`:
   reading order. The table at the end maps `[n]` to URL + anchor text.
 - JavaScript-only shell detection (almost no visible text + big script payload) => explicit error with advice.
 
-### 3.3 Search (`search.py`): resilience without API keys
+### 3.3 Search (`nsoh/web/search.py`): resilience without API keys
 Provider chain for `source=auto|web`, each tried in turn until one returns results:
 1. a user-configured SearXNG instance (`web_searx_url`, if set);
-2. Brave Search API if env `NSOH_BRAVE_API_KEY` is set (the key is read inside `net.py` only, never printed, never logged);
+2. Brave Search API if env `NSOH_BRAVE_API_KEY` is set (the key is read inside `nsoh/web/net.py` only, never printed, never logged);
 3. DuckDuckGo HTML endpoint (`https://html.duckduckgo.com/html/`, POST `q=`), parsed defensively.
 Specialised sources (each a small JSON/Atom parser): Wikipedia API, arXiv API, PyPI JSON, GitHub search API,
 StackExchange API.
@@ -127,7 +127,7 @@ StackExchange API.
   the provider that answered.
 - Parsers are tested against saved fixtures so a layout change shows up as a failing, explainable test.
 
-### 3.4 Permissions (the only edit allowed in `permissions.py`)
+### 3.4 Permissions (the only edit allowed in `nsoh/permissions.py`)
 - New kind `"web"`. `Permissions.authorize("web", target, where)` where `target` is `search:<provider> <query>` or the
   full sanitised URL. Rule specs: `web`, `web(example.com)`, `web(*.python.org)`. Matching is by registrable host
   suffix, never substring (`web(python.org)` must not match `python.org.evil.com`). Implement a dedicated
@@ -136,17 +136,17 @@ StackExchange API.
   prompt shows the exact URL/query and the exact rule that "always" would store. **auto** = allowed unless a deny
   rule or the SSRF/exfiltration guard says no. **plan** = allowed only for hosts already covered by an allow rule,
   otherwise denied with the reason. `ctx.perms is None` (MCP, tests) => denied, like other approval-needing tools.
-- Persistent web rules and the on/off switch live in the user config dir (`user_config_dir()`), keyed like
-  `permissions_path`, **never** in the repository: a cloned repo must not be able to switch the network on or
+- Persistent web rules and the on/off switch live in the user config dir (`nsoh/config.py::user_config_dir`), keyed like
+  `nsoh/config.py::HarnessConfig.permissions_path`, **never** in the repository: a cloned repo must not be able to switch the network on or
   pre-approve hosts. `HarnessConfig.web_enabled` does not exist; the switch is `nsoh --web` / `/web on|off`.
   When off, every web tool returns `web access is off: ask the human to run /web on` and costs nothing.
 - Add config fields (typed, validated like the existing ones) only for tuning: `web_timeout`, `web_max_bytes`,
   `web_cache_ttl`, `web_max_fetches_per_turn` (default 12), `web_respect_robots` (default True), `web_searx_url`.
 
-### 3.5 Exfiltration and injection guards (`policy.py`, tested)
+### 3.5 Exfiltration and injection guards (`nsoh/web/policy.py`, tested)
 - Before any request, refuse a URL/query that contains: a value of any env var whose name contains KEY, TOKEN,
   SECRET or PASSWORD (>= 8 chars); a common token shape (`ghp_`, `github_pat_`, `sk-`, `AKIA`, `xox`, JWT,
-  `-----BEGIN`); a path matched by `is_sensitive_path`; or a verbatim run of >= 48 characters copied from a file
+  `-----BEGIN`); a path matched by `nsoh/sensitive.py::is_sensitive_path`; or a verbatim run of >= 48 characters copied from a file
   you read in this session. The error says which rule fired, not the secret.
 - Every web result is wrapped by the existing tool-output fence AND starts with `[web] untrusted content from
   <host>`. Strip invisible characters. Do not put web text into `facts` / `relations` (the verified-fact ledger is
@@ -171,16 +171,16 @@ StackExchange API.
 
 | phase | deliverable | done when |
 |---|---|---|
-| **W0 Recon** | Read `tools/registry.py`, `tools/builtin.py` (a tool with permissions, e.g. `run_tests`), `permissions.py` (`decide`, `authorize`), `config.py`, `prompting.py` (PHASES, tool_output_note), `toolbook.py`, `session.py`, `retrieval/bm25.py`, `repl.py` (`cmd_allow`, `cmd_mode`). Run the full suite ONCE and record the pass/fail counts and failing test ids in `WEB_PROGRESS.md` as the baseline (some failures may be environmental; do not fix them). Write the file plan and any open questions. | `WEB_PROGRESS.md` exists with baseline + plan |
-| **W1 policy.py** | host matching, SSRF IP classification, URL normalisation, exfiltration guard, rate limiter, + `tests/test_web_policy.py` (every IP spelling, redirect-to-private, suffix-vs-substring, secret shapes) | tests pass |
-| **W2 net.py** | `safe_fetch` with pinned-IP connect, redirects, retries, caps, gzip, charset, + `tests/test_web_net.py` against a local server (slow, 429 + Retry-After, redirect loop, huge body, bomb, wrong charset) | tests pass |
-| **W3 extract.py** | HTML/JSON/XML/plain extraction + link table + JS-shell detection, + fixtures and `tests/test_web_extract.py` (code blocks keep indentation, hidden text and injection comments removed) | tests pass |
-| **W4 cache.py + browse.py** | sqlite cache with revalidation, `BrowseSession`, paging, passage ranking with BM25, + tests | tests pass |
-| **W5 search.py** | providers, parsers, breaker, fallthrough, + fixtures for each parser and `tests/test_web_search.py` | tests pass |
-| **W6 permissions + config** | `web` kind in `permissions.py` (additive), user-level switch and rules, config fields, + `tests/test_web_permissions.py` (ask/auto/plan, `perms=None`, rule matching, repo cannot enable) | tests pass AND `tests/test_fix_g1_permissions.py` unchanged and green |
-| **W7 tools + wiring** | `tools.py`, builtin/toolbook/prompting/repl/cli edits, + `tests/test_web_tools.py` driving the tools through `Registry.call` and a `ScriptedLLM` agent run | tests pass; tool list renders within budget |
-| **W8 `nsoh web-check`** | CLI command that does a few REAL requests (one search per provider, one fetch of a docs page, one 404, one redirect, a robots check) and prints PASS/FAIL per item with timings, exit code 0/1. Unit-test it with the local server. You cannot run it; the human will. | tests pass; command documented in README |
-| **W9 Final audit** | re-read every new file once; delete dead code; check each HARD RULE; run the full suite; compare with the W0 baseline; update README; list known limits honestly in `WEB_PROGRESS.md` | no new failures vs baseline |
+| **W0 Recon** | Read `nsoh/tools/registry.py`, `nsoh/tools/builtin.py` (the `run_tests` tool, a tool with permissions), `nsoh/permissions.py` (`Permissions.decide`, `Permissions.authorize`), `nsoh/config.py`, `nsoh/prompting.py` (`PHASES`, `tool_output_note`), `nsoh/toolbook.py`, `nsoh/session.py`, `nsoh/retrieval/bm25.py`, `nsoh/repl.py` (`Repl.cmd_allow`, `Repl.cmd_mode`). Run the full suite ONCE and record the pass/fail counts and failing test ids in `WEB_PROGRESS.md` as the baseline (some failures may be environmental; do not fix them). Write the file plan and any open questions. | `WEB_PROGRESS.md` exists with baseline + plan |
+| **W1 nsoh/web/policy.py** | host matching, SSRF IP classification, URL normalisation, exfiltration guard, rate limiter, + `tests/test_web_policy.py` (every IP spelling, redirect-to-private, suffix-vs-substring, secret shapes) | tests pass |
+| **W2 nsoh/web/net.py** | `safe_fetch` with pinned-IP connect, redirects, retries, caps, gzip, charset, + `tests/test_web_net.py` against a local server (slow, 429 + Retry-After, redirect loop, huge body, bomb, wrong charset) | tests pass |
+| **W3 nsoh/web/extract.py** | HTML/JSON/XML/plain extraction + link table + JS-shell detection, + fixtures in `tests/fixtures/web/` and `tests/test_web_extract.py` (code blocks keep indentation, hidden text and injection comments removed) | tests pass |
+| **W4 nsoh/web/cache.py + nsoh/web/browse.py** | sqlite cache with revalidation, `BrowseSession`, paging, passage ranking with BM25, + `tests/test_web_cache.py` and `tests/test_web_browse.py` | tests pass |
+| **W5 nsoh/web/search.py** | providers, parsers, breaker, fallthrough, + fixtures in `tests/fixtures/web/` for each parser and `tests/test_web_search.py` | tests pass |
+| **W6 permissions + config** | `web` kind in `nsoh/permissions.py` (additive), user-level switch and rules, config fields in `nsoh/config.py`, + `tests/test_web_permissions.py` (ask/auto/plan, `perms=None`, rule matching, repo cannot enable) | tests pass AND `tests/test_fix_g1_permissions.py` unchanged and green |
+| **W7 tools + wiring** | `nsoh/web/tools.py`, edits to `nsoh/tools/builtin.py`, `nsoh/toolbook.py`, `nsoh/prompting.py`, `nsoh/repl.py`, `nsoh/cli.py`, + `tests/test_web_tools.py` driving the tools through `Registry.call` and a `ScriptedLLM` agent run | tests pass; tool list renders within budget |
+| **W8 `nsoh web-check`** | CLI command that does a few REAL requests (one search per provider, one fetch of a docs page, one 404, one redirect, a robots check) and prints PASS/FAIL per item with timings, exit code 0/1. Unit-test it with the local server in `tests/test_web_check.py`. You cannot run it; the human will. | tests pass; command documented in README |
+| **W9 Final audit** | re-read every new file once; delete dead code; check each HARD RULE; run the full suite; compare with the W0 baseline; update `README.md`; list known limits honestly in `WEB_PROGRESS.md` | no new failures vs baseline |
 
 ## 5. Definition of done
 

@@ -4,7 +4,8 @@ They make "I did everything the spec says" a checkable claim:
   * the requirement ledger WEB_TRACE.md still contains every requirement, word for word, with its due phase;
   * every row marked DONE cites evidence that really exists (file, symbol, a test that really asserts something);
   * phases are completed one at a time, in order, and a phase gate only passes when every earlier row is DONE;
-  * the W0 deliverables are real (baseline counts, file plan) and the hard-rule checklist is not ticked early;
+  * the W0 deliverables are real (baseline counts, file plan) and the hard-rule checklist is not ticked before phase W9;
+  * the ledger (header, requirements, step list) is untouched except status lines, and every row belongs to exactly one ordered step;
   * hard rules that a machine can check are checked (stdlib-only package, no new dependencies, no Google/Bing scraping);
   * nsoh/web contains only the modules of the spec, and each appears only once the previous phase is complete.
 Phase gate:  NSOH_TRACE_PHASE=W3 python -m pytest tests/test_web_trace.py -q   (without the variable the gate test is skipped).
@@ -28,22 +29,22 @@ sys.modules["webtrace"] = wt
 _s.loader.exec_module(wt)
 
 # BEGIN GENERATED (python scripts/webtrace.py --write)
-SPEC_SHA256 = "4c7e56e53e0e02cfdb6a01af98b43255c09051370b33889701ef7073f9148702"
-TOOLING_SHA256 = "13c1381ae1788534d16336220c86c1136c3ab89f29ce21a5ea2ee013eccd289a"
-PROTOCOL_SHA256 = "24e641ef91a8732d166e0231575c2709c3337bb4692cb0b6adafc2c49b235cc0"
+SPEC_SHA256 = "3d9d9f48b52b52190af10af268337f1ff24f3d6bdd804823aff2994f0c7232b9"
+TOOLING_SHA256 = "63d0212b32d9763726076aa8ebac8e641d942cc6587edaf992f31cc0a703d1e3"
+PROTOCOL_SHA256 = "1ab188d1fa3977631cfe457dd7cfc096d33c585dc457a11b5b174f23feffc3f8"
 ROW_COUNT = 121
-REQ_SHA256 = "8dd0154b51308c0835e30db52eaf8e7bf9947d01c8c16e7baa0a628521fb56c3"
+REQ_SHA256 = "70aeeb82a094554a64e5199d7d63301aca7c0a163e8e54cbc6efe647af5119ea"
 BASELINE_VERSION = "0.4.1"
 PROTECTED = {
     "nsoh/isolation.py": "e0f189520f0204d7ecfacf9cdce70c9864c528c8de3f61f6d417c5fac53ae3c1",
     "nsoh/sensitive.py": "873fafa952f1f186cc7e4065123ff6efbe46b4ea22c81923482e1ccb00d2afe2",
-    "nsoh/shell.py": "197c0603e616d8406a6c521f3e723ad3a14f7a51e2b37bfc39c5e30d1afe3145",
+    "nsoh/shell.py": "afd2e2f45478df3aaf38b6c89224d233916c1d3cbfde8a225fffbe0607ceaf28",
     "nsoh/patching/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "nsoh/patching/edits.py": "a096fefe19b984e977e68f4058aee8d0f91b240e72d658d5b5e95b7b0b679580",
     "nsoh/patching/sandbox.py": "00b8d1827fd315fdd6bac2f87e1679cddde501df07f2a534d8152d81a22f0f31",
     "nsoh/verify/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "nsoh/verify/base.py": "98a4a8c50e0000aabff62c33a43ee6d4ef5b1acbaccb77379ec71f4a9658a54c",
-    "nsoh/verify/checks.py": "47e82d39ab3b729e7ffc5a40f1262d8af9242177de62b3a75c2acd04fb621810",
+    "nsoh/verify/checks.py": "1fda8e28929390d6292d19443eeb9a367a6d562024eb994fea0496eb5a23079b",
     "nsoh/verify/traceback.py": "4f6bd10aa87a794d9d8f38e2f94d5fc288dd10783db80e2fd15d354dbadcbc92",
 }
 # END GENERATED
@@ -99,14 +100,18 @@ def real_test(path: Path, name: str) -> str:
     return f"no function {name} in {path.name}"
 
 
+def progress_text() -> str:
+    f = ROOT / "WEB_PROGRESS.md"
+    return f.read_text(encoding="utf-8") if f.exists() else ""
+
+
 def where_to_work() -> str:
-    """One sentence for the agent: which phase it is really in, which rows are open, and what to do now."""
-    rs = rows()
-    cur = next((n for n in range(10) if any(PHASE_N[r["due"]] == n and r["status"] != "DONE" for r in rs)), 9)
-    open_rows = [r for r in rs if PHASE_N[r["due"]] == cur and r["status"] != "DONE"]
-    nxt = f" Next row: [{open_rows[0]['id']}] {open_rows[0]['req'][:150]}" if open_rows else ""
-    return (f"THE CURRENT PHASE IS W{cur} (open rows: {', '.join(r['id'] for r in open_rows[:8]) or 'none'}).{nxt} "
-            f"Do those rows now (WEB_EXEC_PROTOCOL.md section 3); do not start later phases.")
+    """One sentence for the agent: which step it is really on and how to get its exact instructions."""
+    step, _ = wt.next_step(rows(), progress_text())
+    if step is None:
+        return "Every step is finished."
+    return (f"YOUR NEXT STEP IS {step['id']} (phase {step['phase']}): {step['title']}. Run "
+            f"`python -m pytest tests/test_web_trace.py -q -s -k next_step -p no:cacheprovider` to print its exact files and tests, and do only that step.")
 
 
 def evidence_problems(r: dict) -> list[str]:
@@ -187,6 +192,28 @@ def test_every_done_row_cites_evidence_that_really_exists():
     assert not problems, "fabricated or incomplete evidence: " + " | ".join(f"{k}: {'; '.join(v)}" for k, v in problems.items())
 
 
+def test_ledger_is_untouched_except_status_lines():
+    actual = (ROOT / "WEB_TRACE.md").read_text(encoding="utf-8")
+    canon = "\n".join(wt.ROW_RX.sub(lambda m: f"[{m['id']}] {m['due']} STATUS: TODO | EVIDENCE: -", ln) for ln in actual.split("\n"))
+    spec = (ROOT / "WEB_ACCESS_SPEC.md").read_text(encoding="utf-8")
+    expected = wt.render(wt.build_rows(spec), None, spec)
+    if canon != expected:
+        a, b = canon.split("\n"), expected.split("\n")
+        first = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), min(len(a), len(b)))
+        raise AssertionError(f"WEB_TRACE.md was edited outside the status lines (first difference at line {first + 1}): {(a[first] if first < len(a) else '<end>')[:120]!r}")
+
+
+def test_every_row_belongs_to_exactly_one_step_in_its_own_phase():
+    wt.check_steps(rows())
+
+
+def test_next_step_report():
+    """Prints the exact next step for the agent (run with -s). Never fails."""
+    spec = (ROOT / "WEB_ACCESS_SPEC.md").read_text(encoding="utf-8")
+    step, why = wt.next_step(rows(), progress_text())
+    print("\n" + (wt.render_step(step, spec) + f"\nWHY THIS STEP: {why}" if step else f"ALL STEPS ARE FINISHED: {why}"))
+
+
 # ---------------------------------------------------------------- one phase at a time
 def test_phases_are_completed_in_order_and_gates_are_honest():
     rs = rows()
@@ -215,12 +242,23 @@ def test_w0_deliverables_are_real():
         "W0 needs a '## File plan' section naming every module of the spec"
 
 
-def test_hard_rule_checklist_is_not_ticked_before_the_final_audit():
-    if {r["id"]: r["status"] for r in rows()}["PHS-10"] == "DONE":
+PROGRESS_HEADINGS = ("## Decisions", "## Baseline", "## File plan", "## Progress", "## Next step", "## HARD RULES VERIFICATION")
+
+
+def test_progress_file_keeps_its_required_structure():
+    text = progress_text()
+    missing = [h for h in PROGRESS_HEADINGS if not re.search(rf"^{re.escape(h)}\s*$", text, re.MULTILINE)]
+    assert not missing, (f"WEB_PROGRESS.md lost or renamed required headings {missing}. Restore them exactly as written; do not rename, "
+                         f"remove or reorder sections. {where_to_work()}")
+
+
+def test_hard_rule_section_stays_empty_until_phase_w9():
+    if {r["id"]: r["status"] for r in rows()}["PHS-09"] == "DONE":                    # W8 is complete: the final phase may write it
         return
-    text = (ROOT / "WEB_PROGRESS.md").read_text(encoding="utf-8")
-    m = re.search(r"^##+ [^\n]*HARD RULES[^\n]*\n(.*?)(?=^##|\Z)", text, re.DOTALL | re.MULTILINE | re.IGNORECASE)
-    assert not (m and re.search(r"^\s*-\s*\[[xX]\]", m.group(1), re.MULTILINE)), "the HARD RULES checklist may only be ticked at W9"
+    m = re.search(r"^##+ [^\n]*HARD RULES[^\n]*\n(.*?)(?=^##|\Z)", progress_text(), re.DOTALL | re.MULTILINE | re.IGNORECASE)
+    assert not (m and re.search(r"^\s*(?:[-*+]|\d+\.)\s", m.group(1), re.MULTILINE)), (
+        "the HARD RULES VERIFICATION section must stay empty until step S41 (phase W9): no list items, no ticks, no 'Verified'. "
+        "Rule evidence belongs in WEB_TRACE.md status lines, not in WEB_PROGRESS.md.")
 
 
 # ---------------------------------------------------------------- hard rules a machine can check
