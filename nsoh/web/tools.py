@@ -1,9 +1,9 @@
 """Model-facing web access tools."""
 
 import hashlib
+import weakref
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
-import weakref
 
 from nsoh.tools.registry import Tool, ToolContext, ToolResult
 from nsoh.web.browse import BrowseSession
