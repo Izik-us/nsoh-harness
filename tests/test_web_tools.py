@@ -631,7 +631,7 @@ def test_web_results_include_url_fetch_date_and_content_hash_receipt(
     results = _successful_web_tool_results(tmp_path, monkeypatch)
     for tool_name, result in zip(("web_search", "web_fetch", "web_follow"), results):
         assert result.ok, f"{tool_name} failed: {result.output}"
-        assert set(result.receipt) == {"url", "fetched_at", "sha256"}", (
+        assert set(result.receipt) == {"url", "fetched_at", "sha256"}, (
             f"{tool_name} returned invalid receipt: {result.receipt!r}"
         )
         assert result.receipt["url"].startswith("https://")
