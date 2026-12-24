@@ -547,6 +547,17 @@ def test_web_follow_uses_current_page_links_and_forwards_query_and_page(
     assert "specific phrase" in queried.output.casefold()
     assert calls == [root, two]
 
+    # Following an already-fetched link must still return a normal ToolResult.
+    # BrowseSession serves it from its same-turn page cache without calling the
+    # fetch callback, so web_follow must recover the cached receipt and output.
+    assert registry.call("web_fetch", {"url": root}, ctx).ok
+    cached_follow = registry.call(
+        "web_follow", {"n": 2, "query": "specific phrase"}, ctx
+    )
+    assert cached_follow.ok
+    assert cached_follow.receipt["url"] == two
+    assert calls == [root, two]
+
     assert registry.call("web_fetch", {"url": root}, ctx).ok
     paged = registry.call("web_follow", {"n": 1, "page": 2}, ctx)
     assert paged.ok
@@ -625,12 +636,42 @@ def test_web_results_do_not_create_verified_facts_or_relations(tmp_path, monkeyp
     assert all(result.facts == [] and result.relations == [] for result in results)
 
 
+def test_web_fallback_caches_are_isolated_by_live_session():
+    from nsoh.web import tools
+
+    class SlottedSession:
+        __slots__ = ("__weakref__",)
+
+    first = SlottedSession()
+    second = SlottedSession()
+
+    first_browse = tools._browse_session(first, None)
+    second_browse = tools._browse_session(second, None)
+    assert first_browse is tools._browse_session(first, None)
+    assert first_browse is not second_browse
+
+    first_fetches = tools._session_fetch_cache(first)
+    second_fetches = tools._session_fetch_cache(second)
+    assert first_fetches is tools._session_fetch_cache(first)
+    assert first_fetches is not second_fetches
+
+
+def test_unowned_web_state_is_not_shared_between_anonymous_contexts():
+    from nsoh.web import tools
+
+    assert tools._browse_session(None, None) is not tools._browse_session(None, None)
+    assert tools._session_fetch_cache(None) is not tools._session_fetch_cache(None)
+
+
 def test_web_results_include_url_fetch_date_and_content_hash_receipt(
     tmp_path, monkeypatch
 ):
     results = _successful_web_tool_results(tmp_path, monkeypatch)
-    for result in results:
-        assert set(result.receipt) == {"url", "fetched_at", "sha256"}
+    for tool_name, result in zip(("web_search", "web_fetch", "web_follow"), results):
+        assert result.ok, f"{tool_name} failed: {result.output}"
+        assert set(result.receipt) == {"url", "fetched_at", "sha256"}, (
+            f"{tool_name} returned invalid receipt: {result.receipt!r}"
+        )
         assert result.receipt["url"].startswith("https://")
         assert result.receipt["fetched_at"].endswith("Z")
         assert len(result.receipt["sha256"]) == 64

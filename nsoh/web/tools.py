@@ -1,6 +1,7 @@
 """Model-facing web access tools."""
 
 import hashlib
+import weakref
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -11,8 +12,11 @@ from nsoh.web.net import safe_fetch
 from nsoh.web.policy import WEB_OFF_MESSAGE, normalize_url, web_access_enabled
 from nsoh.web.search import search
 
-_WEB_FETCH_CACHE: dict[tuple[int, str], dict] = {}
-_WEB_BROWSE_SESSIONS: dict[int, BrowseSession] = {}
+# Fallback state is keyed by weak session references, never by id(session).  Object
+# IDs may be reused after a session is collected, which can leak another session's
+# cached pages into the new session.
+_WEB_FETCH_CACHE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_WEB_BROWSE_SESSIONS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _PAGE_CHARS = 6000
 _SEARCH_SOURCES = (
     "auto",
@@ -194,36 +198,56 @@ def _format_passages(passages) -> str:
     return "\n".join(lines)
 
 
-def _session_fetch_cache(session):
-    if session is not None:
-        cache = getattr(session, "web_fetches", None)
-        if isinstance(cache, dict):
-            return cache, None
-        cache = {}
+def _session_fetch_cache(session) -> dict:
+    """Return fetch state owned by this live session, without retaining dead sessions."""
+    if session is None:
+        return {}
+
+    cache = getattr(session, "web_fetches", None)
+    if isinstance(cache, dict):
+        return cache
+
+    cache = {}
+    try:
+        session.web_fetches = cache
+        return cache
+    except (AttributeError, TypeError):
+        # Some lightweight session-like objects disallow attributes.  Weak keys
+        # preserve their cache while the session is alive without risking ID reuse.
         try:
-            session.web_fetches = cache
-            return cache, None
-        except (AttributeError, TypeError):
-            return _WEB_FETCH_CACHE, id(session)
-    return _WEB_FETCH_CACHE, 0
+            cache = _WEB_FETCH_CACHE.get(session)
+            if cache is None:
+                cache = {}
+                _WEB_FETCH_CACHE[session] = cache
+            return cache
+        except TypeError:
+            # Non-weak-referenceable objects cannot safely own cross-call state.
+            return {}
 
 
 def _browse_session(session, config) -> BrowseSession:
-    if session is not None:
-        browse = getattr(session, "web_browse_session", None)
-        if isinstance(browse, BrowseSession):
-            return browse
-    key = id(session)
-    browse = _WEB_BROWSE_SESSIONS.get(key)
-    if browse is None:
-        browse = BrowseSession()
-        _WEB_BROWSE_SESSIONS[key] = browse
-        if session is not None:
-            try:
-                session.web_browse_session = browse
-            except (AttributeError, TypeError):
-                return browse
-    return browse
+    if session is None:
+        return BrowseSession()
+
+    browse = getattr(session, "web_browse_session", None)
+    if isinstance(browse, BrowseSession):
+        return browse
+
+    browse = BrowseSession()
+    try:
+        session.web_browse_session = browse
+        return browse
+    except (AttributeError, TypeError):
+        # Keep a fallback only for weak-referenceable sessions.  Never key this
+        # state by id(session): IDs can be recycled after the old session dies.
+        try:
+            existing = _WEB_BROWSE_SESSIONS.get(session)
+            if existing is not None:
+                return existing
+            _WEB_BROWSE_SESSIONS[session] = browse
+        except TypeError:
+            pass
+        return browse
 
 
 def web_fetch(args: dict, ctx: ToolContext) -> ToolResult:
@@ -255,9 +279,8 @@ def web_fetch(args: dict, ctx: ToolContext) -> ToolResult:
     if not authorized:
         return ToolResult(False, f"web fetch denied: {reason}", mutated=False)
 
-    fetch_cache, session_id = _session_fetch_cache(ctx.session)
-    session_key = url if session_id is None else (session_id, url)
-    cached = fetch_cache.get(session_key)
+    fetch_cache = _session_fetch_cache(ctx.session)
+    cached = fetch_cache.get(url)
     cache_status = "hit" if cached is not None else "miss"
     if cached is None:
         policy = {
@@ -303,7 +326,7 @@ def web_fetch(args: dict, ctx: ToolContext) -> ToolResult:
             "text": text,
             "links": extracted_links,
         }
-        fetch_cache[session_key] = cached
+        fetch_cache[url] = cached
 
     pages = [
         cached["text"][start:start + _PAGE_CHARS]
@@ -416,9 +439,8 @@ def web_follow(args: dict, ctx: ToolContext) -> ToolResult:
         if not result.ok:
             raise _FollowFetchError(result)
         normalized_target = normalize_url(target)
-        fetch_cache, session_id = _session_fetch_cache(ctx.session)
-        cache_key = normalized_target if session_id is None else (session_id, normalized_target)
-        cached = fetch_cache.get(cache_key)
+        fetch_cache = _session_fetch_cache(ctx.session)
+        cached = fetch_cache.get(normalized_target)
         if not isinstance(cached, dict):
             raise _FollowFetchError(
                 ToolResult(False, "web follow could not retrieve the fetched page from session cache", mutated=False)
@@ -432,7 +454,17 @@ def web_follow(args: dict, ctx: ToolContext) -> ToolResult:
     except ValueError as exc:
         return ToolResult(False, f"web follow failed: {exc}", mutated=False)
     if result is None:
-        return ToolResult(False, "web follow failed: the selected link was not fetched", mutated=False)
+        # BrowseSession intentionally avoids invoking its fetcher for an URL it
+        # already fetched this turn.  Re-enter web_fetch to format that cached page
+        # as a normal ToolResult (including its receipt); the session fetch cache
+        # prevents another network request.
+        current = browse.current_page
+        if not isinstance(current, dict) or not isinstance(current.get("url"), str):
+            return ToolResult(False, "web follow failed: the selected link was not fetched", mutated=False)
+        cached_args = {"url": current["url"], "page": page}
+        if query is not None:
+            cached_args["query"] = query
+        result = web_fetch(cached_args, ctx)
     return result
 
 
