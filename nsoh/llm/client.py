@@ -172,7 +172,7 @@ class OllamaLLM:
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             if not on_token:
                 return json.loads(r.read())
-            text, final = [], {}
+            text, thinking, final = [], [], {}
             complete = False
             stream_error = ""
             try:
@@ -189,6 +189,10 @@ class OllamaLLM:
                     if piece:
                         text.append(piece)
                         on_token(piece)
+                    thought = d.get("message", {}).get("thinking", "")
+                    if thought:
+                        thinking.append(thought)
+                        on_token(thought)
                     if d.get("done") is True:
                         final, complete = d, True
             except (OSError, TimeoutError, http.client.HTTPException, json.JSONDecodeError) as exc:
@@ -196,7 +200,7 @@ class OllamaLLM:
                 stream_error = f"{type(exc).__name__}: {exc}"
             out = {**{k: v for k, v in final.items() if k not in ("message", "_server_error")},
                    "message": {"content": "".join(text)}, "_stream_complete": complete,
-                   "_stream_error": stream_error}
+                   "_stream_error": stream_error, "_thinking": "".join(thinking)}
             if "_server_error" in final:
                 out["error"] = final["_server_error"]
             return out
@@ -204,6 +208,7 @@ class OllamaLLM:
     def chat(self, messages, schema=None, temperature=0.2, seed=None, max_tokens=2048, purpose="", on_token=None) -> LLMResult:
         payload: dict = {
             "model": self.model, "messages": messages, "stream": bool(on_token),
+            "think": False,
             "options": {"temperature": temperature, "num_ctx": self.num_ctx, "num_predict": max_tokens},
             "logprobs": True, "keep_alive": self.keep_alive,
         }
@@ -242,24 +247,33 @@ class OllamaLLM:
             return LLMResult(ok=False, error="ollama: response is missing message.content", kind="transport",
                              response_meta=base_meta)
         text = message["content"]
+        thinking = resp.get("_thinking")
+        if not isinstance(thinking, str):
+            thinking = message.get("thinking", "")
+        if not isinstance(thinking, str):
+            thinking = ""
         meta = {"done": resp.get("done"), "done_reason": resp.get("done_reason"),
                 "stream_complete": resp.get("_stream_complete", True), "stream_error": resp.get("_stream_error", ""),
                 "temperature": temperature,
                 "max_tokens": max_tokens, "model": self.model,
+                "thinking": thinking[:4000], "thinking_truncated": len(thinking) > 4000,
                 "prompt_eval_count": resp.get("prompt_eval_count"), "eval_count": resp.get("eval_count")}
         lps = [x.get("logprob") for x in resp.get("logprobs", []) or []
                if isinstance(x, dict) and x.get("logprob") is not None]
         res = LLMResult(text=text, mean_logprob=(sum(lps) / len(lps)) if lps else None, response_meta=meta)
         from ..telemetry import from_ollama
         res.stats = from_ollama(resp, purpose or _purpose(schema), self.model, self.num_ctx)
-        if resp.get("done_reason") == "length":
+        if meta["stream_complete"] is False or (resp.get("done") is False):
+            res.ok, res.kind = False, "transport"
+            res.error = "ollama: incomplete generation: " + (meta["stream_error"] or "Ollama stream ended without a done=true chunk")
+        elif not text and thinking:
+            res.ok, res.kind = False, "parse"
+            res.error = "ollama: response contains thinking but no final content"
+        elif resp.get("done_reason") == "length":
             # The reply hit the token limit: a distinct outcome, not a parse failure to retry unchanged.
             res.ok, res.kind = False, "truncated"
             res.error = (f"reply truncated: the model stopped at the reply limit of {max_tokens} tokens "
                          "(done_reason=length)")
-        elif meta["stream_complete"] is False or (resp.get("done") is False):
-            res.ok, res.kind = False, "transport"
-            res.error = "ollama: incomplete generation: " + (meta["stream_error"] or "Ollama stream ended without a done=true chunk")
         elif schema:
             try:
                 res.data = extract_json(text)

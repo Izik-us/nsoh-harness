@@ -590,6 +590,7 @@ def test_keep_alive_is_sent_with_every_chat(ollama):
     OllamaLLM("m", ollama).chat([{"role": "user", "content": "x"}])
     chats = [b for p, b in FakeOllama.bodies if p == "/api/chat"]
     assert chats and chats[-1]["keep_alive"] == "60m" and chats[-1]["options"]["num_predict"] == 2048
+    assert chats[-1]["think"] is False
 
 
 def test_client_window_is_clamped_to_the_model_maximum(ollama):

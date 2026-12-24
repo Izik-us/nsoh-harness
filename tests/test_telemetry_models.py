@@ -34,6 +34,10 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/api/chat" and body.get("stream"):
             self.send_response(200); self.end_headers()
+            if body.get("model") == "thinking:9b":
+                self.wfile.write((json.dumps({"message": {"content": "", "thinking": "reasoning"}, "done": False}) + "\n").encode())
+                self.wfile.write((json.dumps({"message": {"content": ""}, "done": True, "done_reason": "stop"}) + "\n").encode())
+                return
             for i in range(0, len(CONTENT), 10):
                 self.wfile.write((json.dumps({"message": {"content": CONTENT[i:i + 10]}, "done": False}) + "\n").encode())
             self.wfile.write((json.dumps({"message": {"content": ""}, "done": True, **STATS}) + "\n").encode())
@@ -82,6 +86,15 @@ def test_streaming_tokens(server):
     assert "".join(got) == CONTENT and r.ok and r.stats.gen_tokens == 200 and len(got) > 3
 
 
+def test_streaming_thinking_is_received_without_becoming_final_content(server):
+    llm = OllamaLLM("thinking:9b", server, 8192)
+    got = []
+    r = llm.chat([{"role": "user", "content": "x"}], schema=SCHEMA, on_token=got.append)
+    assert not r.ok and r.kind == "parse"
+    assert r.text == "" and "".join(got) == "reasoning"
+    assert r.response_meta["thinking"] == "reasoning"
+
+
 def test_chat_rejects_malformed_server_payloads():
     llm = OllamaLLM("model")
     llm._post = lambda *args, **kwargs: []
@@ -124,6 +137,26 @@ def test_model_load_preserves_ollama_http_error_body():
     result = mm.load("qwen3.5:9b", num_ctx=262100)
     assert not result["ok"]
     assert result["error"] == "Ollama HTTP 500: model requires more system memory"
+
+
+def test_model_load_rejects_incomplete_response():
+    mm = ModelManager()
+    mm._post = lambda *args, **kwargs: {"done": False}
+    result = mm.load("qwen3.5:9b", num_ctx=262100)
+    assert not result["ok"]
+    assert result["error"] == "Ollama load response did not complete"
+
+
+def test_model_show_prefers_authoritative_parameter_count():
+    mm = ModelManager()
+    mm._post = lambda *args, **kwargs: {
+        "details": {"family": "qwen35", "parameter_size": "1.28M", "quantization_level": "Q4_K_M"},
+        "model_info": {"general.size_label": "9.0B", "general.parameter_count": 9197093888,
+                       "qwen35.context_length": 262144},
+    }
+    result = mm.show("qwopus-coder-9b:latest")
+    assert result["params"] == "9.0B"
+    assert result["max_ctx"] == 262144
 
 
 def test_model_manager_retries_memory_limited_context_only():

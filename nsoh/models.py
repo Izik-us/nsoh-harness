@@ -61,7 +61,14 @@ class ModelManager:
         info = d.get("model_info", {}) or {}
         ctx = next((v for k, v in info.items() if k.endswith(".context_length")), None)
         det = d.get("details", {}) or {}
-        return {"family": det.get("family"), "params": det.get("parameter_size"), "quant": det.get("quantization_level"),
+        params = info.get("general.size_label")
+        if not params:
+            count = info.get("general.parameter_count")
+            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+                params = f"{count / 1e9:.1f}".rstrip("0").rstrip(".") + "B"
+        if not params:
+            params = det.get("parameter_size")
+        return {"family": det.get("family"), "params": params, "quant": det.get("quantization_level"),
                 "max_ctx": ctx, "capabilities": d.get("capabilities", [])}
 
     def pull(self, name: str, on_progress=None) -> bool:
@@ -94,6 +101,8 @@ class ModelManager:
                                              "options": {"num_ctx": num_ctx}}, 600)
             if isinstance(d, dict) and d.get("error"):
                 return {"ok": False, "error": str(d["error"])[:200], "load_s": time.time() - t}
+            if not isinstance(d, dict) or d.get("done") is not True:
+                return {"ok": False, "error": "Ollama load response did not complete", "load_s": time.time() - t}
             return {"ok": True, "load_s": time.time() - t}
         except urllib.error.HTTPError as e:
             try:
