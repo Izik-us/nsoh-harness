@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,11 @@ class IsolationCapability:
 
 
 _BWRAP_PROBE: dict[str, bool] = {}
+_DUMMY_WRAPPER = (
+    "import os,subprocess,sys;"
+    "os.environ['NSOH_DUMMY_ISOLATION']='1';"
+    "raise SystemExit(subprocess.call(sys.argv[1], shell=True))"
+)
 
 
 def _bwrap_works(executable: str) -> bool:
@@ -28,7 +34,7 @@ def _bwrap_works(executable: str) -> bool:
                 [executable, "--die-with-parent", "--unshare-all", "--ro-bind", "/", "/",
                  "--dev", "/dev", "--proc", "/proc", "/bin/sh", "-c", "echo ok >/dev/null"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=10,
+                timeout=10, check=False,
             )
             _BWRAP_PROBE[executable] = probe.returncode == 0
         except (OSError, subprocess.SubprocessError):
@@ -88,6 +94,15 @@ def capability() -> IsolationCapability:
     )
 
 
+def dummy_capability() -> IsolationCapability:
+    """Return a test-only Windows backend that records the dummy wrapper path."""
+    return IsolationCapability(
+        "dummy",
+        True,
+        "Windows test-only dummy isolation backend; no OS-level isolation is enforced",
+    )
+
+
 _EXTRA_CREDENTIALS = (".gnupg", ".config/gh")
 
 
@@ -115,13 +130,19 @@ def _credential_masks(cwd: Path) -> list[str]:
     return args
 
 
-def wrap_command(command: str, cwd: Path, mode: str = "sandbox") -> tuple[list[str] | str, bool]:
+def wrap_command(
+    command: str,
+    cwd: Path,
+    mode: str = "sandbox",
+    *,
+    backend: IsolationCapability | None = None,
+) -> tuple[list[str] | str, bool]:
     """Return a backend-specific argv or shell command plus whether it is isolated.
 
     Repository mode is never wrapped: those commands run in the user's real working tree only after explicit
     approval, and they may legitimately need the network (package installs, git fetch) or files outside it.
     """
-    cap = capability()
+    cap = backend or capability()
     if mode == "repo" or not cap.available:
         return command, False
     cwd = cwd.resolve()
@@ -146,6 +167,8 @@ def wrap_command(command: str, cwd: Path, mode: str = "sandbox") -> tuple[list[s
             "/bin/bash", "-c", command,
         ]
         return argv, True
+    if cap.mode == "dummy":
+        return [sys.executable, "-c", _DUMMY_WRAPPER, command], True
     if cap.mode == "firejail":
         # Not --private=<cwd>: that replaces $HOME and hides virtual environments and tools installed there.
         # Keep the real filesystem visible but read-only, and make only the working directory writable.

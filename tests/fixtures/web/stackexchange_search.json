@@ -1,0 +1,9 @@
+{
+  "items": [
+    {
+      "title": "How do I make a request in Python?",
+      "link": "https://stackoverflow.com/questions/123/example",
+      "excerpt": "Use a client library to make the request."
+    }
+  ]
+}

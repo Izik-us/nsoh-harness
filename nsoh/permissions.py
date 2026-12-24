@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .textio import read_json, write_json
 
@@ -384,6 +385,42 @@ def _subseq(want: list[str], have: list[str]) -> bool:
     return all(any(h == x for h in it) for x in want)
 
 
+def _web_match(spec: str, target: str) -> bool:
+    match = re.fullmatch(r"web(?:\((.*)\))?", spec.strip(), re.IGNORECASE)
+    if not match:
+        return False
+    pattern = (match.group(1) or "").strip().casefold()
+    if not pattern or pattern == "*":
+        return True
+
+    is_search = target.startswith("search:")
+    if is_search:
+        host = target[len("search:"):].split(maxsplit=1)[0].casefold() if target[len("search:"):].strip() else ""
+    else:
+        try:
+            parsed = urlsplit(target)
+            host = (parsed.hostname or "").casefold()
+            if parsed.scheme.casefold() not in {"http", "https"} or parsed.username or parsed.password:
+                return False
+        except ValueError:
+            return False
+    if not host:
+        return False
+
+    try:
+        host = host.rstrip(".").encode("idna").decode("ascii")
+        wildcard = pattern.startswith("*.")
+        domain = pattern[2:] if wildcard else pattern
+        domain = domain.rstrip(".").encode("idna").decode("ascii")
+    except UnicodeError:
+        return False
+    if is_search:
+        return host == domain and not wildcard
+    if wildcard:
+        return host.endswith("." + domain) and host != domain
+    return host == domain or host.endswith("." + domain)
+
+
 def _spec_match(spec: str, kind: str, cmd: str, deny: bool = False) -> bool:
     """Allow rules match only if EVERY segment starts with the rule's words and the command has no redirect,
     background `&`, substitution or env prefix. Deny rules match if ANY command anywhere in it is the rule's program
@@ -391,6 +428,8 @@ def _spec_match(spec: str, kind: str, cmd: str, deny: bool = False) -> bool:
     m = re.fullmatch(r"(\w+)(?:\((.*)\))?", spec.strip())
     if not m or m.group(1) != kind:
         return False
+    if kind == "web":
+        return _web_match(spec, cmd)
     pat = (m.group(2) or "").strip()
     if not pat or pat == "*":
         return True
@@ -417,6 +456,17 @@ def _spec_match(spec: str, kind: str, cmd: str, deny: bool = False) -> bool:
 def rule_for(kind: str, cmd: str) -> str:
     """The rule remembered for 'always' / 'never' answers; the permission prompt shows exactly this."""
     if kind != "shell":
+        if kind == "web":
+            if cmd.startswith("search:"):
+                provider = cmd[len("search:"):].split(maxsplit=1)[0] if cmd[len("search:"):].strip() else ""
+                return f"web({provider})" if provider else "web"
+            try:
+                parsed = urlsplit(cmd)
+                host = parsed.hostname or ""
+                if parsed.scheme.casefold() in {"http", "https"} and host and not parsed.username and not parsed.password:
+                    return f"web({host.casefold().rstrip('.')})"
+            except ValueError:
+                pass
         return kind
     parsed = _parse(cmd)
     first = None
@@ -463,6 +513,14 @@ class Permissions:
         for spec in self.deny:
             if _spec_match(spec, kind, cmd, deny=True):
                 return "deny", f"denied by rule {spec}"
+        if kind == "web":
+            if any(_web_match(spec, cmd) for spec in self.allow + self.session_allow):
+                return "allow", "allowed by rule"
+            if self.mode == "auto":
+                return "allow", "auto mode"
+            if self.mode == "plan":
+                return "deny", "plan mode: web access requires an allow rule"
+            return "ask", "needs approval"
         ro = kind == "shell" and where == "sandbox" and is_readonly(cmd, where)
         if self.mode == "plan" and not ro:
             return "deny", "plan mode is read-only: nothing that changes state can run (use /mode ask or /mode auto)"

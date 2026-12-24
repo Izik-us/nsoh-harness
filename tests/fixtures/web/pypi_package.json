@@ -1,0 +1,9 @@
+{
+  "info": {
+    "name": "requests",
+    "summary": "Python HTTP for Humans.",
+    "project_urls": {
+      "Homepage": "https://requests.readthedocs.io/"
+    }
+  }
+}

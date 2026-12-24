@@ -24,6 +24,7 @@ ALIASES = {
     "symbol": ["symbol_name", "name", "function", "func", "qualname", "symbol_id", "id", "fn", "method", "class", "target", "ref",
                "reference", "identifier", "function_name", "class_name", "import_path", "module_path"],
     "path": ["file", "file_path", "filepath", "filename", "file_name", "dir", "directory", "folder", "relative_path", "module"],
+    "url": ["link", "href", "uri", "address", "page_url"],
     "query": ["q", "text", "search", "keywords", "term", "search_query", "keyword", "question"],
     "pattern": ["regex", "regexp", "re", "expr", "expression", "search", "query"],
     "command": ["cmd", "command_line", "shell_command", "script", "bash", "run"],
@@ -75,6 +76,9 @@ EXAMPLES = {
     "git_log": {"path": "pkg/core.py", "n": 5},
     "spec_check": {},
     "tool_help": {"tool": "read_symbol"},
+    "web_search": {"query": "python documentation", "source": "auto"},
+    "web_fetch": {"url": "https://docs.python.org/", "query": "installation"},
+    "web_follow": {"n": 1},
 }
 _EMPTY = re.compile(r"^(no matches|no files match|no valid symbols|\(no output\)|nothing retrieved|no [a-z]+ found|no matching notes|no history|\(empty\))", re.I)
 _PITFALL_TIPS = (

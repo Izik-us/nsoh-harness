@@ -138,6 +138,11 @@ nsoh apply-run <id> [--diff|--check]    # outside the REPL
 `/diff` `/apply` `/undo` `/patches` · `/run` `/run-history` `/run-diff` `/run-apply` · `/sync` `/cwd` · `/facts` `/forget` · `/help`.
 CLI: `nsoh -c` · `nsoh --resume [id]` · `--allow-all-tools` · `--allow-tool 'shell(git:*)'` · `--deny-tool 'shell(rm)'` · `--plan` · `--max-steps N` · `--no-color`.
 
+## Web access
+When enabled, the agent can use `web_search` to find pages, `web_fetch` to read a page or ranked passages, and `web_follow` to follow a numbered link. Use `/web on|off|status` in the REPL or start chat with `nsoh --web`; `nsoh web-check` checks configured search sources and fetch behavior.
+
+Requests use the guarded web transport and web permission rules. Results are marked as untrusted content and should be cited by URL and fetch date. Fetching does not run JavaScript, and page extraction is heuristic. DuckDuckGo markup and external provider availability can change. Live provider and network behavior remains unverified until `nsoh web-check` is run.
+
 ## Honest limits (Mk3)
 * Verified only against the scripted model and the test suite; the live Ollama path (token streaming of the `thought` field, spinner timing at CPU speeds) was exercised through a pseudo-terminal with the scripted model, **not** against a real gemma4 on your machine. Expect to tune.
 * The thought is streamed only if the model emits `"thought"` first (the schema order); otherwise it is printed after the reply.

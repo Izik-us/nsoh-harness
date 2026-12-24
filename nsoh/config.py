@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import sys
@@ -87,6 +88,12 @@ class HarnessConfig:
     strict_schema: bool = True     # decode tool calls under a per-tool argument schema (auto-falls back if the server rejects it)
     use_skills: bool = True        # proven-recipe library learned from verified turns
     state_dirname: str = ".nsoh"
+    web_timeout: float = 20.0
+    web_max_bytes: int = 3 * 1024 * 1024
+    web_cache_ttl: int = 24 * 60 * 60
+    web_max_fetches_per_turn: int = 12
+    web_respect_robots: bool = True
+    web_searx_url: str = ""
 
     @property
     def reply_tokens(self) -> int:
@@ -113,6 +120,14 @@ class HarnessConfig:
         repo = Path(self.repo).resolve()
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", repo.name) or "repo"
         return user_config_dir() / "permissions" / f"{name}-{hashlib.sha256(str(repo).encode()).hexdigest()[:16]}.json"
+
+    @property
+    def web_access_path(self) -> Path:
+        """Per-repository web switch and rules in user config, never in the cloned repository."""
+        repo = Path(self.repo).resolve()
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", repo.name) or "repo"
+        key = f"{name}-{hashlib.sha256(str(repo).encode()).hexdigest()[:16]}.json"
+        return user_config_dir() / "web_access" / key
 
     @classmethod
     def load(cls, repo, confirm_url=None, **overrides) -> "HarnessConfig":
@@ -142,6 +157,17 @@ class HarnessConfig:
                 if not good:
                     raise JSONFileError(f"{f}: setting {k!r} must be {want.__name__ if want is not tuple else 'a non-empty list of numbers'}, "
                                         f"got {type(v).__name__} {str(v)[:60]!r}")
+            if "web_timeout" in d and (
+                not math.isfinite(d["web_timeout"]) or d["web_timeout"] <= 0
+            ):
+                raise JSONFileError(f"{f}: setting 'web_timeout' must be a positive finite number")
+            for name in (
+                "web_max_bytes",
+                "web_cache_ttl",
+                "web_max_fetches_per_turn",
+            ):
+                if name in d and d[name] <= 0:
+                    raise JSONFileError(f"{f}: setting {name!r} must be a positive integer")
             kw.update(d)
             url = kw.get("ollama_url")
             if url and overrides.get("ollama_url") is None and not is_local_url(str(url)) \

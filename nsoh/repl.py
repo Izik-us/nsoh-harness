@@ -6,6 +6,7 @@ import math
 import re
 import shlex
 import subprocess
+import os
 import sys
 import time
 from pathlib import Path
@@ -44,7 +45,7 @@ Just type to talk to the agent — it remembers earlier messages, what it learne
   /playbook  /evidence <id> [page]  /symbols [path] [query]  /learn   what the harness has learned / the immutable evidence store
   /find <q>  /map [sym]  /reach <sym>  /impact <sym>  /focus <file[:a-b]>  /chat <msg>
   /model <n>  /models  /load  /unload  /pull <n>  /set <key> <val>
-  /tune [temperature <0..2>] [ctx <tokens>]  /tips  /clear  /help  /quit"""
+  /tune [temperature <0..2>] [ctx <tokens>]  /web [on|off|status]  /tips  /clear  /help  /quit"""
 
 
 class Repl:
@@ -55,6 +56,7 @@ class Repl:
         self.ui = Ui(self.out, self.color, live)
         self.models = ModelManager(cfg.ollama_url)
         self.ws, self.mem, self.reg = workspace, MemoryManager(cfg), default_registry()
+        self._time_web_tools()
         self.session = session or Session.new(cfg.state_dir)
         self.tel.bind_session(self.session)
         self.perms = perms or Permissions(cfg.permissions_path)        # user-level, never the repo's own .nsoh
@@ -420,6 +422,72 @@ class Repl:
         self.p({"ask": "ask: read-only commands run freely; anything else asks you first",
                 "auto": "auto: the agent runs commands without asking (deny rules and the hard-deny list still apply)",
                 "plan": "plan: the agent is strictly read-only and ends with a plan"}[r])
+
+    def _time_web_tools(self):
+        from dataclasses import replace
+
+        for name in ("web_search", "web_fetch", "web_follow"):
+            tool = self.reg.tools.get(name)
+            if tool is None:
+                continue
+            fn = tool.fn
+
+            def timed(args, ctx, _fn=fn):
+                with self.tel.timed("web"):
+                   result = _fn(args, ctx)
+                session = getattr(ctx, "session", None)
+                if name in ("web_fetch", "web_follow") and result.ok and session is not None:
+                   output = result.display or result.output
+                   counter = (
+                       "web_cache_hits"
+                       if "cache: hit" in output
+                       else "web_cache_misses"
+                       if "cache: miss" in output
+                       else None
+                   )
+                   if counter:
+                       current = int(getattr(session, counter, 0) or 0)
+                       setattr(session, counter, current + 1)
+                return result
+
+            self.reg.tools[name] = replace(tool, fn=timed)
+
+    def cmd_web(self, a, r):
+        from .web.policy import set_web_access_enabled, web_access_enabled
+
+        action = (r or "status").strip().casefold()
+        if action == "on":
+            set_web_access_enabled(self.cfg, True)
+            return self.p("web access is on")
+        if action == "off":
+            set_web_access_enabled(self.cfg, False)
+            return self.p("web access is off")
+        if action != "status":
+            return self.p("usage: /web [on|off|status]")
+
+        providers = [
+            f"SearXNG: {'configured' if getattr(self.cfg, 'web_searx_url', '') else 'not configured'} (health unqueried)",
+            f"Brave: {'configured' if os.environ.get('NSOH_BRAVE_API_KEY') else 'not configured'} (health unqueried)",
+            "DuckDuckGo: fallback (health unqueried)",
+        ]
+        cache = getattr(self.session, "web_fetches", {})
+        cache = cache if isinstance(cache, dict) else {}
+        hits = int(getattr(self.session, "web_cache_hits", 0) or 0)
+        misses = int(getattr(self.session, "web_cache_misses", 0) or 0)
+        total = hits + misses
+        hit_rate = f"{hits}/{total} ({100 * hits / total:.0f}%)" if total else "0/0 (0%)"
+        rules = [
+            *getattr(self.perms, "allow", []),
+            *getattr(self.perms, "session_allow", []),
+            *getattr(self.perms, "deny", []),
+        ]
+        web_rules = [str(rule) for rule in rules if "web" in str(rule).casefold()]
+        self.p(
+            f"web access: {'on' if web_access_enabled(self.cfg) else 'off'}\n"
+            f"provider health: {', '.join(providers)}\n"
+            f"cache: {len(cache)} pages; hit rate {hit_rate}\n"
+            f"rules: {', '.join(web_rules) if web_rules else 'none'}"
+        )
 
     @staticmethod
     def _spec(r: str) -> str:

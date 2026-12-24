@@ -19,6 +19,10 @@ from .retrieval.hybrid import Searcher
 from .textio import read_patch, setup_stdio, write_json
 
 PROFILES = Path(__file__).resolve().parent / "profiles"
+_WEB_CHECK_DOCS_URL = "https://docs.python.org/3/"
+_WEB_CHECK_404_URL = "https://httpbin.org/status/404"
+_WEB_CHECK_REDIRECT_URL = "https://httpbin.org/redirect/1"
+_WEB_CHECK_ROBOTS_URL = "https://docs.python.org/robots.txt"
 
 
 def _load(args):
@@ -208,7 +212,10 @@ def cmd_chat(a):
     from .repl import Repl
     from .session import Session
     from .telemetry import Telemetry
+    from .web.policy import set_web_access_enabled
     cfg = HarnessConfig.load(a.repo, model=a.model, num_ctx=a.num_ctx or None)
+    if getattr(a, "web", False):
+        set_web_access_enabled(cfg, True)
     if getattr(a, "max_steps", 0):
         cfg.max_steps = a.max_steps
     tel = Telemetry()
@@ -337,6 +344,67 @@ def cmd_models(a):
             fail(info["error"])
 
 
+def cmd_web_check(a):
+    from time import perf_counter
+
+    from .web import net as web_net
+    from .web import search as web_search
+
+    cfg = HarnessConfig.load(a.repo)
+    failures = 0
+
+    def check(label, run):
+        nonlocal failures
+        started = perf_counter()
+        try:
+            passed, detail = run()
+        except (OSError, TimeoutError, ValueError, RuntimeError) as exc:
+            passed, detail = False, f"{type(exc).__name__}: {exc}"
+        elapsed = perf_counter() - started
+        status = "PASS" if passed else "FAIL"
+        print(f"[{status}] {label} ({elapsed:.2f}s): {detail}")
+        failures += not passed
+
+    def search_check(source):
+        def run():
+            results = web_search.search(
+                "NSOH web access check", source=source, config=cfg, k=1
+            )
+            return bool(results), f"{len(results)} result(s)"
+
+        return run
+
+    for source in ("auto", "web", "wikipedia", "arxiv", "pypi", "github", "stackoverflow"):
+        check(f"search source={source}", search_check(source))
+
+    policy = {"respect_robots": True}
+
+    def fetch_check(label, url, validate):
+        def run():
+            fetched = web_net.safe_fetch(url, policy)
+            return validate(fetched), f"HTTP {fetched.status}; final URL {fetched.url}"
+
+        check(label, run)
+
+    fetch_check(
+        "docs page",
+        _WEB_CHECK_DOCS_URL,
+        lambda fetched: fetched.status == 200 and bool(fetched.body),
+    )
+    fetch_check("404 response", _WEB_CHECK_404_URL, lambda fetched: fetched.status == 404)
+    fetch_check(
+        "redirect",
+        _WEB_CHECK_REDIRECT_URL,
+        lambda fetched: fetched.status == 200 and fetched.url != _WEB_CHECK_REDIRECT_URL,
+    )
+    fetch_check(
+        "robots check",
+        _WEB_CHECK_ROBOTS_URL,
+        lambda fetched: fetched.status == 200 and "user-agent:" in fetched.text.casefold(),
+    )
+    sys.exit(1 if failures else 0)
+
+
 def cmd_gate(a):
     from .zenith import CodexEngine
     r = CodexEngine(a.repo).gate(read_patch(a.patch))
@@ -360,6 +428,7 @@ def main(argv=None):
     p.add_argument("--plan", action="store_true", help="start in read-only plan mode")
     p.add_argument("--no-color", action="store_true")
     p.add_argument("--max-steps", type=int, default=0, help="model turns per message (default 40)")
+    p.add_argument("--web", action="store_true", help="enable web access for this user")
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("init"); s.add_argument("--profile", default=None, help="e.g. chimera"); s.set_defaults(f=cmd_init)
     s = sub.add_parser("index"); s.set_defaults(f=cmd_index)
@@ -381,6 +450,7 @@ def main(argv=None):
     s = sub.add_parser("mcp", help="MCP stdio server (VS Code Copilot / Claude Code / Continue)"); s.add_argument("--tools-only", action="store_true", help="expose structural tools only, no model-backed nsoh_ask"); s.set_defaults(f=cmd_mcp)
     s = sub.add_parser("clean", help="remove sandboxes left behind by NSOH processes that no longer run"); s.set_defaults(f=cmd_clean)
     s = sub.add_parser("models"); s.add_argument("action", choices=["list", "pull", "load", "unload", "info"]); s.add_argument("name", nargs="?"); s.add_argument("--pull", action="store_true"); s.set_defaults(f=cmd_models)
+    s = sub.add_parser("web-check", help="check configured web search and fetch connectivity"); s.set_defaults(f=cmd_web_check)
     s = sub.add_parser("run"); s.add_argument("goal", nargs="+"); s.add_argument("--apply", action="store_true")
     s.add_argument("--samples", type=int, default=None); s.add_argument("--budget", type=int, default=None)
     s.set_defaults(f=cmd_run)

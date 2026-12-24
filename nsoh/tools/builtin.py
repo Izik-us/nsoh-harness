@@ -27,6 +27,7 @@ from ..cmdhints import command_hint
 from ..rejections import gone_note
 from ..verify.traceback import compress_output
 from ..verify.checks import passed_count
+from ..web.tools import WEB_TOOLS
 from .registry import Registry, Tool, ToolContext, ToolResult, page_bounds as _page_bounds, recall_page_chars
 
 TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
@@ -690,7 +691,9 @@ def tool_help(a, ctx):
 
 
 def remember(a, ctx):
-    return ToolResult(True, f"saved note #{ctx.mem.semantic.add(a['note'])}")
+    if ctx.mem is None or getattr(ctx.mem, "semantic", None) is None:
+        return ToolResult(False, "no memory manager attached", mutated=False)
+    return ToolResult(True, f"saved note #{ctx.mem.semantic.add(a['note'])}", mutated=True)
 
 
 def recall(a, ctx):
@@ -1110,6 +1113,9 @@ BUILTIN = [
     T("graph_get_node", "read one reasoning graph node",
       {"id": (S, True, "node id")}, graph_get_node),
 ]
+
+
+BUILTIN.extend(WEB_TOOLS)
 
 
 def default_registry() -> Registry:
