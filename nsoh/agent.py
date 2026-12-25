@@ -533,8 +533,8 @@ class AgentLoop:
         if cards:
             S.append(Section("cards", ["# RETRIEVED CARDS (structured RAG)\n" + clip(cards, m) for m in (2400, 1000)] + [""], 3,
                              labels=["", "retrieval cards shortened (use retrieve for more)", "retrieval cards not shown (use retrieve / search_code)"]))
-        S.append(Section("symbols", [self.ws.book.context_block()], 10, essential=True))
-        S.append(Section("playbook", [self.book.context_block()], 10, essential=True))
+        S.append(self._book_section("symbols", self.ws.book.context_block(), lambda: self.ws.book.block(task, 900)))
+        S.append(self._book_section("playbook", self.book.context_block(), lambda: self.book.block(900)))
         if self.skills is not None:
             S.append(Section("recipes", [self.skills.block(task, self.policy.name, 600), ""], 2, labels=["", "proven recipes not shown"]))
         S.append(Section("task", [f"# TASK\n{task}"], 10, essential=True))
@@ -567,7 +567,14 @@ class AgentLoop:
                          labels=["", "reasoning graph shortened (/graph shows all)", "reasoning graph reduced to its focus"]))
         return S
 
-    ORDER = ["conversation", "cards", "symbols", "playbook", "recipes", "task", "editor", "notebook_selectors", "status", "gathered", "history", "memory", "graph"]
+    # Stable and append-only sections come first and per-step ones last, so the server can reuse its prompt cache.
+    ORDER = ["conversation", "cards", "symbols", "recipes", "task", "editor", "history", "notebook_selectors", "gathered", "playbook", "status", "memory", "graph"]
+
+    def _book_section(self, name: str, full: str, compact) -> Section:
+        """The complete book only while it is small: every prompt token is read by the model, which on a local
+        server costs minutes once a large repository's symbol list is in there."""
+        text = full if est_tokens(full) <= self.cfg.book_tokens else compact()
+        return Section(name, [text], 10, essential=True)
 
     def _fit(self, system, task, editor, cards, steps, n, max_steps, note) -> str:
         """Fit both prompt messages under the estimated context limit or fail before calling the model."""
