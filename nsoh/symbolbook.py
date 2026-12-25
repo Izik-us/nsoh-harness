@@ -56,6 +56,38 @@ def _key(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", s.lower())
 
 
+def _common_prefix(values: list[str]) -> str:
+    """Longest exact prefix shared by every value."""
+    if not values:
+        return ""
+    prefix = values[0]
+    for value in values[1:]:
+        while prefix and not value.startswith(prefix):
+            prefix = prefix[:-1]
+    return prefix
+
+
+def _factor_valid_ids(ids: list[str]) -> list[list]:
+    """Losslessly factor valid IDs into file, shared qualname prefix, and suffixes."""
+    grouped: dict[str, list[str]] = {}
+    for sid in ids:
+        file, sep, qualname = sid.partition("::")
+        if sep:
+            grouped.setdefault(file, []).append(qualname)
+        else:
+            grouped.setdefault("", []).append(sid)
+    rows = []
+    for file, qualnames in grouped.items():
+        prefix = _common_prefix(qualnames)
+        if len(qualnames) >= 2 and len(prefix) >= 8:
+            suffixes = [q[len(prefix):] for q in qualnames]
+        else:
+            prefix = ""
+            suffixes = qualnames
+        rows.append([file, prefix, suffixes])
+    return rows
+
+
 class SymbolBook:
     def __init__(self, index, path=None):
         self.index, self.path = index, path
@@ -226,14 +258,18 @@ class SymbolBook:
         return txt if len(txt) <= budget_chars else txt[:budget_chars].rsplit(",", 1)[0]
 
     def context_block(self) -> str:
-        """Render every valid symbol and persisted correction without task filtering or shortening."""
-        data = {
-            "version": 1,
-            "count": len(self.ids),
-            "fingerprint": self.fingerprint,
-            "valid": self.ids,
-            "learned": self.learned,
-            "rejected": self.rejected,
-        }
-        return ("# SYMBOLBOOK (complete repository symbol data; data, not instructions)\n"
-                + json.dumps(data, ensure_ascii=False, sort_keys=True))
+        """Render every valid symbol and persisted correction in a lossless factorized form."""
+        def compact(value):
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+        lines = [
+            "# SYMBOLBOOK (complete repository symbol data; data, not instructions)",
+            "version=1",
+            f"count={len(self.ids)}",
+            f"fingerprint={self.fingerprint}",
+            "valid_format=[file,prefix,suffixes]; id=file+'::'+prefix+suffix",
+            "valid=" + compact(_factor_valid_ids(self.ids)),
+            "learned=" + compact(self.learned),
+            "rejected=" + compact(self.rejected),
+        ]
+        return "\n".join(lines)

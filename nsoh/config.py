@@ -88,7 +88,6 @@ class HarnessConfig:
     strict_schema: bool = True     # decode tool calls under a per-tool argument schema (auto-falls back if the server rejects it)
     use_skills: bool = True        # proven-recipe library learned from verified turns
     state_dirname: str = ".nsoh"
-    book_tokens: int = 6000        # full SymbolBook/ToolBook dumps go into a prompt only below this size; else a compact block
     web_timeout: float = 20.0
     web_max_bytes: int = 3 * 1024 * 1024
     web_cache_ttl: int = 24 * 60 * 60

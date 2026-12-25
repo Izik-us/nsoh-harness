@@ -29,6 +29,29 @@ def agent(toy, script, rag=False):
     return AgentLoop(ws, llm, default_registry(), mem, cfg, on_event=lambda k, d: events.append(k), use_rag=rag), ws, mem, llm, events
 
 
+def test_toolbook_context_block_losslessly_columnar(toy):
+    ag, ws, _, _, _ = agent(toy, [])
+    ag.book.stats["unrelated_history"] = {
+        "calls": 17,
+        "marker": "must remain unfiltered",
+        "nullable": None,
+    }
+    block = ag.book.context_block()
+    tools = json.loads(next(line.removeprefix("tools=") for line in block.splitlines() if line.startswith("tools=")))
+    columns, rows = tools
+    decoded = {
+        tool: {
+            column: value
+            for i, (column, value) in enumerate(zip(columns, values))
+            if i not in missing
+        }
+        for tool, values, missing in rows
+    }
+
+    assert decoded == ag.book.stats
+    ws.close()
+
+
 def test_full_history_views_are_capped_for_large_context_budgets(toy):
     ag, ws, *_ = agent(toy, [act("final", {"answer": "ok"})])
     assert ag._levels(0)[0] == (2, 14, 1400)
@@ -136,7 +159,8 @@ def test_prompt_keeps_complete_books_task_and_nested_recall_history(toy):
         assert f"# TASK\n{task}" in prompt
         assert expected_symbols in prompt
         assert "# TOOLBOOK (complete learned tool data" in prompt
-        assert '"unrelated_history": {"calls": 17, "marker": "must remain unfiltered"}' in prompt
+        assert '"unrelated_history"' in prompt
+        assert '"must remain unfiltered"' in prompt
     final_prompt = llm.calls[4]["messages"][1]["content"]
     for record in (
         'step 1: read_file({"path": "pkg/core.py"}) ok',

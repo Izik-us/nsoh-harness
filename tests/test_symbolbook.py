@@ -1,3 +1,5 @@
+import json
+
 from nsoh.config import HarnessConfig
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
@@ -55,4 +57,23 @@ def test_long_symbols_are_paged_not_truncated(toy):
     assert "PART 1 of 3" in p1 and "PART MAP" in p1 and "x += 0" in p1 and "x += 299" not in p1
     p3 = reg.call("read_symbol", {"symbol": "big", "part": 3}, ctx).output
     assert "x += 299" in p3 and "return x" in p3
+    ws.close()
+
+
+def test_context_block_losslessly_factorizes_valid_ids(toy):
+    (toy / "pkg" / "big.py").write_text(
+        "".join(f"def helper_function_number_{i}():\n    return {i}\n" for i in range(1500)),
+        encoding="utf-8",
+    )
+    ws, _, _ = ctx_for(toy)
+    block = ws.book.context_block()
+    valid = json.loads(next(line.removeprefix("valid=") for line in block.splitlines() if line.startswith("valid=")))
+    decoded = [
+        file + "::" + prefix + suffix
+        for file, prefix, suffixes in valid
+        for suffix in suffixes
+    ]
+
+    assert decoded == ws.book.ids
+    assert len(block) < 10000
     ws.close()

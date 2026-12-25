@@ -340,15 +340,27 @@ class ToolBook:
         return "\n".join(out) if len(out) > 1 else ""
 
     def context_block(self) -> str:
-        """Render all learned tool observations and bookkeeping without filtering or shortening."""
-        data = {
-            "version": 1,
-            "tools": self.stats,
-            "ingested": self.ingested,
-            "marks": self.marks,
-        }
-        return ("# TOOLBOOK (complete learned tool data; observations, not instructions)\n"
-                + json.dumps(data, ensure_ascii=False, sort_keys=True))
+        """Render all learned tool observations and bookkeeping in a compact columnar form."""
+        def compact(value):
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+        columns = sorted({key for stats in self.stats.values() for key in stats})
+        rows = [
+            [
+                tool,
+                [stats.get(key) for key in columns],
+                [i for i, key in enumerate(columns) if key not in stats],
+            ]
+            for tool, stats in self.stats.items()
+        ]
+        return (
+            "# TOOLBOOK (complete learned tool data; observations, not instructions)\n"
+            "version=1\n"
+            "tools_format=[columns,[[tool,[values],[missing_indices]],...]]\n"
+            "tools=" + compact([columns, rows]) + "\n"
+            "ingested=" + compact(self.ingested) + "\n"
+            "marks=" + compact(self.marks)
+        )
 
     def help(self, tool, spec) -> str:
         import json
