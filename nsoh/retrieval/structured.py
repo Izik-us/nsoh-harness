@@ -60,7 +60,7 @@ class StructuredRAG:
 
     def plan(self, llm, task: str) -> dict:
         res = llm.chat([{"role": "system", "content": PLAN_SYSTEM}, {"role": "user", "content": task}],
-                       schema=PLAN_SCHEMA, temperature=0.1, max_tokens=512, purpose="rag-plan")
+                       schema=PLAN_SCHEMA, temperature=0.1, max_tokens=2048, purpose="rag-plan")
         if res.ok and isinstance(res.data, dict):
             return {"symbols": res.data.get("symbols", []), "queries": res.data.get("queries", []) or [task[:200]],
                     "expand": res.data.get("expand", [])}

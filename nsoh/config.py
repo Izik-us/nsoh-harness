@@ -62,7 +62,7 @@ def _approve_remote_url(repo: Path, url: str, confirm=None) -> bool:
 @dataclass
 class HarnessConfig:
     repo: Path
-    model: str = "gemma4:12b"
+    model: str = "qwen3.5:9b"
     ollama_url: str = "http://localhost:11434"
     embed_model: str = "nomic-embed-text"
     temperature: float = 0.2        # interactive agent/chat sampling temperature
@@ -79,7 +79,7 @@ class HarnessConfig:
     invalid_limit: int = 6         # consecutive invalid replies tolerated before stopping
     shell_timeout: int = 1800
     temps: tuple = (0.2, 0.5, 0.8)
-    use_embeddings: bool = False
+    use_embeddings: bool = True
     test_timeout: int = 1800
     contract_timeout: int = 300
     max_changed_lines: int = 600
@@ -88,7 +88,7 @@ class HarnessConfig:
     strict_schema: bool = True     # decode tool calls under a per-tool argument schema (auto-falls back if the server rejects it)
     use_skills: bool = True        # proven-recipe library learned from verified turns
     state_dirname: str = ".nsoh"
-    book_tokens: int = 2000        # full SymbolBook/ToolBook dumps go into a prompt only below this size; else a compact block
+    book_tokens: int = 6000        # full SymbolBook/ToolBook dumps go into a prompt only below this size; else a compact block
     web_timeout: float = 20.0
     web_max_bytes: int = 3 * 1024 * 1024
     web_cache_ttl: int = 24 * 60 * 60
