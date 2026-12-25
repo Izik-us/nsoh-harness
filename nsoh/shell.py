@@ -92,6 +92,80 @@ def _requires_windows_shell_expansion(command: str) -> bool:
                 re.search(glob_pattern, "".join(glob_chars)))
 
 
+def _detect_windows_shell(command: str) -> str | None:
+    """Identify the shell whose syntax is explicit in a Windows command."""
+    stripped = command.lstrip()
+    try:
+        first = shlex.split(stripped, posix=False)[0].lower()
+    except (IndexError, ValueError):
+        first = ""
+    first = os.path.basename(first).lower().removesuffix(".exe")
+    if first in {"bash", "sh", "dash", "ksh", "zsh"}:
+        return "bash"
+    if first in {"pwsh", "powershell"}:
+        return "powershell"
+    if first in {"cmd"}:
+        return "cmd"
+    if _requires_bash_heredoc(command) or re.search(
+        r"(?:^|[\s;&|])(?:export|source|alias|function)\b|(?:^|[\s;&|])(?:cat|grep|awk|sed|ls|find|chmod|touch|cp|mv|rm|mkdir|printf|head|tail|wc)\b",
+        command,
+    ):
+        return "bash"
+    if re.search(
+        r"\$env:|(?:^|[\s;&|])(?:Get|Set|Remove|New|Select|Where|ForEach|Invoke|Write)-[A-Za-z]+(?:\b|$)",
+        command,
+        flags=re.IGNORECASE,
+    ):
+        return "powershell"
+    if re.search(r"%[A-Za-z_][A-Za-z0-9_]*%|![A-Za-z_][A-Za-z0-9_]*!", command) or re.search(
+        r"(?:^|[\s;&|])(?:dir|copy|move|del|ren|set|echo|type|pause|cls|chcp|tasklist|taskkill)\b",
+        command,
+        flags=re.IGNORECASE,
+    ):
+        return "cmd"
+    return None
+
+
+def _windows_shell_path(name: str) -> str | None:
+    if name == "powershell":
+        return shutil.which("pwsh") or shutil.which("powershell")
+    return shutil.which(name)
+
+
+def _windows_shell_usable(name: str, path: str) -> bool:
+    """Check that the executable starts, not only that PATH can resolve it."""
+    if name == "bash":
+        argv = [path, "--version"]
+    elif name == "cmd":
+        argv = [path, "/d", "/c", "exit", "0"]
+    else:
+        argv = [path, "-NoProfile", "-Command", "exit 0"]
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=3, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _select_windows_shell(command: str) -> tuple[str, str] | None:
+    """Return an installed Windows shell, falling back to Windows PowerShell."""
+    detected = _detect_windows_shell(command)
+    candidates = [detected] if detected else []
+    candidates.append("powershell")
+    for name in candidates:
+        path = _windows_shell_path(name)
+        if path and _windows_shell_usable(name, path):
+            return name, path
+    return None
+
+
+def _powershell_command(command: str) -> str:
+    """Make a quoted executable path callable by PowerShell's -Command parser."""
+    stripped = command.lstrip()
+    if re.match(r"""^(?:["'][A-Za-z]:[\\/]|["'](?:/|\.{1,2}[\\/]))""", stripped):
+        return "& " + command
+    return command
+
+
 def _windows_posix_compat(command: str) -> str | list[str] | None:
     """Translate the small POSIX command subset needed by repository workflows on Windows."""
     if os.name != "nt":
@@ -173,38 +247,41 @@ def run_shell(cmd: str | list[str], cwd, timeout: int = 1800, env: dict | None =
             p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
-        elif not argv and os.name == "nt" and _requires_bash_heredoc(command):
-            # Here-documents are Bash syntax; cmd.exe and PowerShell do not implement
-            # the same input/redirection contract. Never pass them to shell=True.
-            bash = shutil.which("bash")
-            if not bash:
-                raise OSError(
-                    "This command uses Bash here-document syntax (<<), but Bash was not found. "
-                    "Use write_file/create_notebook for file creation, or install Git for Windows "
-                    "and ensure bash.exe is on PATH."
+        elif not argv and os.name == "nt":
+            selected = _select_windows_shell(command)
+            if selected is None:
+                raise OSError("Windows PowerShell was not found on PATH")
+            shell_name, shell_path = selected
+            if shell_name == "bash":
+                p = subprocess.Popen([shell_path, "--noprofile", "--norc", "-c", command], shell=False,
+                                     cwd=str(cwd), env=e, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     start_new_session=False)
+            elif shell_name == "cmd":
+                p = subprocess.Popen([shell_path, "/d", "/s", "/c", command], shell=False,
+                                     cwd=str(cwd), env=e, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     start_new_session=False)
+            else:
+                powershell_command = _powershell_command(command)
+                if shell_required and _requires_windows_shell_expansion(command):
+                    names = {a or b for a, b in re.findall(
+                        r"\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}", command
+                    )}
+                    bindings = []
+                    for name in sorted(names):
+                        key = next((item for item in e if item.lower() == name.lower()), None)
+                        if key is not None:
+                            bindings.append(f"${name} = $env:{key}")
+                    powershell_command = "; ".join([*bindings, powershell_command])
+                powershell_command = (
+                    f"{powershell_command}; "
+                    "if ($LASTEXITCODE -ne $null) { exit $LASTEXITCODE }"
                 )
-            p = subprocess.Popen([bash, "--noprofile", "--norc", "-c", command], shell=False,
-                                 cwd=str(cwd), env=e, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 start_new_session=False)
-        elif shell_required and os.name == "nt" and _requires_windows_shell_expansion(command):
-            # cmd.exe does not expand POSIX-style $VARS or globs; PowerShell does.
-            powershell = shutil.which("pwsh") or shutil.which("powershell")
-            if not powershell:
-                raise OSError("PowerShell is required for variable/glob expansion on Windows")
-            names = {a or b for a, b in re.findall(
-                r"\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}", command
-            )}
-            bindings = []
-            for name in sorted(names):
-                key = next((item for item in e if item.lower() == name.lower()), None)
-                if key is not None:
-                    bindings.append(f"${name} = $env:{key}")
-            powershell_command = "; ".join([*bindings, command])
-            p = subprocess.Popen([powershell, "-NoProfile", "-Command", powershell_command], shell=False,
-                                 cwd=str(cwd), env=e, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 start_new_session=False)
+                p = subprocess.Popen([shell_path, "-NoProfile", "-Command", powershell_command], shell=False,
+                                     cwd=str(cwd), env=e, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     start_new_session=False)
         elif not shell_required and tokens:
             executable = shutil.which(tokens[0], path=e.get("PATH"))
             known = os.path.basename(tokens[0]).lower() in {"python", "python.exe", "python3", "git", "git.exe",

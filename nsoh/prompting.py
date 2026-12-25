@@ -152,8 +152,8 @@ def _execution_environment_note() -> str:
         powershell = "yes" if shutil.which("pwsh") or shutil.which("powershell") else "no"
         bash = "yes" if shutil.which("bash") else "no"
         return (
-            f"OS={system}; shell=True:cmd.exe; PowerShell={powershell}; "
-            f"Bash={bash}; heredoc=Bash-only; typed-tools-first."
+            f"OS={system}; shell=auto-detect; PowerShell={powershell}; "
+            f"Bash={bash}; fallback=Windows-PowerShell; typed-tools-first."
         )
     shell = os.environ.get("SHELL") or "/bin/sh"
     return f"OS={system}; shell={shell}; use system-shell syntax."

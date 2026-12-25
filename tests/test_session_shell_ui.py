@@ -195,6 +195,10 @@ def test_windows_heredoc_is_dispatched_to_bash_not_cmd(tmp_path, monkeypatch):
     monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
     monkeypatch.setattr(shell_module.shutil, "which", lambda name: r"C:\\Program Files\\Git\\bin\\bash.exe" if name == "bash" else None)
     monkeypatch.setattr(
+        shell_module.subprocess, "run",
+        lambda *args, **kwargs: types.SimpleNamespace(returncode=0),
+    )
+    monkeypatch.setattr(
         shell_module.subprocess, "Popen",
         lambda *args, **kwargs: (calls.append((args, kwargs)) or Process()),
     )
@@ -217,7 +221,7 @@ def test_windows_heredoc_fails_clearly_when_bash_is_unavailable(tmp_path, monkey
     monkeypatch.setattr(shell_module.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
     result = run_shell("cat <<EOF\ncontent\nEOF", tmp_path)
     assert result.rc == 127
-    assert "Bash was not found" in result.output
+    assert "Windows PowerShell was not found" in result.output
     assert calls == []
 
 
@@ -227,6 +231,21 @@ def test_heredoc_detection_ignores_quoted_text():
     assert _requires_bash_heredoc("cat <<EOF\ntext\nEOF")
     assert not _requires_bash_heredoc("echo 'literal << token'")
     assert not _requires_bash_heredoc('echo "literal << token"')
+
+
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("cat <<EOF\ntext\nEOF", "bash"),
+        ("Get-ChildItem -Recurse", "powershell"),
+        ("dir /b", "cmd"),
+        ("git status", None),
+    ],
+)
+def test_windows_shell_detection(command, expected):
+    from nsoh.shell import _detect_windows_shell
+
+    assert _detect_windows_shell(command) == expected
 
 
 def test_system_prompt_identifies_runtime_shell_environment(monkeypatch):
@@ -242,9 +261,9 @@ def test_system_prompt_identifies_runtime_shell_environment(monkeypatch):
     }.get(name))
     prompt = prompting.build_system(default_registry(), mode="ask")
     assert "OS=Windows" in prompt
-    assert "shell=True:cmd.exe" in prompt
+    assert "shell=auto-detect" in prompt
     assert "PowerShell=yes" in prompt and "Bash=yes" in prompt
-    assert "heredoc=Bash-only" in prompt and "typed-tools-first" in prompt
+    assert "fallback=Windows-PowerShell" in prompt and "typed-tools-first" in prompt
 
 
 def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypatch):
@@ -274,6 +293,14 @@ def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypa
         shell_module.subprocess, "Popen",
         lambda *args, **kwargs: (calls.append((args, kwargs)) or Process()),
     )
+    monkeypatch.setattr(
+        shell_module.shutil, "which",
+        lambda name: r"C:\PowerShell\pwsh.exe" if name == "pwsh" else None,
+    )
+    monkeypatch.setattr(
+        shell_module.subprocess, "run",
+        lambda *args, **kwargs: types.SimpleNamespace(returncode=0),
+    )
     result = run_shell(
         "printf '%s\\n' $NSOH_TEST_GLOB *.py",
         tmp_path,
@@ -294,6 +321,53 @@ def test_shell_output_limit_applies_to_live_streaming(tmp_path):
     result = run_shell(f"\"{sys.executable}\" -c \"print('x' * 30)\"", tmp_path, max_bytes=8, on_line=streamed.append)
     assert result.rc == 0 and "output exceeded 8 bytes" in result.output
     assert streamed == ["…[live output exceeded 8 bytes; further lines suppressed]"]
+
+
+def test_windows_shell_detection_falls_back_to_powershell(tmp_path, monkeypatch):
+    import nsoh.shell as shell_module
+
+    calls = []
+
+    class Process:
+        pid = 1
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = Stream()
+
+        def wait(self):
+            return 0
+
+    class Stream:
+        def __init__(self):
+            self.lines = iter([b"ok\n", b""])
+
+        def readline(self, size=-1):
+            return next(self.lines)
+
+    monkeypatch.setattr(shell_module, "os", types.SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(shell_module, "wrap_command", lambda cmd, cwd: (cmd, False))
+    monkeypatch.setattr(
+        shell_module.shutil, "which",
+        lambda name: {
+            "bash": r"C:\Windows\System32\bash.exe",
+            "pwsh": r"C:\PowerShell\pwsh.exe",
+        }.get(name),
+    )
+    monkeypatch.setattr(
+        shell_module.subprocess, "run",
+        lambda args, **kwargs: types.SimpleNamespace(returncode=0 if args[0].endswith("pwsh.exe") else 1),
+    )
+    monkeypatch.setattr(
+        shell_module.subprocess, "Popen",
+        lambda *args, **kwargs: (calls.append((args, kwargs)) or Process()),
+    )
+    result = run_shell("cat <<EOF\ncontent\nEOF", tmp_path)
+    assert result.rc == 0
+    argv = calls[0][0][0]
+    assert argv[:3] == [r"C:\PowerShell\pwsh.exe", "-NoProfile", "-Command"]
+    assert argv[3].startswith("cat <<EOF\ncontent\nEOF")
+    assert "$LASTEXITCODE" in argv[3]
 
 
 def test_permission_decisions():
