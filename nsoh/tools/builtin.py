@@ -42,6 +42,10 @@ def _need(ctx, ref):
     """-> (symbol, error_result, note). Dotted import paths, typos and bare names are resolved/corrected; failures
     list the nearest REAL symbols instead of a bare 'no symbol'."""
     r = ctx.ws.book.resolve(str(ref))
+    if r.unclear:   # never guess: the agent narrows the next reply to these ids
+        ids = r.candidates
+        msg = f"{ref!r} names more than one symbol. Call again with one of these full ids: {', '.join(ids)}"
+        return None, ToolResult(False, msg, mutated=False, receipt={"symbol_choices": ids}), ""
     if r.ok:
         return r.symbol, None, r.note
     return None, ToolResult(False, r.error(ctx.ws.book), mutated=False), ""

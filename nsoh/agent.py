@@ -239,6 +239,7 @@ class AgentLoop:
         self.strict = bool(getattr(cfg, "strict_schema", True))
         self.schema = tool_schema(registry, cfg.max_also, self.strict)
         self._focus: tuple[str, bool] | None = None     # (tool, failed inside `also`) after a bad call: narrows the next decode
+        self._choices: tuple[str, list] | None = None  # (tool, ids) after an ambiguous symbol name
         self._last_problem = ""
         self.book: ToolBook = getattr(ws, "toolbook", None) or ToolBook()
         self.skills = SkillLibrary(cfg.state_dir / "skills.json") if getattr(cfg, "use_skills", True) else None
@@ -323,6 +324,9 @@ class AgentLoop:
 
     def _request_schema(self) -> dict:
         """The decoding schema for the next request: normally the full one; after a bad call, narrowed to that tool."""
+        if self._choices:
+            tool, ids = self._choices
+            return tool_schema(self.reg, 0, True, focus=tool, choices=ids)
         if self._focus and self._focus[0] in self.reg.tools:
             tool, in_also = self._focus
             return tool_schema(self.reg, 0, self.strict) if in_also else tool_schema(self.reg, self.cfg.max_also, True, focus=tool)
@@ -533,8 +537,8 @@ class AgentLoop:
         if cards:
             S.append(Section("cards", ["# RETRIEVED CARDS (structured RAG)\n" + clip(cards, m) for m in (2400, 1000)] + [""], 3,
                              labels=["", "retrieval cards shortened (use retrieve for more)", "retrieval cards not shown (use retrieve / search_code)"]))
-        S.append(self._book_section("symbols", self.ws.book.context_block()))
-        S.append(self._book_section("playbook", self.book.context_block()))
+        S.append(self._book_section("symbols", self.ws.book.context_block(), lambda: self.ws.book.block(task, 900)))
+        S.append(self._book_section("playbook", self.book.context_block(), lambda: self.book.block(900)))
         if self.skills is not None:
             S.append(Section("recipes", [self.skills.block(task, self.policy.name, 600), ""], 2, labels=["", "proven recipes not shown"]))
         S.append(Section("task", [f"# TASK\n{task}"], 10, essential=True))
@@ -568,11 +572,13 @@ class AgentLoop:
         return S
 
     # Stable and append-only sections come first and per-step ones last, so the server can reuse its prompt cache.
-    ORDER = ["conversation", "cards", "symbols", "recipes", "task", "editor", "history", "notebook_selectors", "gathered", "playbook", "status", "memory", "graph"]
+    ORDER = ["symbols", "conversation", "cards", "recipes", "task", "editor", "history", "notebook_selectors", "gathered", "playbook", "status", "memory", "graph"]
 
-    def _book_section(self, name: str, full: str) -> Section:
-        """Keep the complete losslessly compacted book in every active-turn prompt."""
-        return Section(name, [full], 10, essential=True)
+    def _book_section(self, name: str, full: str, compact) -> Section:
+        """The full book while it takes at most half of the prompt window, else a short block, so a small window
+        still runs."""
+        text = full if est_tokens(full) <= self._available() // 2 else compact()
+        return Section(name, [text], 10, essential=True)
 
     def _fit(self, system, task, editor, cards, steps, n, max_steps, note) -> str:
         """Fit both prompt messages under the estimated context limit or fail before calling the model."""
@@ -752,8 +758,8 @@ class AgentLoop:
                     error = str(res.error or "")
                     status = getattr(res, "http_status", None)
                     legacy_http = not kind and error.startswith("ollama:") and ("HTTP Error 4" in error or "HTTP Error 5" in error)
-                    if self._focus and kind == "http" and status == 400 and re.search(r"format|grammar|schema", error, re.I):
-                        self._focus = None                        # the server refused the narrowed schema: use the normal one
+                    if (self._focus or self._choices) and kind == "http" and status == 400 and re.search(r"format|grammar|schema", error, re.I):
+                        self._focus = self._choices = None         # the server refused the narrowed schema: use the normal one
                         continue
                     if self.strict and ((kind == "http" and status == 400 and re.search(r"format|grammar|schema", error, re.I))
                                         or legacy_http):
@@ -808,7 +814,8 @@ class AgentLoop:
                         return finish(f"The model could not produce valid actions ({invalid} invalid replies in a row). Last problem: {error[:300]}", False, "invalid-json")
                     continue
                 invalid = unreachable = 0
-                self._focus, self._last_problem = None, ""
+                self._focus = self._choices = None
+                self._last_problem = ""
                 temp, note = 0.2, ""
                 d = res.data
                 thought = str(d.get("thought", ""))
@@ -906,6 +913,8 @@ class AgentLoop:
                             r = ToolResult(False, f"invalid tool arguments: {argument_error}", mutated=False)
                         else:
                             r = self.reg.call(tool, args, ctx)
+                        if r.receipt.get("symbol_choices") and "symbol" in (spec.params if spec else {}):
+                            self._choices = (tool, r.receipt["symbol_choices"])
                         r_ok, obs, disp, streamed = r.ok, r.output, r.display, r.streamed
                         committed = len(self.ws.commits) > commits_at
                         mutated = r.mutated if r.mutated is not None else bool(spec and not spec.readonly)

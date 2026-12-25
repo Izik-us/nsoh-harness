@@ -1,5 +1,4 @@
-import json
-
+from nsoh.agent import AgentLoop
 from nsoh.config import HarnessConfig
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
@@ -60,20 +59,65 @@ def test_long_symbols_are_paged_not_truncated(toy):
     ws.close()
 
 
-def test_context_block_losslessly_factorizes_valid_ids(toy):
+def _ungroup(block):
+    """Rebuild ids from the grouped listing."""
+    ids, folder = [], ""
+    body = block.split("\nlearned=")[0].split("\n")[4:]
+    for line in body:
+        if not line.startswith(" "):
+            folder = "" if line == "./" else line
+            continue
+        base, _, rest = line[1:].partition(": ")
+        stack, word = [], ""
+        for ch in rest + " ":
+            if ch == "{":
+                if not word.endswith("."):
+                    ids.append(f"{folder}{base}::" + ".".join(stack + [word]))
+                stack.append(word.rstrip("."))
+                word = ""
+            elif ch in " }":
+                if word:
+                    ids.append(f"{folder}{base}::" + ".".join(stack + [word]))
+                    word = ""
+                if ch == "}":
+                    stack.pop()
+            else:
+                word += ch
+    return ids
+
+
+def test_context_block_lists_every_non_test_symbol_losslessly(toy):
     (toy / "pkg" / "big.py").write_text(
         "".join(f"def helper_function_number_{i}():\n    return {i}\n" for i in range(1500)),
         encoding="utf-8",
     )
     ws, _, _ = ctx_for(toy)
+    want = sorted(i for i in ws.book.ids if not ws.index.symbols[i].is_test)
     block = ws.book.context_block()
-    valid = json.loads(next(line.removeprefix("valid=") for line in block.splitlines() if line.startswith("valid=")))
-    decoded = [
-        file + "::" + prefix + suffix
-        for file, prefix, suffixes in valid
-        for suffix in suffixes
-    ]
+    assert sorted(_ungroup(block)) == want
+    assert "tests/" not in block and "test_add" not in block
+    ws.close()
 
-    assert decoded == ws.book.ids
-    assert len(block) < 10000
+
+def test_file_and_method_without_class_is_completed(toy):
+    ws, _, _ = ctx_for(toy)
+    r = ws.book.resolve("pkg/core.py::mean")
+    assert r.symbol.id == "pkg/core.py::Calculator.mean"
+    ws.close()
+
+
+def test_ambiguous_name_narrows_the_next_reply_to_real_ids(toy):
+    (toy / "pkg" / "uses_old.py").write_text("from .old import add\n\n\ndef f():\n    return add(1, 2)\n", encoding="utf-8")
+    ws, _, _ = ctx_for(toy)
+    llm = ScriptedLLM([
+        {"thought": "t", "action": {"tool": "read_symbol", "args": {"symbol": "add"}}},
+        {"thought": "t", "action": {"tool": "read_symbol", "args": {"symbol": "pkg/core.py::add"}}},
+        {"thought": "t", "action": {"tool": "final", "args": {"answer": "ok"}}},
+    ])
+    res = AgentLoop(ws, llm, default_registry(), MemoryManager(ws.cfg), ws.cfg, use_rag=False).run("read add")
+    assert res.steps[0].ok is False and res.steps[1].ok is True
+    args = llm.calls[1]["schema"]["properties"]["action"]["anyOf"][0]["properties"]["args"]
+    assert set(args["properties"]["symbol"]["enum"]) == {"pkg/core.py::add", "pkg/old.py::add"}
+    later = llm.calls[2]["schema"]["properties"]["action"]["anyOf"]
+    assert not any("enum" in v["properties"]["args"]["properties"].get("symbol", {}) for v in later)
     ws.close()

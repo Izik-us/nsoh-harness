@@ -202,7 +202,8 @@ def _arg_schema(t) -> dict:
     return t.json_schema(for_model=True)
 
 
-def tool_schema(reg, max_also: int = 3, strict: bool = True, focus: str | None = None) -> dict:
+def tool_schema(reg, max_also: int = 3, strict: bool = True, focus: str | None = None,
+                choices: list[str] | None = None) -> dict:
     """The decoding schema for one agent step. strict=True: `action` is a union of {tool: <name>, args: <that tool's exact
     parameters>} so the model cannot emit an unknown tool or argument name. strict=False: the v0.3 loose schema."""
     names = reg.names()
@@ -223,6 +224,11 @@ def tool_schema(reg, max_also: int = 3, strict: bool = True, focus: str | None =
         ro = [n for n in names if reg.tools[n].readonly and not reg.tools[n].local_only] if max_also > 0 else []
         also_item = ({"type": "object", "required": ["tool"], "properties": {"tool": {"type": "string", "enum": ro}, "args": {"type": "object"}},
                       "anyOf": [variant(reg.tools[n]) for n in ro]} if ro else {})
+    if choices and focus in reg.tools:   # force a real id: only these strings can be decoded for `symbol`
+        chosen = action["anyOf"][0]
+        args = dict(chosen["properties"]["args"])
+        args["properties"] = {**args["properties"], "symbol": {"type": "string", "enum": list(choices)}}
+        chosen["properties"] = {**chosen["properties"], "args": args}
     props = {"thought": {"type": "string"},
              "graph": GRAPH_SCHEMA,
              "action": action}

@@ -25,12 +25,11 @@ def _act(tool, args):
 def test_large_symbolbook_is_complete_and_compact(toy):
     (toy / "pkg" / "big.py").write_text("".join(f"def helper_function_number_{i}():\n    return {i}\n" for i in range(1500)))
     prompt = _prompts(toy, [_act("final", {"answer": "ok"})])[0]
-    assert "# SYMBOLBOOK (complete" in prompt
-    assert '"pkg/big.py"' in prompt
-    assert '"helper_function_number_"' in prompt
-    assert '"1499"' in prompt
+    assert "# SYMBOLBOOK (repository symbols" in prompt
+    assert " big.py: " in prompt
+    assert "helper_function_number_1499" in prompt
     assert "valid symbols" not in prompt
-    assert est_tokens(prompt) < 12000
+    assert est_tokens(prompt) < 13000
 
 
 def test_growing_history_keeps_an_append_only_prefix(toy):

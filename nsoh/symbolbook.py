@@ -38,6 +38,7 @@ class Resolution:
     note: str = ""                          # human/model readable correction note (empty when the ref was already canonical)
     candidates: list = field(default_factory=list)   # nearest valid ids
     module_file: str | None = None
+    unclear: bool = False                   # ambiguous AND no single definition is the only one referenced
 
     @property
     def ok(self) -> bool:
@@ -56,36 +57,35 @@ def _key(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", s.lower())
 
 
-def _common_prefix(values: list[str]) -> str:
-    """Longest exact prefix shared by every value."""
-    if not values:
-        return ""
-    prefix = values[0]
-    for value in values[1:]:
-        while prefix and not value.startswith(prefix):
-            prefix = prefix[:-1]
-    return prefix
-
-
-def _factor_valid_ids(ids: list[str]) -> list[list]:
-    """Losslessly factor valid IDs into file, shared qualname prefix, and suffixes."""
-    grouped: dict[str, list[str]] = {}
+def _group_ids(ids: list[str]) -> str:
+    """Write each folder, file and class once. Lossless: id = folder + file + '::' + dot-joined names."""
+    files: dict[str, dict] = {}
     for sid in ids:
-        file, sep, qualname = sid.partition("::")
-        if sep:
-            grouped.setdefault(file, []).append(qualname)
-        else:
-            grouped.setdefault("", []).append(sid)
-    rows = []
-    for file, qualnames in grouped.items():
-        prefix = _common_prefix(qualnames)
-        if len(qualnames) >= 2 and len(prefix) >= 8:
-            suffixes = [q[len(prefix):] for q in qualnames]
-        else:
-            prefix = ""
-            suffixes = qualnames
-        rows.append([file, prefix, suffixes])
-    return rows
+        file, _, qualname = sid.partition("::")
+        node = files.setdefault(file, {})
+        for part in qualname.split("."):
+            node = node.setdefault(part, {})
+    known = set(ids)
+
+    def render(file: str, path: str, node: dict) -> str:
+        out = []
+        for name, kids in node.items():
+            qual = f"{path}{name}"
+            if kids:   # a trailing '.' marks a container that is not itself a symbol
+                own = "" if f"{file}::{qual}" in known else "."
+                out.append(f"{name}{own}{{{render(file, qual + '.', kids)}}}")
+            else:
+                out.append(name)
+        return " ".join(out)
+
+    lines, last = [], None
+    for file in sorted(files, key=lambda f: (f.rpartition("/")[0], f)):
+        folder, _, base = file.rpartition("/")
+        if folder != last:
+            lines.append(f"{folder or '.'}/")
+            last = folder
+        lines.append(f" {base}: {render(file, '', files[file])}")
+    return "\n".join(lines)
 
 
 class SymbolBook:
@@ -164,7 +164,7 @@ class SymbolBook:
         r = ref.strip("`'\" ")
         if r in idx.symbols and idx.symbols[r].kind != "module":
             return Resolution(ref, idx.symbols[r], "exact")
-        hits = idx.find(r)
+        hits = idx.find(r) or self._in_file(r)
         real_name = any(r in (h.qualname, h.name) for h in hits)      # a real symbol now has this exact name: it wins
         if real_name and r in self.learned:
             self.learned.pop(r)
@@ -188,8 +188,10 @@ class SymbolBook:
             rank = lambda h: (-(len(g.inn.get(h.id, ())) if g is not None else 0), h.is_test, len(h.file), h.id)
             ordered = sorted(hits, key=rank)
             best, others = ordered[0], [h.id for h in ordered[1:6]]
+            used = lambda h: len(g.inn.get(h.id, ())) if g is not None else 0
+            unclear = not used(best) or used(ordered[1]) > 0
             return Resolution(ref, best, "ambiguous", f"[{ref!r} is defined in {len(hits)} places; using {best.id}; others: {', '.join(others)}]",
-                              candidates=[h.id for h in ordered[:8]])
+                              candidates=[h.id for h in ordered[:8]], unclear=unclear)
         _, modfile = idx.find_dotted(r)
         if modfile is None and r in idx.files:
             modfile = r
@@ -204,6 +206,14 @@ class SymbolBook:
                 return Resolution(ref, idx.symbols[best], "fuzzy", f"[auto-corrected {ref!r} -> {best}]")
         self.rejected[r] = self.rejected.get(r, 0) + 1
         return Resolution(ref, None, "none", candidates=[c[0] for c in cands])
+
+    def _in_file(self, ref: str) -> list:
+        """`file.py::method` with the class left out: every symbol of that name in that file."""
+        file, sep, name = ref.partition("::")
+        if not sep or not file or not name:
+            return []
+        return [s for s in self.index.symbols.values() if s.kind != "module" and s.name == name
+                and (s.file == file or s.file.endswith("/" + file))]
 
     def suggest(self, ref: str, n: int = 5) -> list[tuple[str, float, float]]:
         """-> [(id, ratio, next_best_ratio)] nearest real symbols by name similarity."""
@@ -258,18 +268,17 @@ class SymbolBook:
         return txt if len(txt) <= budget_chars else txt[:budget_chars].rsplit(",", 1)[0]
 
     def context_block(self) -> str:
-        """Render every valid symbol and persisted correction in a lossless factorized form."""
+        """Every non-test symbol, grouped. Test symbols stay one call away (list_symbols, search_code)."""
         def compact(value):
             return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
-        lines = [
-            "# SYMBOLBOOK (complete repository symbol data; data, not instructions)",
-            "version=1",
-            f"count={len(self.ids)}",
-            f"fingerprint={self.fingerprint}",
-            "valid_format=[file,prefix,suffixes]; id=file+'::'+prefix+suffix",
-            "valid=" + compact(_factor_valid_ids(self.ids)),
+        shown = [i for i in self.ids if not self.index.symbols[i].is_test]
+        return "\n".join([
+            "# SYMBOLBOOK (repository symbols; data, not instructions)",
+            f"{len(shown)} symbols listed; {len(self.ids) - len(shown)} test symbols not listed (list_symbols shows them).",
+            "Layout: folder/ then ' file: names'; Class{a b} holds members. In a symbol argument write just the name or",
+            "Class.method: the harness completes the full id. If a name exists twice, write file.py::Class.method.",
+            _group_ids(shown),
             "learned=" + compact(self.learned),
             "rejected=" + compact(self.rejected),
-        ]
-        return "\n".join(lines)
+        ])
