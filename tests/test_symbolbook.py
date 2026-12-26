@@ -2,6 +2,7 @@ from nsoh.agent import AgentLoop
 from nsoh.config import HarnessConfig
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
+from nsoh.symbolbook import is_test_case
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
 from nsoh.workspace import Workspace
@@ -92,7 +93,7 @@ def test_context_block_lists_every_non_test_symbol_losslessly(toy):
         encoding="utf-8",
     )
     ws, _, _ = ctx_for(toy)
-    want = sorted(i for i in ws.book.ids if not ws.index.symbols[i].is_test)
+    want = sorted(i for i in ws.book.ids if not is_test_case(ws.index.symbols[i]))
     block = ws.book.context_block()
     assert sorted(_ungroup(block)) == want
     assert "tests/" not in block and "test_add" not in block
@@ -135,4 +136,24 @@ def test_plain_names_come_before_class_groups(toy):
     ws, _, _ = ctx_for(toy)
     line = next(x for x in ws.book.context_block().splitlines() if x.startswith(" core.py: "))
     assert line.index("add") < line.index("Calculator{")
+    ws.close()
+
+
+def test_helpers_are_listed_and_test_cases_are_not(toy):
+    (toy / "tests" / "conftest.py").write_text("def make_thing():\n    return 1\n", encoding="utf-8")
+    ws, _, _ = ctx_for(toy)
+    block = ws.book.context_block()
+    assert "make_thing" in block and "test_add" not in block
+    ws.close()
+
+
+def test_task_names_linked_tests_only_for_its_own_symbols(toy):
+    ws, _, _ = ctx_for(toy)
+    assert ws.book.task_symbols("please add a note to the file") == []
+    ids = ws.book.task_symbols("why is Calculator.total wrong?")
+    assert ids == ["pkg/core.py::Calculator.total"]
+    assert "tests/test_core.py::test_total" in ws.book.tests_block(ids)
+    llm = ScriptedLLM([{"thought": "t", "action": {"tool": "final", "args": {"answer": "ok"}}}])
+    AgentLoop(ws, llm, default_registry(), MemoryManager(ws.cfg), ws.cfg, use_rag=False).run("fix Calculator.total")
+    assert "# TESTS FOR THIS TASK" in llm.calls[0]["messages"][1]["content"]
     ws.close()

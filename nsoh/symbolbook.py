@@ -88,6 +88,15 @@ def _group_ids(ids: list[str]) -> str:
     return "\n".join(lines)
 
 
+def is_test_case(sym) -> bool:
+    """A test itself (or anything inside a Test class), as opposed to a shared helper or fixture in a test file."""
+    return sym.is_test and any(part.lower().startswith("test") for part in sym.qualname.split("."))
+
+
+# A word in a task counts as a symbol only when it looks like code, so "add the file" does not match `add`.
+_REF = re.compile(r"`([^`\s]+)`|([\w./-]+\.py::[\w.]+)|\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(\(\))?")
+
+
 class SymbolBook:
     def __init__(self, index, path=None):
         self.index, self.path = index, path
@@ -270,15 +279,64 @@ class SymbolBook:
         txt = "\n".join(lines)
         return txt if len(txt) <= budget_chars else txt[:budget_chars].rsplit(",", 1)[0]
 
+    def task_symbols(self, task: str, used: list[str] = (), limit: int = 3) -> list[str]:
+        """Code symbols this task is about: the ones the model has used (newest first), then ones the task names."""
+        named = []
+        for tick, full, word, call in _REF.findall(task):
+            ref = tick or full or word
+            if tick or full or call or "_" in ref or "." in ref or ref[1:] != ref[1:].lower():
+                named.append(ref.removesuffix("()"))
+        found: list[str] = []
+        for ref in [*reversed(list(used)), *named]:
+            r = self.resolve(ref, allow_fuzzy=False)
+            if r.ok and not r.unclear and not r.symbol.is_test and r.symbol.kind != "module" and r.symbol.id not in found:
+                found.append(r.symbol.id)
+        return found[:limit]
+
+    def tests_block(self, ids: list[str], per_symbol: int = 5, depth: int = 3) -> str:
+        """Names of the test cases that call each symbol; callers further away only when none call it directly."""
+        if self.graph is None:
+            return ""
+        out = []
+        for sid in ids:
+            seen, frontier = {sid}, [sid]
+            for hop in range(1, depth + 1):
+                frontier = sorted({c for n in frontier for c in self.graph.inn.get(n, ())} - seen)
+                seen.update(frontier)
+                cases = [c for c in frontier if c in self.index.symbols and is_test_case(self.index.symbols[c])]
+                if cases:   # tests in the file named after the module come first
+                    stem = sid.partition("::")[0].rsplit("/", 1)[-1].removesuffix(".py")
+                    cases.sort(key=lambda c: (not c.partition("::")[0].endswith(f"test_{stem}.py"), c))
+                    how = "call it directly" if hop == 1 else f"reach it through {hop} calls"
+                    more = f" (+{len(cases) - per_symbol} more)" if len(cases) > per_symbol else ""
+                    out.append(f"{sid}: these {how}: {', '.join(cases[:per_symbol])}{more}")
+                    break
+            else:   # the call graph misses calls such as Thing().method(): fall back to tests naming both
+                cases = self._tests_naming(sid)
+                if cases:
+                    more = f" (+{len(cases) - per_symbol} more)" if len(cases) > per_symbol else ""
+                    out.append(f"{sid}: these mention it by name: {', '.join(cases[:per_symbol])}{more}")
+        if not out:
+            return ""
+        return "\n".join(["# TESTS FOR THIS TASK (call-graph links; a link does not show the behaviour is checked)", *out])
+
+    def _tests_naming(self, sid: str) -> list[str]:
+        file, _, qualname = sid.partition("::")
+        parts = qualname.split(".")
+        stem = file.rsplit("/", 1)[-1].removesuffix(".py")
+        cases = [s.id for s in self.index.symbols.values()
+                 if is_test_case(s) and set(parts) <= {p for ref in s.refs for p in ref.split(".")}]
+        return sorted(cases, key=lambda c: (not c.partition("::")[0].endswith(f"test_{stem}.py"), c))
+
     def context_block(self) -> str:
-        """Every non-test symbol, grouped. Test symbols stay one call away (list_symbols, search_code)."""
+        """Every symbol except the test cases, grouped. Test cases stay one call away (list_symbols, search_code)."""
         def compact(value):
             return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
-        shown = [i for i in self.ids if not self.index.symbols[i].is_test]
+        shown = [i for i in self.ids if not is_test_case(self.index.symbols[i])]
         return "\n".join([
             "# SYMBOLBOOK (repository symbols; data, not instructions)",
-            f"{len(shown)} symbols listed; {len(self.ids) - len(shown)} test symbols not listed (list_symbols shows them).",
+            f"{len(shown)} symbols listed; {len(self.ids) - len(shown)} test cases not listed (list_symbols shows them).",
             "Layout: folder/ then ' file: names'; Class{a b} holds members. In a symbol argument write just the name or",
             "Class.method: the harness completes the full id. If a name exists twice, write file.py::Class.method.",
             "Names outside { } have no class: never put one in front of them.",

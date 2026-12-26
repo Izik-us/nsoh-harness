@@ -563,6 +563,10 @@ class AgentLoop:
                                      "retrieval receipts not shown; use recall_step(n=...)"]))
         if steps:
             S.append(Section("history", [self._complete_history(steps)], 10, essential=True))
+        used = [str(s.args["symbol"]) for s in steps if s.ok and isinstance(s.args, dict) and s.args.get("symbol")]
+        tests = self.ws.book.tests_block(self.ws.book.task_symbols(task, used))
+        if tests:
+            S.append(Section("tests", [tests, ""], 3, labels=["", "linked test names not shown (use impact)"]))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
@@ -572,7 +576,7 @@ class AgentLoop:
         return S
 
     # Stable and append-only sections come first and per-step ones last, so the server can reuse its prompt cache.
-    ORDER = ["symbols", "conversation", "cards", "recipes", "task", "editor", "history", "notebook_selectors", "gathered", "playbook", "status", "memory", "graph"]
+    ORDER = ["symbols", "conversation", "cards", "recipes", "task", "editor", "history", "notebook_selectors", "gathered", "playbook", "status", "tests", "memory", "graph"]
 
     def _book_section(self, name: str, full: str, compact) -> Section:
         """The full book while it takes at most half of the prompt window, else a short block, so a small window
