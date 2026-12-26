@@ -69,7 +69,7 @@ def _group_ids(ids: list[str]) -> str:
 
     def render(file: str, path: str, node: dict) -> str:
         out = []
-        for name, kids in node.items():
+        for name, kids in sorted(node.items(), key=lambda kv: bool(kv[1])):
             qual = f"{path}{name}"
             if kids:   # a trailing '.' marks a container that is not itself a symbol
                 own = "" if f"{file}::{qual}" in known else "."
@@ -209,8 +209,11 @@ class SymbolBook:
 
     def _in_file(self, ref: str) -> list:
         """`file.py::method` with the class left out: every symbol of that name in that file."""
-        file, sep, name = ref.partition("::")
-        if not sep or not file or not name:
+        file, sep, name = ref.replace("::", ":").partition(":")
+        if ":" in name:                   # file written twice: too mangled to guess
+            return []
+        name = name.rsplit(".", 1)[-1]     # a small model often puts a wrong class in front of a function
+        if not sep or not file.endswith(".py") or not name.isidentifier():   # mangled ref: don't guess
             return []
         return [s for s in self.index.symbols.values() if s.kind != "module" and s.name == name
                 and (s.file == file or s.file.endswith("/" + file))]
@@ -278,6 +281,7 @@ class SymbolBook:
             f"{len(shown)} symbols listed; {len(self.ids) - len(shown)} test symbols not listed (list_symbols shows them).",
             "Layout: folder/ then ' file: names'; Class{a b} holds members. In a symbol argument write just the name or",
             "Class.method: the harness completes the full id. If a name exists twice, write file.py::Class.method.",
+            "Names outside { } have no class: never put one in front of them.",
             _group_ids(shown),
             "learned=" + compact(self.learned),
             "rejected=" + compact(self.rejected),

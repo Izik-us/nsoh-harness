@@ -121,3 +121,18 @@ def test_ambiguous_name_narrows_the_next_reply_to_real_ids(toy):
     later = llm.calls[2]["schema"]["properties"]["action"]["anyOf"]
     assert not any("enum" in v["properties"]["args"]["properties"].get("symbol", {}) for v in later)
     ws.close()
+
+
+def test_wrong_class_in_front_of_a_name_is_completed_and_said(toy):
+    ws, _, _ = ctx_for(toy)
+    for ref in ("pkg/core.py::Calculator.add", "pkg/core.py:Calculator.add"):
+        r = ws.book.resolve(ref, allow_fuzzy=False)
+        assert r.symbol.id == "pkg/core.py::add" and "resolved" in r.note
+    ws.close()
+
+
+def test_plain_names_come_before_class_groups(toy):
+    ws, _, _ = ctx_for(toy)
+    line = next(x for x in ws.book.context_block().splitlines() if x.startswith(" core.py: "))
+    assert line.index("add") < line.index("Calculator{")
+    ws.close()
