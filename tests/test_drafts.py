@@ -35,3 +35,15 @@ def test_rejected_new_file_is_kept_and_patched(toy):
     assert r.ok, r.output
     assert (ws.sb.path / "pkg" / "iso.py").exists() and not ws.drafts
     ws.close()
+
+
+@pytest.mark.skipif(shutil.which("ruff") is None, reason="needs ruff")
+def test_edit_that_misses_the_draft_is_refused_and_keeps_it(toy):
+    cfg = HarnessConfig.load(toy)
+    llm = ScriptedLLM([{}])
+    ws = Workspace(cfg, llm)
+    ctx, reg = ToolContext(ws, MemoryManager(cfg), cfg, llm), default_registry()
+    reg.call("write_file", {"path": "pkg/iso.py", "content": BAD}, ctx)
+    r = reg.call("edit", {"edits": [{"file": "pkg/iso.py", "search": "not in the draft", "replace": "x"}]}, ctx)
+    assert not r.ok and "draft is unchanged" in r.output and ws.drafts["pkg/iso.py"] == BAD
+    ws.close()

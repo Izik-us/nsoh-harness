@@ -14,7 +14,7 @@ from pathlib import Path
 from ..index.repomap import render_repo_map
 from ..index.spec import check_readme
 from ..index.store import SKIP_DIRS
-from ..patching.edits import Edit, apply_edits
+from ..patching.edits import Edit, EditError, apply_edits
 from ..shell import run_shell
 from ..textio import read_file as read_tf, read_text
 from ..permissions import is_readonly
