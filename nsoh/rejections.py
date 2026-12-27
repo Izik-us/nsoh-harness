@@ -79,7 +79,7 @@ def footer(files, new_files, bad, count: int) -> str:
     kept = [f for f in files if f not in new_files]
     said = "NOT APPLIED: nothing you sent was written."
     if new_files:
-        said += f" {', '.join(new_files)} {'does' if len(new_files) == 1 else 'do'} NOT exist (new file, write rolled back): do not read or edit {'it' if len(new_files) == 1 else 'them'}."
+        said += f" {', '.join(new_files)} {'does' if len(new_files) == 1 else 'do'} NOT exist (new file, write rolled back; that is normal and is not why it was rejected)."
     if kept:
         said += f" {', '.join(kept)} {'is' if len(kept) == 1 else 'are'} exactly as before."
     lines.append(said)

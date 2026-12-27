@@ -1,6 +1,7 @@
 """Verifier stack, cheap -> expensive: syntax, scope, lint, graph (signature-break), tests, contracts."""
 from __future__ import annotations
 
+import ast
 import fnmatch
 import os
 import json
@@ -171,13 +172,39 @@ class LintVerifier(Verifier):
             items = json.loads(out)
         except Exception:
             return Verdict(self.name, False, summary="ruff output unreadable", detail=out, raw=out, status="ERROR")
-        hits = []
+        hits, warnings = [], []
         for it in items:
             f = Path(it["filename"]).resolve().relative_to(ctx.root.resolve()).as_posix()
             ln = it["location"]["row"]
             if any(a <= ln <= b for a, b in ranges.get(f, [(0, 10**9)])):
-                hits.append(f"{f}:{ln} {it['code']} {it['message']}")
-        return Verdict(self.name, not hits, summary="; ".join(hits[:6]) if hits else "no new lint errors in changed lines")
+                src = (ctx.root / f).read_text(encoding="utf-8", errors="replace").split("\n")
+                text = f"{f}:{ln} {it['code']} {it['message']} | line {ln} is: {src[ln - 1].strip()[:100]}"
+                if it["code"] == "F841":          # an unused variable does not break anything: report, do not reject
+                    warnings.append(text)
+                else:
+                    hits.append(text + (_nested_hint(src, it["message"]) if it["code"] == "F821" else ""))
+        summary = "; ".join(hits[:6]) if hits else "no new lint errors in changed lines"
+        if warnings:
+            summary += "; warning only: " + "; ".join(warnings[:3])
+        return Verdict(self.name, not hits, summary=summary)
+
+
+def _nested_hint(src: list[str], message: str) -> str:
+    """For an undefined name that IS defined, only inside some function: say where, so the model can move it."""
+    m = re.search(r"`(\w+)`", message)
+    if not m:
+        return ""
+    try:
+        tree = ast.parse("\n".join(src))
+    except SyntaxError:
+        return ""
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for node in ast.walk(fn):
+                if isinstance(node, ast.ClassDef) and node.name == m.group(1):
+                    return (f" ({node.name} is defined inside {fn.name}() at line {node.lineno}, so other functions "
+                            "cannot see it: move that class to the top level of the file)")
+    return ""
 
 
 def _shape(params: list[dict]):

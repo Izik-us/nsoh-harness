@@ -14,7 +14,7 @@ from pathlib import Path
 from ..index.repomap import render_repo_map
 from ..index.spec import check_readme
 from ..index.store import SKIP_DIRS
-from ..patching.edits import Edit
+from ..patching.edits import Edit, apply_edits
 from ..shell import run_shell
 from ..textio import read_file as read_tf, read_text
 from ..permissions import is_readonly
@@ -544,7 +544,40 @@ def edit(a, ctx):
     except (KeyError, TypeError) as e:
         return ToolResult(False, f"each edit needs file/search/replace ({e})")
     title = str(a.get("title", "agent edit"))[:80]
-    return _edit_result(ctx.ws.try_edits(edits, title=title), title)
+    try:
+        edits, drafted = _onto_drafts(ctx.ws, edits)
+    except EditError as exc:
+        return ToolResult(False, f"REJECTED: {exc}\nThe draft is unchanged.", mutated=False)
+    return _keep_drafts(ctx.ws, _edit_result(ctx.ws.try_edits(edits, title=title), title), drafted)
+
+
+def _onto_drafts(ws, edits):
+    """Apply edits aimed at a rejected new file to its kept draft. Returns (edits to verify, {path: new content})."""
+    mine = [e for e in edits if e.file in ws.drafts and not (ws.sb.path / e.file).exists()]
+    if not mine:
+        return edits, {}
+    drafted = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for rel in dict.fromkeys(e.file for e in mine):
+            target = Path(tmp) / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(ws.drafts[rel], encoding="utf-8")
+            apply_edits(Path(tmp), [e for e in mine if e.file == rel])
+            drafted[rel] = target.read_text(encoding="utf-8")
+    rest = [e for e in edits if e not in mine]
+    return rest + [Edit(rel, "", text, require_absent=True) for rel, text in drafted.items()], drafted
+
+
+def _keep_drafts(ws, result, drafted):
+    for rel, text in drafted.items():
+        if result.ok:
+            ws.drafts.pop(rel, None)
+            continue
+        ws.drafts[rel] = text
+        result.output += (f"\nDRAFT KEPT for {rel}. Do NOT send the whole file again. Call edit with small "
+                          "search/replace blocks that change only the lines named above; search text is copied from "
+                          "your draft.")
+    return result
 
 
 def write_file(a, ctx):
@@ -568,7 +601,8 @@ def write_file(a, ctx):
     ed = Edit(rel, "", content, require_absent=True) if old is None else \
         Edit(rel, "", content, expected=old, replace_file=True)
     title = str(a.get("title", f"write {rel}"))[:80]
-    return _edit_result(ctx.ws.try_edits([ed], title=title), title)
+    result = _edit_result(ctx.ws.try_edits([ed], title=title), title)
+    return _keep_drafts(ctx.ws, result, {rel: content} if old is None else {})
 
 
 def list_dir(a, ctx):

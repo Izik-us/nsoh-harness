@@ -41,6 +41,7 @@ class Workspace:
         self.toolbook = ToolBook(cfg.state_dir / "toolbook.json")         # learned per-tool argument knowledge
         bootstrap_toolbook(self.toolbook, cfg.state_dir)                 # learn from sessions that predate v0.4
         self.commits: list[str] = []
+        self.drafts: dict[str, str] = {}    # rejected new files, kept so they can be patched instead of resent
         self.rejections = RejectionLog()  # what the model was told about rolled-back edits (repeat detection, vanished files)
         self.repo_dirty = False         # a command changed your real tree behind the sandbox's back
         self.refresh()
