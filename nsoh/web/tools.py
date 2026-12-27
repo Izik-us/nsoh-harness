@@ -10,7 +10,7 @@ from nsoh.web.browse import BrowseSession
 from nsoh.web.extract import extract_content
 from nsoh.web.net import safe_fetch
 from nsoh.web.policy import WEB_OFF_MESSAGE, normalize_url, web_access_enabled
-from nsoh.web.search import search
+from nsoh.web.search import search, search_keyless
 
 # Fallback state is keyed by weak session references, never by id(session).  Object
 # IDs may be reused after a session is collected, which can leak another session's
@@ -63,7 +63,11 @@ def web_search(args: dict, ctx: ToolContext) -> ToolResult:
             k=k,
         )
     except ValueError as exc:
-        return ToolResult(False, str(exc), mutated=False)
+        # no web engine answered: use official keyless APIs rather than leaving the model with nothing
+        results = search_keyless(query, k) if source in ("auto", "web") and "no search provider" in str(exc) else []
+        if not results:
+            return ToolResult(False, f"{exc}. For general web search set NSOH_BRAVE_API_KEY, or web_searx_url "
+                                     "in .nsoh/config.json", mutated=False)
     if not results:
         return ToolResult(False, "web search returned no results", mutated=False)
 

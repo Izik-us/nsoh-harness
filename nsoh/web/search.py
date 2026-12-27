@@ -332,6 +332,35 @@ def _try_provider(provider: str, callback, failures: list[str], clock):
     return None
 
 
+_FILLER = {"a", "an", "and", "the", "to", "for", "of", "on", "in", "how", "with", "what", "is", "do", "can", "from",
+           # words that describe the request more than the subject
+           "build", "create", "design", "architecture", "backend", "system", "implementation", "os", "best"}
+
+
+def search_keyless(query: str, k: int = 5, *, fetcher=safe_fetch, clock=time.monotonic) -> list[dict]:
+    """Official keyless APIs, used when no general web engine answers. They match keywords, so a long query is
+    shortened until something is found. Each result names its provider."""
+    policy = {"respect_robots": False}
+    words = [w for w in query.split() if w.lower().strip("?.,") not in _FILLER] or query.split()
+    shorter = list(dict.fromkeys(" ".join(words[:n]) for n in (len(words), 4, 2)))
+    found = []
+    for name, callback in (("github", _search_github), ("stackexchange", _search_stackexchange),
+                           ("wikipedia", _search_wikipedia)):
+        if _provider_open(name, clock):
+            continue
+        for attempt in shorter:
+            try:
+                results = callback(attempt, policy, fetcher)
+            except Exception:  # noqa: BLE001
+                _provider_result(name, False, clock)
+                break
+            if results:        # an empty answer is a normal miss here, not a broken provider
+                found.append(results)
+                break
+    mixed = [group[i] for i in range(k) for group in found if i < len(group)]   # take turns between sources
+    return mixed[:k]
+
+
 def search(
     query: str,
     source: str = "auto",

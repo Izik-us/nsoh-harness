@@ -455,3 +455,21 @@ def test_searx_html_layout_change_has_provider_diagnostic():
         assert str(exc) == "provider SearXNG layout changed or blocked"
     else:
         raise AssertionError("HTML challenge response must be identified")
+
+
+def test_keyless_fallback_shortens_the_query_and_names_the_provider():
+    from nsoh.web import search as search_module
+
+    search_module._CIRCUITS.clear()
+    asked = []
+
+    def fetch(url, policy):
+        if "api.github.com" in url:
+            asked.append(url)
+            items = [] if len(asked) == 1 else [{"html_url": "https://github.com/a/b", "full_name": "a/b"}]
+            return _fetched({"items": items}, url)
+        return _fetched({"items": [], "query": {"search": []}}, url)
+
+    results = search_module.search_keyless("how to build Windows OS isolation backend job object", fetcher=fetch)
+    assert results[0]["provider"] == "GitHub" and len(asked) == 2
+    search_module._CIRCUITS.clear()
