@@ -143,6 +143,26 @@ def list_symbols(a, ctx):
     return ToolResult(True, f"{len(ids)} of {total} valid symbol ids:\n" + "\n".join(ids) + more)
 
 
+FOCUS_LINES = 150   # a wider read of a file holding a symbol the task names returns that symbol instead
+
+
+def _named_only(ctx, rel, lines):
+    """The source of the functions/classes the task names in this file, or None to read the file as asked."""
+    hits = [s for s in ctx.ws.book.named_in(ctx.task) if s.file == rel] if ctx.task else []
+    if not hits or sum(s.end_lineno - s.lineno + 1 for s in hits) > FOCUS_LINES:
+        return None
+    out = [f"# {rel} has {len(lines)} lines. Showing only what the task names. For other lines, call read_file "
+           f"with start and end at most {FOCUS_LINES} lines apart."]
+    for s in hits:
+        out.append(f"## {s.id} lines {s.lineno}-{s.end_lineno}")
+        out += [f"{i:>5}  {lines[i - 1]}" for i in range(s.lineno, s.end_lineno + 1)]
+        callers = sorted(c for c in ctx.ws.graph.inn.get(s.id, ()) if not c.endswith("::<module>"))[:5]
+        if callers:
+            out.append("called by: " + ", ".join(callers))
+    spans = [(rel, s.lineno, s.end_lineno) for s in hits]
+    return ToolResult(True, "\n".join(out), [(f"read {s.id}", [rel]) for s in hits], reads=spans)
+
+
 def read_file(a, ctx):
     try:
         rel, p = _workspace_path(ctx.ws.sb.path, a["path"])
@@ -157,6 +177,10 @@ def read_file(a, ctx):
     lines = read_text(p).split("\n")
     start = max(1, int(a.get("start", 1)))
     end = min(len(lines), int(a.get("end", start + 599)), start + 1999)
+    if p.suffix == ".py" and end - start + 1 > FOCUS_LINES:
+        focused = _named_only(ctx, rel, lines)
+        if focused:
+            return focused
     body = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(start, end + 1))
     return ToolResult(True, f"# {a['path']} lines {start}-{end} of {len(lines)}\n{body}", [(f"read {a['path']}:{start}-{end}", [a["path"]])],
                       reads=[(rel, start, end)])

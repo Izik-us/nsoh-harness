@@ -79,7 +79,7 @@ class HarnessConfig:
     invalid_limit: int = 6         # consecutive invalid replies tolerated before stopping
     shell_timeout: int = 1800
     temps: tuple = (0.2, 0.5, 0.8)
-    use_embeddings: bool = True
+    use_embeddings: bool = False
     test_timeout: int = 1800
     contract_timeout: int = 300
     max_changed_lines: int = 600

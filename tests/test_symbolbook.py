@@ -157,3 +157,19 @@ def test_task_names_linked_tests_only_for_its_own_symbols(toy):
     AgentLoop(ws, llm, default_registry(), MemoryManager(ws.cfg), ws.cfg, use_rag=False).run("fix Calculator.total")
     assert "# TESTS FOR THIS TASK" in llm.calls[0]["messages"][1]["content"]
     ws.close()
+
+
+def test_task_that_names_a_function_reads_just_that_function(toy):
+    filler = "".join(f"def other_{i}():\n    return {i}\n\n\n" for i in range(100))
+    (toy / "pkg" / "long.py").write_text(filler + "def wanted_thing():\n    return 'here'\n", encoding="utf-8")
+    ws, _, _ = ctx_for(toy)
+    llm = ScriptedLLM([
+        {"thought": "t", "action": {"tool": "read_file", "args": {"path": "pkg/long.py"}}},
+        {"thought": "t", "action": {"tool": "read_file", "args": {"path": "pkg/long.py", "start": 1, "end": 20}}},
+        {"thought": "t", "action": {"tool": "final", "args": {"answer": "ok"}}},
+    ])
+    res = AgentLoop(ws, llm, default_registry(), MemoryManager(ws.cfg), ws.cfg, use_rag=False).run("what does wanted_thing do?")
+    assert "pkg/long.py::wanted_thing (lines" in llm.calls[0]["messages"][1]["content"]
+    assert "return 'here'" in res.steps[0].obs and "other_50" not in res.steps[0].obs
+    assert "other_0" in res.steps[1].obs
+    ws.close()

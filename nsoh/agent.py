@@ -567,6 +567,11 @@ class AgentLoop:
         tests = self.ws.book.tests_block(self.ws.book.task_symbols(task, used))
         if tests:
             S.append(Section("tests", [tests, ""], 3, labels=["", "linked test names not shown (use impact)"]))
+        named = self.ws.book.named_in(task)[:6]
+        if named:
+            text = "\n".join(["# NAMED IN THIS TASK: read these with read_symbol, not by reading whole files",
+                              *(f"{s.id} (lines {s.lineno}-{s.end_lineno})" for s in named)])
+            S.append(Section("named", [text, ""], 5, labels=["", "named symbols not listed"]))
         focus = got.focus()
         q = task + " " + (focus.text if focus else "")
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
@@ -576,7 +581,7 @@ class AgentLoop:
         return S
 
     # Stable and append-only sections come first and per-step ones last, so the server can reuse its prompt cache.
-    ORDER = ["symbols", "conversation", "cards", "recipes", "task", "editor", "history", "notebook_selectors", "gathered", "playbook", "status", "tests", "memory", "graph"]
+    ORDER = ["symbols", "conversation", "cards", "recipes", "task", "named", "editor", "history", "notebook_selectors", "gathered", "playbook", "status", "tests", "memory", "graph"]
 
     def _book_section(self, name: str, full: str, compact) -> Section:
         """The full book while it takes at most half of the prompt window, else a short block, so a small window
@@ -664,7 +669,7 @@ class AgentLoop:
         turn = sess.begin_turn(task)
         t_start, commits_before = time.time(), len(self.ws.commits)
         self.mem.ledger.invalidate(self.ws.index, self.ws.graph)
-        ctx = ToolContext(self.ws, self.mem, cfg, self.llm, got, self.perms, sess, self.ask_user, emit)
+        ctx = ToolContext(self.ws, self.mem, cfg, self.llm, got, self.perms, sess, self.ask_user, emit, task=task)
         self._ctx = ctx
         self.policy = classify_task(task)
         if self.perms is not None and self.perms.mode == "plan":

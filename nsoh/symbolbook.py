@@ -97,6 +97,16 @@ def is_test_case(sym) -> bool:
 _REF = re.compile(r"`([^`\s]+)`|([\w./-]+\.py::[\w.]+)|\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(\(\))?")
 
 
+def code_words(task: str) -> list[str]:
+    """Words in a task that look like code names."""
+    named = []
+    for tick, full, word, call in _REF.findall(task):
+        ref = tick or full or word
+        if tick or full or call or "_" in ref or "." in ref or ref[1:] != ref[1:].lower():
+            named.append(ref.removesuffix("()"))
+    return named
+
+
 class SymbolBook:
     def __init__(self, index, path=None):
         self.index, self.path = index, path
@@ -281,11 +291,7 @@ class SymbolBook:
 
     def task_symbols(self, task: str, used: list[str] = (), limit: int = 3) -> list[str]:
         """Code symbols this task is about: the ones the model has used (newest first), then ones the task names."""
-        named = []
-        for tick, full, word, call in _REF.findall(task):
-            ref = tick or full or word
-            if tick or full or call or "_" in ref or "." in ref or ref[1:] != ref[1:].lower():
-                named.append(ref.removesuffix("()"))
+        named = code_words(task)
         found: list[str] = []
         for ref in [*reversed(list(used)), *named]:
             r = self.resolve(ref, allow_fuzzy=False)
@@ -327,6 +333,16 @@ class SymbolBook:
         cases = [s.id for s in self.index.symbols.values()
                  if is_test_case(s) and set(parts) <= {p for ref in s.refs for p in ref.split(".")}]
         return sorted(cases, key=lambda c: (not c.partition("::")[0].endswith(f"test_{stem}.py"), c))
+
+    def named_in(self, task: str) -> list:
+        """Every function or class the task names, all definitions; narrowed to the files the task mentions."""
+        words = set(code_words(task))
+        hits = [s for s in self.index.symbols.values()
+                if s.kind in ("function", "method", "class") and not s.is_test
+                and (s.id in words or s.qualname in words or s.name in words)]
+        files = re.findall(r"[\w./-]+\.py", task)
+        inside = [s for s in hits if any(s.file == f or s.file.endswith("/" + f) for f in files)]
+        return sorted(inside or hits, key=lambda s: (s.file, s.lineno))
 
     def context_block(self) -> str:
         """Every symbol except the test cases, grouped. Test cases stay one call away (list_symbols, search_code)."""
