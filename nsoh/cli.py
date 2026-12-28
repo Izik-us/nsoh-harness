@@ -422,7 +422,7 @@ def main(argv=None):
     p.add_argument("--num-ctx", type=int, default=0, help="context window to plan against")
     p.add_argument("-c", "--continue", dest="cont", action="store_true", help="continue the most recent chat session")
     p.add_argument("--resume", nargs="?", const="last", default=None, metavar="ID", help="resume a saved session (id, prefix or list number)")
-    p.add_argument("--allow-all-tools", "--yolo", dest="allow_all_tools", action="store_true", help="never ask before running shell commands")
+    p.add_argument("--allow-all-tools", "--auto", "--yolo", dest="allow_all_tools", action="store_true", help="auto mode: never ask before running shell commands")
     p.add_argument("--allow-tool", action="append", metavar="SPEC", help="e.g. 'shell(git)' or pytest; repeatable")
     p.add_argument("--deny-tool", action="append", metavar="SPEC", help="e.g. 'shell(rm)'; repeatable")
     p.add_argument("--plan", action="store_true", help="start in read-only plan mode")
