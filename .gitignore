@@ -1,4 +1,5 @@
 # NSOH runtime data (sessions, indexes, caches, sandboxes, local config)
+pyright.json
 .nsoh/
 
 # Python builds and bytecode
