@@ -75,7 +75,7 @@ class HarnessConfig:
     model: str = "qwen3.5:9b"
     ollama_url: str = "http://localhost:11434"
     embed_model: str = "nomic-embed-text"
-    temperature: float = 0.4  # interactive agent/chat sampling temperature
+    temperature: float = 0.2  # interactive agent/chat sampling temperature
     num_ctx: int = 60000  # window we PLAN against (not the model's max): small windows keep 12B models sharp
     pack_budget: int = 45000  # tokens of verified context per task
     map_budget: int = 12000  # tokens of repo-map skeleton inside the pack
