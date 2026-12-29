@@ -1,8 +1,13 @@
 """JSON-lines RPC over stdio for the VS Code extension. Requests {id, method, params}; replies {id, result|error};
-async events {event, data} (step / metrics / log)."""
+async events {event, data} (step / metrics / log).
+
+``ask`` takes two optional params, so older clients see no change:
+  stream: true       also send answer {text} events, and answer_reset when a new model turn starts
+  cancel_file: path  stop the request once the client creates this file (the server reads stdin only between requests)"""
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 from .textio import setup_stdio
@@ -13,6 +18,7 @@ from .models import ModelManager
 from .patches import PatchStore
 from .permissions import Permissions
 from .session import Session
+from .stream import AnswerStream
 from .telemetry import Telemetry, model_state
 from .tools.builtin import default_registry
 from .tools.registry import ToolContext
@@ -52,7 +58,30 @@ class RpcServer:
             parts.append("selected text:\n" + str(e["selection"])[:1500])
         for d in (e.get("diagnostics") or [])[:8]:
             parts.append(f"diagnostic line {d.get('line')}: {d.get('message')}")
+        if e.get("line"):
+            parts.append(f"cursor on line {e['line']}: {str(e.get('line_text', ''))[:200]}")
         return "\n".join(parts)
+
+    def _on_agent_event(self, stream: bool, cancel_file: str):
+        answer = AnswerStream()
+
+        def on_event(kind, data):
+            # KeyboardInterrupt is the agent loop's own stop path: it saves the session and returns "interrupted".
+            if cancel_file and kind in ("thinking", "token", "step") and os.path.exists(cancel_file):
+                raise KeyboardInterrupt
+            if kind == "step":
+                st = data["step"]
+                self.emit("step", {"n": st.n, "tool": st.tool, "ok": st.ok, "summary": st.summary,
+                                   "output": st.text, "thought": st.thought})
+            elif stream and kind == "thinking":
+                answer.reset()
+                self.emit("answer_reset", {})
+            elif stream and kind == "token":
+                text = answer.feed(data["text"])
+                if text:
+                    self.emit("answer", {"text": text})
+
+        return on_event
 
     def dispatch(self, method: str, p: dict):
         if method == "status":
@@ -65,9 +94,7 @@ class RpcServer:
         if method == "ask":
             ws = self._ws()
             ag = AgentLoop(ws, self.llm, self.reg, self.mem, self.cfg, session=self.session, perms=self.perms,
-                           on_event=lambda k, d: self.emit("step", {
-                               "n": d["step"].n, "tool": d["step"].tool, "ok": d["step"].ok, "summary": d["step"].summary,
-                               "output": d["step"].text, "thought": d["step"].thought}) if k == "step" else None)
+                           on_event=self._on_agent_event(bool(p.get("stream")), str(p.get("cancel_file") or "")))
             res = ag.run(str(p.get("task", "")), editor=self._editor(p.get("editor")))
             return {"answer": res.final, "ok": res.ok, "stopped": res.stopped, "steps": len(res.steps), "patch": res.patch, "session": self.session.id}
         if method == "run":
