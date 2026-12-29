@@ -260,7 +260,7 @@ class AgentLoop:
         self.reg = Registry(active_tools)
         self.names = self.reg.names()
         self.strict = bool(getattr(cfg, "strict_schema", True))
-        self.schema = tool_schema(registry, cfg.max_also, self.strict)
+        self.schema = tool_schema(self.reg, cfg.max_also, self.strict)
         self._focus: tuple[str, bool] | None = None     # (tool, failed inside `also`) after a bad call: narrows the next decode
         self._choices: tuple[str, list] | None = None  # (tool, ids) after an ambiguous symbol name
         self._last_problem = ""
