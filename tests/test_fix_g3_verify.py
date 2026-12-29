@@ -8,10 +8,8 @@ import textwrap
 from pathlib import Path
 
 import pytest
-
 from conftest import GOOD_EDIT
 
-from nsoh.config import HarnessConfig
 from nsoh.index.graph import CodeGraph
 from nsoh.index.store import Index
 from nsoh.llm.client import ScriptedLLM
@@ -25,12 +23,20 @@ from nsoh.orchestrator.router import Action, Signals, decide
 from nsoh.orchestrator.state import Phase, Subtask
 from nsoh.patching.edits import Edit
 from nsoh.patching.sandbox import Sandbox
-from nsoh.shell import ShellResult
-from nsoh.textio import JSONFileError
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.shell import ShellResult
+from nsoh.utilities.textio import JSONFileError
 from nsoh.verify import checks
 from nsoh.verify.base import Pipeline, Verdict, VerifyContext
-from nsoh.verify.checks import (AdapterDiagnosticsVerifier, ContractVerifier, GraphVerifier, ScopeVerifier,
-                                TestVerifier, _breaking, default_verifiers)
+from nsoh.verify.checks import (
+    AdapterDiagnosticsVerifier,
+    ContractVerifier,
+    GraphVerifier,
+    ScopeVerifier,
+    TestVerifier,
+    _breaking,
+    default_verifiers,
+)
 
 PY = sys.executable
 ST = Subtask("t1", "fix add", "Fix add() so it returns the sum of a and b", symbols=["pkg/core.py::add"])
@@ -92,7 +98,7 @@ def test_only_noop_samples_fail_the_run(toy):
 
 
 def test_workspace_rejects_noop_edit(toy):
-    from nsoh.workspace import Workspace
+    from nsoh.core.workspace import Workspace
     ws = Workspace(HarnessConfig.load(toy), ScriptedLLM([]))
     try:
         r = ws.try_edits([Edit("pkg/core.py", "    return a - b", "    return a - b")])
@@ -167,10 +173,10 @@ def test_all_skipped_tests_do_not_pass(toy):
 
 
 def test_run_tests_tool_does_not_count_skipped_as_passed(toy, monkeypatch):
-    from nsoh.permissions import Permissions
+    from nsoh.core.workspace import Workspace
     from nsoh.tools import builtin
     from nsoh.tools.registry import ToolContext
-    from nsoh.workspace import Workspace
+    from nsoh.utilities.permissions import Permissions
     ws = Workspace(HarnessConfig.load(toy), ScriptedLLM([]))
     try:
         monkeypatch.setattr(builtin, "run_shell", lambda *a, **k: ShellResult(0, "s\n1 skipped in 0.01s", 0.0))
@@ -245,6 +251,7 @@ def _deletion_patch(rel, text):
 
 def test_gate_applies_the_same_rules_and_cleans_up(toy, monkeypatch):
     import tempfile
+
     from nsoh import zenith
     made, names = [], []
     real_mkstemp, real_sandbox = tempfile.mkstemp, zenith.Sandbox

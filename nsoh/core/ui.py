@@ -11,8 +11,8 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .permissions import rule_for
-from .textio import SafeOut
+from ..utilities.permissions import rule_for
+from ..utilities.textio import SafeOut
 
 FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 VERBS = ["Pondering", "Reading the call graph", "Consulting the AST", "Cross-referencing symbols", "Sharpening the verifier",

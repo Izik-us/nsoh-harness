@@ -1,5 +1,4 @@
 
-from nsoh.config import HarnessConfig
 from nsoh.index.graph import CodeGraph
 from nsoh.index.spec import SpecReport, check_snippet
 from nsoh.index.store import Index
@@ -8,10 +7,10 @@ from nsoh.patching.edits import Edit, apply_edits
 from nsoh.patching.sandbox import Sandbox
 from nsoh.retrieval.hybrid import Searcher
 from nsoh.retrieval.packer import Packer
-from nsoh.verify.base import Pipeline, VerifyContext
+from nsoh.utilities.config import HarnessConfig
 from nsoh.verify import checks
+from nsoh.verify.base import Pipeline, VerifyContext, all_blocking_ok
 from nsoh.verify.checks import LintVerifier, TestVerifier, default_verifiers
-from nsoh.verify.base import all_blocking_ok
 
 
 def env(toy, **cfg):
@@ -114,7 +113,7 @@ def test_pytest_exit_five_is_skipped_and_does_not_pass(toy, monkeypatch):
     test_file.write_text("# no tests collected\n", encoding="utf-8")
     ctx = VerifyContext(c, sb, idx, g, Constitution(),
                         {"tests/test_empty_collection.py": (None, "# no tests collected\n")}, {"tests/test_empty_collection.py"})
-    from nsoh.shell import ShellResult
+    from nsoh.utilities.shell import ShellResult
     monkeypatch.setattr(checks, "run_shell",
                         lambda *args, **kwargs: ShellResult(5, "no tests collected", 0.0))
     verdict = TestVerifier().run(ctx)
@@ -139,8 +138,8 @@ def test_search_ranks_by_identifier(toy):
 
 
 def test_test_verifier_uses_shared_input_broker_for_runtime_prompts(toy, monkeypatch):
-    from nsoh.input_broker import InputBroker
-    from nsoh.shell import ShellResult
+    from nsoh.core.input_broker import InputBroker
+    from nsoh.utilities.shell import ShellResult
 
     c, sb, idx, g = env(toy)
     test_file = sb.path / "tests" / "test_prompt.py"

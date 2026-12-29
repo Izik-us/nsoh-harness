@@ -1,11 +1,11 @@
-from nsoh.agent import AgentLoop
-from nsoh.config import HarnessConfig
+from nsoh.core.agent import AgentLoop
+from nsoh.core.symbolbook import is_test_case
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
-from nsoh.symbolbook import is_test_case
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
-from nsoh.workspace import Workspace
+from nsoh.utilities.config import HarnessConfig
 
 
 def ctx_for(toy):

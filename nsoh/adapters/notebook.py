@@ -1,9 +1,9 @@
 """Safe JSON-level Jupyter notebook parsing and cell editing."""
 from __future__ import annotations
 
-import json
 import hashlib
 import importlib.util
+import json
 import re
 import sys
 import tempfile
@@ -11,7 +11,7 @@ import uuid
 from copy import deepcopy
 from pathlib import Path
 
-from ..shell import run_shell
+from ..utilities.shell import run_shell
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 
@@ -470,11 +470,12 @@ def _execute_notebook_live(path: Path, cwd: Path, timeout: int, input_handler, o
     """Execute with nbclient and service real Jupyter stdin-channel requests."""
     try:
         import asyncio
+        from asyncio import FIRST_COMPLETED
+
         import nbformat
         from nbclient.client import NotebookClient
         from nbclient.exceptions import CellExecutionComplete
         from nbclient.util import ensure_async
-        from asyncio import FIRST_COMPLETED
     except ImportError as exc:
         return AdapterResult(False, "NOT RUN - live notebook input requires nbclient and nbformat",
                              diagnostics=[str(exc)])

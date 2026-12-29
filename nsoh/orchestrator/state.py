@@ -63,6 +63,7 @@ class Attempt:
     changed_lines: int = 0
     ran: list = field(default_factory=list)
     touched: frozenset = frozenset()
+    verify_confidence: float = 0.0
 
 
 @dataclass
@@ -90,6 +91,7 @@ class TaskState:
     handoff: str = ""
     children: list = field(default_factory=list)
     strength: str = ""            # strong | weak: whether tests or contracts passed for the accepted attempt
+    last_confidence: float = 0.0  # verification confidence (0..1) from the last failed attempt
 
     def goto(self, phase: Phase, why: str = ""):
         if phase not in LEGAL[self.phase]:

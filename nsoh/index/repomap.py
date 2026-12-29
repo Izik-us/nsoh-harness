@@ -1,7 +1,7 @@
 """Token-budgeted repository skeleton, ranked by (optionally personalized) PageRank."""
 from __future__ import annotations
 
-from ..util import est_tokens
+from ..utilities.util import est_tokens
 from .graph import CodeGraph
 
 

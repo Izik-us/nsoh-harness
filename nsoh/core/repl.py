@@ -3,26 +3,26 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shlex
 import subprocess
-import os
 import sys
 import time
 from pathlib import Path
 
-from . import __version__
+from .. import __version__
+from ..memory.manager import MemoryManager
+from ..patches import PatchStore, resolve_ref
+from ..tools.builtin import default_registry
+from ..tools.registry import ToolContext
+from ..utilities.permissions import Permissions, is_readonly
+from ..utilities.shell import run_shell
+from ..utilities.telemetry import Telemetry, context_window, fmt_k, model_state
+from ..utilities.textio import SafeOut, child_env, read_text, write_text
 from .agent import AgentLoop
-from .memory.manager import MemoryManager
 from .models import ModelManager
-from .patches import PatchStore, resolve_ref
-from .permissions import Permissions, is_readonly
 from .session import Session
-from .shell import run_shell
-from .telemetry import Telemetry, context_window, fmt_k, model_state
-from .textio import SafeOut, child_env, read_text, write_text
-from .tools.builtin import default_registry
-from .tools.registry import ToolContext
 from .ui import TIPS, Ui, sanitize
 from .workspace import Workspace
 
@@ -453,7 +453,7 @@ class Repl:
             self.reg.tools[name] = replace(tool, fn=timed)
 
     def cmd_web(self, a, r):
-        from .web.policy import set_web_access_enabled, web_access_enabled
+        from ..web.policy import set_web_access_enabled, web_access_enabled
 
         action = (r or "status").strip().casefold()
         if action == "on":
@@ -593,7 +593,7 @@ class Repl:
     def cmd_run(self, a, r):
         if not r:
             return self.p("usage: /run <goal>")
-        from .orchestrator.machine import Orchestrator
+        from ..orchestrator.machine import Orchestrator
         rep = Orchestrator(self.cfg, self.llm, log=lambda m: self.p(self.c("90", m))).run(r)
         self.p(rep.to_markdown())
         if rep.ok and rep.patch:

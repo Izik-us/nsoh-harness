@@ -10,31 +10,36 @@ import uuid
 from collections import Counter
 from itertools import combinations
 
-from ..config import HarnessConfig, reply_limit
-from ..apcm import EvidenceStore, fit_feedback
+from ..core.apcm import EvidenceStore, fit_feedback
+from ..core.input_broker import InputBroker
+from ..core.schemas import EDIT_SCHEMA, localize_schema
 from ..index.graph import CodeGraph
 from ..index.store import Index
 from ..index.summaries import Summarizer
+from ..index.symbols import is_test_file
 from ..llm.client import LLM
 from ..memory.constitution import Constitution
 from ..memory.episodic import Episodic, edit_hash, error_sig
-from ..patching.edits import EditError, apply_edits, changed_line_count, diff_symbols, parse_edits
+from ..patching.edits import (
+    EditError,
+    apply_edits,
+    changed_line_count,
+    diff_symbols,
+    parse_edits,
+)
 from ..patching.sandbox import Sandbox, apply_patch_to_repo
 from ..retrieval.hybrid import Searcher
 from ..retrieval.packer import Packer
-from ..schemas import EDIT_SCHEMA, localize_schema
-from ..textio import write_text
-from ..util import clip, sha1
-from ..verify.base import Pipeline, Verdict, VerifyContext, all_blocking_ok, score
+from ..utilities.config import HarnessConfig, reply_limit
+from ..utilities.textio import write_text
+from ..utilities.util import clip, sha1
+from ..verify.base import Pipeline, Verdict, VerifyContext, all_blocking_ok, score, verification_confidence
 from ..verify.checks import default_verifiers
-from ..index.symbols import is_test_file
-from ..input_broker import InputBroker
 from .decompose import Decomposer
 from .prompts import localize_messages, propose_messages, repair_messages
 from .report import RunReport
 from .router import Action, Signals, decide
 from .state import Attempt, Phase, Proposal, Subtask, TaskState
-
 
 _REMOVAL_RE = re.compile(r"\b(remov(e|es|ed|ing|al)|delet(e|es|ed|ing|ion))\b", re.I)
 ENVIRONMENT_STATUSES = ("NOT RUN", "ERROR")
@@ -260,15 +265,19 @@ class Orchestrator:
         sb.reset()
         failing = next((v for v in verdicts if v.failed and v.blocking), None)
         ok = all_blocking_ok(verdicts) and bool(prop.edits) and bool(changes)
-        a = Attempt(n, prop, verdicts, score(verdicts, len(self.pipeline.verifiers) + (1 if verdicts and verdicts[0].name in ("apply", "noop") else 0)),
-                    ok, diff, failing.name if failing else "", error_sig(failing.summary) if failing else "", lines,
-                    [v.name for v in verdicts if not v.skipped], touched)
+        total = len(self.pipeline.verifiers) + (1 if verdicts and verdicts[0].name in ("apply", "noop") else 0)
+        sc = score(verdicts, total)
+        kind = failing.name if failing else ""
+        conf = verification_confidence(verdicts, total, failure_kind=kind, overflow=state.overflow)
+        a = Attempt(n, prop, verdicts, sc, ok, diff, kind, error_sig(failing.summary) if failing else "", lines,
+                    [v.name for v in verdicts if not v.skipped], touched, conf)
         if ok or (failing and failing.status not in ENVIRONMENT_STATUSES):
             # an environment problem (missing tool, timeout, skipped mandatory check) says nothing about the patch:
             # never remember it as a dead end
             self.episodes.record(state.subtask.goal, state.targets, prop.ehash, a.failure_kind or "pass", a.error_sig, ok,
                                  prop.analysis or f"edit {', '.join(sorted({e.file for e in prop.edits}))}")
-        self.log(f"    attempt {n}: " + ("PASS" if ok else f"FAIL[{a.failure_kind}] {clip(failing.summary, 110)}") + f"  (ran: {','.join(a.ran)})")
+        self.log(f"    attempt {n}: " + ("PASS" if ok else f"FAIL[{a.failure_kind}] {clip(failing.summary, 110)}")
+                 + f"  conf={a.verify_confidence:.2f} (ran: {','.join(a.ran)})")
         return a
 
     def _verify(self, state: TaskState, depth: int):
@@ -286,8 +295,12 @@ class Orchestrator:
         twice = best.error_sig in state.prev_sigs
         state.prev_sigs.append(best.error_sig)
         failing = next((v for v in best.verdicts if v.failed and v.blocking), None)
+        total = len(self.pipeline.verifiers) + (1 if best.verdicts and best.verdicts[0].name in ("apply", "noop") else 0)
+        state.last_confidence = verification_confidence(best.verdicts, total, failure_kind=best.failure_kind,
+                                                        same_error_twice=twice, agreement=agree, overflow=state.overflow)
+        best.verify_confidence = state.last_confidence
         self._route(state, best.failure_kind, agreement=agree, same_error_twice=twice,
-                    status=failing.status if failing else "")
+                    status=failing.status if failing else "", confidence=state.last_confidence)
 
     def _accept(self, state: TaskState, a: Attempt):
         self.sb.reset()
@@ -299,11 +312,11 @@ class Orchestrator:
         self._go(state, Phase.DONE, "verified" + (" (WEAK: no tests/contracts passed)" if state.strength == "weak" else ""))
 
     def _route(self, state: TaskState, kind: str, agreement: float = 1.0, same_error_twice: bool = False,
-               needs_resolved: bool = False, status: str = ""):
+               needs_resolved: bool = False, status: str = "", confidence: float = 1.0):
         sig = Signals(kind, state.repairs, state.retries, state.widen, self.cfg.max_repairs, agreement, same_error_twice,
-                      state.overflow, state.decomposed, needs_resolved, status)
+                      state.overflow, state.decomposed, needs_resolved, status, confidence)
         act = decide(sig)
-        self.log(f"    router: {kind} -> {act.value}")
+        self.log(f"    router: {kind} conf={confidence:.2f} -> {act.value}")
         if act == Action.REPAIR:
             state.repairs += 1
             self._go(state, Phase.REPAIR, kind)

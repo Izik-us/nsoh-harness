@@ -14,8 +14,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 _PREFIX = "__NSOH_INPUT_REQUEST__:"
 _SECRET = re.compile(r"\b(password|passphrase|secret|pin|api[_ -]?key|access[_ -]?token|credit.?card|cvv)\b", re.I)
@@ -105,7 +105,7 @@ def _model_answer(llm, prompt: str, task: str, code: str) -> str | None:
                           purpose="input_broker")
         data = result.data if result and result.ok else None
         if data is None and result and result.ok:
-            from .llm.client import extract_json
+            from ..llm.client import extract_json
             data = extract_json(result.text)
         if isinstance(data, dict) and data.get("action") == "answer" and isinstance(data.get("value"), str):
             return data["value"]

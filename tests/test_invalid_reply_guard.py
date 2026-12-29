@@ -8,16 +8,16 @@ import json
 
 import pytest
 
-from nsoh import argguard
-from nsoh.agent import AgentLoop
-from nsoh.config import HarnessConfig
+from nsoh.core.agent import AgentLoop
+from nsoh.core.prompting import CONTRACT, tool_schema
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM, validate
 from nsoh.memory.manager import MemoryManager
-from nsoh.permissions import Permissions
-from nsoh.prompting import CONTRACT, tool_schema
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import Tool, ToolResult
-from nsoh.workspace import Workspace
+from nsoh.utilities import argguard
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
 
 REG = default_registry()
 NB = {"nbformat": 4, "nbformat_minor": 5, "metadata": {},

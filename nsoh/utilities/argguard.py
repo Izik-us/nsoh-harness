@@ -17,8 +17,8 @@ import difflib
 import json
 import re
 
-from .llm.client import validate
-from .toolbook import ALIASES, short_args
+from ..core.toolbook import ALIASES, short_args
+from ..llm.client import validate
 
 # Names small models commonly use for a parameter -> the real parameter name. Only consulted when the tool really has the
 # target parameter and it is not already supplied, so a synonym can never create an argument the tool does not declare.

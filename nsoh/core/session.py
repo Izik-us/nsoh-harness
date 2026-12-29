@@ -5,15 +5,15 @@ A session survives across messages (the agent no longer starts from a blank page
 available on demand through the `recall_step` tool and the `/expand` command."""
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import re
 import time
 import uuid
 from pathlib import Path
 
-from .reasoning.got import ThoughtGraph
-from .textio import json_dumps, read_json, scrub, write_json, write_text
+from ..reasoning.got import ThoughtGraph
+from ..utilities.textio import json_dumps, read_json, scrub, write_json, write_text
 
 MAX_STORED = 200_000        # per-step cap on what is stored on disk (not what is shown)
 EV_REF_CHARS = 8_000        # longer outputs already in the evidence store are kept there only (the log keeps a head + id)

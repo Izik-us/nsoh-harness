@@ -8,12 +8,12 @@ import re
 import sqlite3
 from pathlib import Path
 
-from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
-from ..textio import read_text
-from ..util import sha1
-from .symbols import FileIndex, Symbol, index_source
 from ..adapters.base import LanguageAdapter
 from ..adapters.registry import default_adapters, detect_adapter
+from ..utilities.sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
+from ..utilities.textio import read_text
+from ..utilities.util import sha1
+from .symbols import FileIndex, Symbol, index_source
 
 SKIP_DIRS = {".git", ".nsoh", "__pycache__", "node_modules", ".venv", "venv", "build", "dist", ".tox",
              ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages", ".eggs"}

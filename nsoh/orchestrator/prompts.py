@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ..prompting import PIPE_RULES
+from ..core.prompting import PIPE_RULES
 
 SYSTEM = """You are a precise code-editing engine inside a verification harness. Your ONLY job is the TASK. You receive a TASK and a verified CONTEXT.
 Reply with ONLY this JSON object:

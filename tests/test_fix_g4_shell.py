@@ -10,18 +10,18 @@ from types import SimpleNamespace
 
 import pytest
 
-import nsoh.isolation as isolation
-import nsoh.shell as shell_module
-from nsoh.config import HarnessConfig
-from nsoh.input_broker import run_interactive_python
+import nsoh.utilities.shell as shell_module
+from nsoh.core.input_broker import run_interactive_python
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
-from nsoh.permissions import Permissions
-from nsoh.shell import run_shell
 from nsoh.tools import builtin
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
-from nsoh.workspace import Workspace
+from nsoh.utilities import isolation
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
+from nsoh.utilities.shell import run_shell
 
 posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX process groups and shells")
 

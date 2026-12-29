@@ -2,22 +2,20 @@
 from __future__ import annotations
 
 import os
+import queue
 import re
-import signal
-import subprocess
 import shlex
 import shutil
+import signal
+import subprocess
+import sys
 import threading
 import time
-import queue
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .textio import child_env, decode_line, scrub
 from .isolation import wrap_command
-
-
+from .textio import child_env, decode_line, scrub
 
 
 def _requires_shell(command: str) -> bool:

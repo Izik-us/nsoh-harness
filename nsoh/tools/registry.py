@@ -1,11 +1,12 @@
 """Typed tool registry. Works with ANY model: calls are decoded under a JSON schema (no native tool-calling needed)."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from ..llm.client import validate
-from ..util import clip
+from ..utilities.util import clip
 
 
 @dataclass

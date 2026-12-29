@@ -6,7 +6,7 @@ import re
 import sqlite3
 import time
 
-from ..util import sha1
+from ..utilities.util import sha1
 
 
 def edit_hash(edits, root=None) -> str:

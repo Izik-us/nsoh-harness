@@ -2,11 +2,12 @@ from pathlib import Path
 
 import pytest
 
+from nsoh.core.schemas import EDIT_SCHEMA
 from nsoh.llm.client import extract_json, validate
 from nsoh.orchestrator.router import Action, Signals, decide
 from nsoh.patching import edits as edit_module
 from nsoh.patching.edits import Edit, EditError, apply_edits, diff_symbols
-from nsoh.schemas import EDIT_SCHEMA
+from nsoh.verify.base import Verdict, verification_confidence
 from nsoh.verify.traceback import compress_output, error_sig
 
 
@@ -118,3 +119,27 @@ def test_extract_json_does_not_salvage_inner_object_from_malformed_outer():
     raw = '{"wrapper": {"thought":"not an agent response"}, broken {"action":{}}'
     with pytest.raises(ValueError, match="malformed JSON object"):
         extract_json(raw)
+
+
+@pytest.mark.parametrize("sig,expected", [
+    (Signals("tests", repairs=1, same_error_twice=False, confidence=0.2), Action.WIDEN),  # low confidence => widen
+    (Signals("tests", repairs=2, confidence=0.1, decomposed=False, widen=0), Action.WIDEN),  # widen budget still available
+    (Signals("tests", repairs=2, confidence=0.1, decomposed=False, widen=2), Action.DECOMPOSE),  # widen exhausted => decompose
+    (Signals("tests", repairs=2, confidence=0.1, decomposed=True, widen=2), Action.ESCALATE),  # decomposed + very low => escalate
+    (Signals("syntax", repairs=2, confidence=0.1, widen=2, decomposed=False), Action.DECOMPOSE),
+    (Signals("noop", retries=3, confidence=0.1, widen=2, decomposed=False), Action.DECOMPOSE),
+])
+def test_router_confidence_drives_widen_decompose_escalate(sig, expected):
+    assert decide(sig) == expected
+
+
+def test_verification_confidence_basic():
+    total = 5
+    passed = [Verdict("syntax", True), Verdict("scope", True), Verdict("lint", True)]
+    conf = verification_confidence(passed, total, failure_kind="tests")
+    assert 0.0 <= conf <= 1.0
+    low = verification_confidence([Verdict("syntax", False, summary="bad")], total, failure_kind="syntax", same_error_twice=True)
+    highish = verification_confidence([Verdict("syntax", True), Verdict("tests", True)], 2, failure_kind="")
+    assert low < conf < highish
+    env = verification_confidence([Verdict("tests", False, status="NOT RUN", summary="missing tool")], total, failure_kind="tests")
+    assert env <= 0.2

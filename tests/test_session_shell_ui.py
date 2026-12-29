@@ -7,25 +7,25 @@ import types
 import pytest
 from conftest import GOOD_EDIT
 
-from nsoh.agent import AgentLoop
-from nsoh.config import HarnessConfig
+from nsoh.core.agent import AgentLoop
+from nsoh.core.repl import Repl
+from nsoh.core.session import Session
+from nsoh.core.ui import ThoughtStreamer, Ui
+from nsoh.core.workspace import Workspace
+from nsoh.index.store import Index
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
-from nsoh.index.store import Index
 from nsoh.orchestrator.machine import Orchestrator
 from nsoh.orchestrator.state import Subtask
 from nsoh.patches import PatchStore
 from nsoh.patching.edits import Edit
-from nsoh.permissions import Permissions, is_readonly
-from nsoh.repl import Repl
-from nsoh.session import Session
-from nsoh.shell import run_shell
-from nsoh.telemetry import CallStats, Telemetry
 from nsoh.tools import builtin
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
-from nsoh.ui import ThoughtStreamer, Ui
-from nsoh.workspace import Workspace
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions, is_readonly
+from nsoh.utilities.shell import run_shell
+from nsoh.utilities.telemetry import CallStats, Telemetry
 
 FIX = {"edits": [{"file": "pkg/core.py", "search": "    return a - b", "replace": "    return a + b"}], "title": "fix add"}
 
@@ -170,7 +170,7 @@ def test_mutating_env_and_sort_commands_are_not_readonly(command):
 
 
 def test_windows_heredoc_is_dispatched_to_bash_not_cmd(tmp_path, monkeypatch):
-    import nsoh.shell as shell_module
+    import nsoh.utilities.shell as shell_module
 
     calls = []
 
@@ -212,7 +212,7 @@ def test_windows_heredoc_is_dispatched_to_bash_not_cmd(tmp_path, monkeypatch):
 
 
 def test_windows_heredoc_fails_clearly_when_bash_is_unavailable(tmp_path, monkeypatch):
-    import nsoh.shell as shell_module
+    import nsoh.utilities.shell as shell_module
 
     calls = []
     monkeypatch.setattr(shell_module, "os", types.SimpleNamespace(name="nt", path=os.path))
@@ -226,7 +226,7 @@ def test_windows_heredoc_fails_clearly_when_bash_is_unavailable(tmp_path, monkey
 
 
 def test_heredoc_detection_ignores_quoted_text():
-    from nsoh.shell import _requires_bash_heredoc
+    from nsoh.utilities.shell import _requires_bash_heredoc
 
     assert _requires_bash_heredoc("cat <<EOF\ntext\nEOF")
     assert not _requires_bash_heredoc("echo 'literal << token'")
@@ -243,13 +243,13 @@ def test_heredoc_detection_ignores_quoted_text():
     ],
 )
 def test_windows_shell_detection(command, expected):
-    from nsoh.shell import _detect_windows_shell
+    from nsoh.utilities.shell import _detect_windows_shell
 
     assert _detect_windows_shell(command) == expected
 
 
 def test_system_prompt_identifies_runtime_shell_environment(monkeypatch):
-    import nsoh.prompting as prompting
+    from nsoh.core import prompting
     from nsoh.tools.builtin import default_registry
 
     monkeypatch.setattr(prompting, "os", types.SimpleNamespace(name="nt", environ=os.environ))
@@ -267,7 +267,7 @@ def test_system_prompt_identifies_runtime_shell_environment(monkeypatch):
 
 
 def test_shell_uses_shell_for_globs_and_environment_variables(tmp_path, monkeypatch):
-    import nsoh.shell as shell_module
+    import nsoh.utilities.shell as shell_module
 
     calls = []
 
@@ -324,7 +324,7 @@ def test_shell_output_limit_applies_to_live_streaming(tmp_path):
 
 
 def test_windows_shell_detection_falls_back_to_powershell(tmp_path, monkeypatch):
-    import nsoh.shell as shell_module
+    import nsoh.utilities.shell as shell_module
 
     calls = []
 
@@ -487,10 +487,10 @@ def test_run_tests_does_not_expand_invalid_paths_to_full_suite(toy, monkeypatch)
 def test_code_execution_tools_require_permission(toy, monkeypatch):
     ws, ctx, reg = ctx_for(toy)
     calls = []
-    from nsoh.input_broker import InteractiveResult
+    from nsoh.core.input_broker import InteractiveResult
     monkeypatch.setattr(builtin, "run_interactive_python",
                         lambda *args, **kwargs: calls.append(args) or InteractiveResult(0, "ran"))
-    from nsoh.shell import ShellResult
+    from nsoh.utilities.shell import ShellResult
     monkeypatch.setattr(builtin, "run_shell",
                         lambda *args, **kwargs: calls.append(args) or ShellResult(0, "ran", 0.0))
     py = reg.call("python_eval", {"code": "print('ran')"}, ctx)
@@ -580,7 +580,7 @@ def test_ui_shows_actions_results_and_thoughts_in_full():
     big = "\n".join(f"line {i} " + "x" * 90 for i in range(300))
     thought = "because " * 120
     ui.on_event("action", {"n": 1, "tool": "write_file", "args": {"path": "a.py", "content": big}, "also": False, "thought": thought})
-    from nsoh.agent import Step
+    from nsoh.core.agent import Step
     ui.on_event("step", {"step": Step(1, thought, "write_file", {}, True, "short model view", 1.2, display=big)})
     txt = out.getvalue()
     assert thought in txt and txt.count("line ") >= 600 and "line 299 " in txt and "chars]" not in txt and "…" not in txt.replace("=…", "")
@@ -660,7 +660,7 @@ def test_repl_shell_passthrough_timeout_is_capped_at_30_minutes(monkeypatch, toy
         seen.append(timeout)
         return types.SimpleNamespace(rc=0)
 
-    monkeypatch.setattr("nsoh.repl.run_shell", fake_run_shell)
+    monkeypatch.setattr("nsoh.core.repl.run_shell", fake_run_shell)
     repl.shell_passthrough("echo test")
     assert seen == [1800]
 

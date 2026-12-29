@@ -5,15 +5,14 @@ from __future__ import annotations
 import json
 import sys
 
-from .textio import setup_stdio
-
 from . import __version__
-from .agent import AgentLoop
+from .core.agent import AgentLoop
+from .core.workspace import Workspace
 from .memory.manager import MemoryManager
-from .permissions import Permissions
 from .tools.builtin import default_registry
 from .tools.registry import ToolContext
-from .workspace import Workspace
+from .utilities.permissions import Permissions
+from .utilities.textio import setup_stdio
 
 
 class McpServer:

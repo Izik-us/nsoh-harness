@@ -14,7 +14,11 @@ from types import SimpleNamespace
 import pytest
 
 from nsoh.adapters.polyglot import (
-    CAdapter, CppAdapter, JavaScriptAdapter, MatlabAdapter, TypeScriptAdapter,
+    CAdapter,
+    CppAdapter,
+    JavaScriptAdapter,
+    MatlabAdapter,
+    TypeScriptAdapter,
 )
 from nsoh.adapters.python_adapter import PythonAdapter
 from nsoh.verify import checks

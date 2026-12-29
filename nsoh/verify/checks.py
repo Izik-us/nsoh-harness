@@ -3,21 +3,21 @@ from __future__ import annotations
 
 import ast
 import fnmatch
-import os
 import json
+import os
 import re
+import shlex
 import shutil
 import sys
-import shlex
 from pathlib import Path
 
 from ..adapters import detect_adapter
 from ..index.symbols import index_source, is_test_file
 from ..patching.edits import changed_line_count, diff_symbols
-from ..util import run
-from ..shell import run_shell
+from ..utilities.rejections import key_reason
+from ..utilities.shell import run_shell
+from ..utilities.util import run
 from .base import Verdict, Verifier
-from ..rejections import key_reason
 from .traceback import compress_output, failed_ids
 
 
@@ -267,7 +267,7 @@ def _call_shapes(src: str, caller_qualname: str, callee_name: str) -> list[tuple
     None when the caller no longer exists in `src`."""
     import ast
     try:
-        from ..pysafe import parse_python
+        from ..utilities.pysafe import parse_python
         tree = parse_python(src)
     except SyntaxError:
         return None

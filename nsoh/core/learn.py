@@ -10,8 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from .apcm import classify_task
-from .skills import SkillLibrary
 from .session import Session
+from .skills import SkillLibrary
 from .toolbook import ToolBook
 
 

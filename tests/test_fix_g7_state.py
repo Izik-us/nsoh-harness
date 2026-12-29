@@ -10,23 +10,23 @@ import types
 import pytest
 
 from nsoh import cli
-from nsoh.agent import AgentLoop
-from nsoh.config import HarnessConfig
+from nsoh.core.agent import AgentLoop
+from nsoh.core.learn import learn
+from nsoh.core.models import ModelManager
+from nsoh.core.repl import Repl
+from nsoh.core.session import Session
+from nsoh.core.symbolbook import SymbolBook
+from nsoh.core.toolbook import ToolBook
+from nsoh.core.workspace import Workspace
 from nsoh.index.store import Index
-from nsoh.learn import learn
 from nsoh.llm.client import OllamaLLM, ScriptedLLM
 from nsoh.memory.manager import MemoryManager
-from nsoh.models import ModelManager
-from nsoh.permissions import Permissions
-from nsoh.repl import Repl
-from nsoh.session import Session
-from nsoh.symbolbook import SymbolBook
-from nsoh.telemetry import Telemetry
-from nsoh.textio import child_env, read_json, write_json
-from nsoh.toolbook import ToolBook
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
-from nsoh.workspace import Workspace
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
+from nsoh.utilities.telemetry import Telemetry
+from nsoh.utilities.textio import child_env, read_json, write_json
 
 
 def act(tool, args=None, thought="t"):
@@ -468,6 +468,7 @@ def test_index_views_with_different_roots_do_not_thrash_a_shared_db(tmp_path):
 
 def test_searcher_and_summariser_and_memory_close_their_connections(toy):
     import sqlite3
+
     from nsoh.index.summaries import Summarizer
     from nsoh.retrieval.hybrid import Searcher
     cfg = HarnessConfig.load(toy)

@@ -4,16 +4,16 @@ from __future__ import annotations
 import time
 import uuid
 
-from .config import HarnessConfig
+from .core.input_broker import InputBroker
 from .index.graph import CodeGraph
 from .index.store import Index
 from .llm.client import LLM, OllamaLLM
 from .memory.constitution import Constitution
 from .orchestrator.machine import Orchestrator
 from .patching.sandbox import Sandbox, apply_patch_to_repo
+from .utilities.config import HarnessConfig
 from .verify.base import Pipeline, VerifyContext
 from .verify.checks import default_verifiers
-from .input_broker import InputBroker
 
 
 class CodexEngine:

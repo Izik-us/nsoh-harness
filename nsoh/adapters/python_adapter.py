@@ -5,8 +5,8 @@ import ast
 from collections import deque
 from pathlib import Path
 
-from ..input_broker import InputBroker, run_interactive_python
-from ..pysafe import parse_python
+from ..core.input_broker import InputBroker, run_interactive_python
+from ..utilities.pysafe import parse_python
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 

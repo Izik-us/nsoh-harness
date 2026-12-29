@@ -7,7 +7,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ..textio import JSONFileError, read_json_strict, write_json
+from ..utilities.textio import JSONFileError, read_json_strict, write_json
 
 
 @dataclass

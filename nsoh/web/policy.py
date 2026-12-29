@@ -7,8 +7,8 @@ import threading
 import time
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
-from nsoh.sensitive import is_sensitive_path
-from nsoh.textio import read_json, write_json
+from nsoh.utilities.sensitive import is_sensitive_path
+from nsoh.utilities.textio import read_json, write_json
 
 WEB_OFF_MESSAGE = "web access is off: ask the human to run /web on"
 _TRACKING_KEYS = {"fbclid", "gclid"}

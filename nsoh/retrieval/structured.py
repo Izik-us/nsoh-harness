@@ -9,7 +9,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from ..util import est_tokens, split_ident
+from ..utilities.util import est_tokens, split_ident
 
 PLAN_SCHEMA = {
     "type": "object", "required": ["queries"],

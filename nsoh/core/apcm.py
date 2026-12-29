@@ -27,8 +27,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .textio import read_file, scrub
-from .util import est_tokens, sha1, split_ident
+from ..utilities.textio import read_file, scrub
+from ..utilities.util import est_tokens, sha1, split_ident
 
 # =============================================================================================== evidence store
 

@@ -1,17 +1,18 @@
 import io
 import json
 
-from nsoh.agent import AgentLoop
-from nsoh.config import HarnessConfig
+from nsoh.core.agent import AgentLoop
+from nsoh.core.models import ModelManager
+from nsoh.core.repl import Repl
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM
 from nsoh.mcp_server import McpServer
 from nsoh.memory.manager import MemoryManager
-from nsoh.permissions import Permissions
-from nsoh.repl import Repl
 from nsoh.rpc import RpcServer
-from nsoh.telemetry import Telemetry
 from nsoh.tools.builtin import default_registry
-from nsoh.workspace import Workspace
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
+from nsoh.utilities.telemetry import Telemetry
 
 FIX = {"edits": [{"file": "pkg/core.py", "search": "    return a - b", "replace": "    return a + b"}], "title": "fix add"}
 
@@ -216,6 +217,50 @@ def test_rpc_server(toy):
     assert res[3]["result"]["answer"] == "42" and res[3]["result"]["steps"] == 1
     assert "unknown method" in res[4]["error"]["message"] and any(m.get("event") == "step" for m in msgs)
     assert "pkg/core.py" in llm.calls[1]["messages"][1]["content"]             # editor context reached the prompt
+
+
+def test_rpc_connect_selects_model(monkeypatch, toy):
+    cfg = HarnessConfig.load(toy)
+    llm = ScriptedLLM([])
+    models = [{"name": "alpha:1b", "size": 2_000_000_000}, {"name": "beta:2b", "size": 4_000_000_000}]
+    monkeypatch.setattr(ModelManager, "list_models", lambda self: (models, ""))
+    monkeypatch.setattr(ModelManager, "has", lambda self, name: any(m["name"] == name for m in models))
+    monkeypatch.setattr(
+        ModelManager,
+        "ensure",
+        lambda self, name, num_ctx=8192, **kw: {"ready": True, "load_s": 0.5, "num_ctx": min(num_ctx, 8192), "warnings": []},
+    )
+    reqs = [
+        {"id": 1, "method": "connect_info"},
+        {"id": 2, "method": "connect", "params": {"url": "http://localhost:11434", "model": "beta:2b"}},
+        {"id": 3, "method": "connect", "params": {"model": "nope:1b"}},
+        {"id": 4, "method": "shutdown"},
+    ]
+    out = io.StringIO()
+    RpcServer(cfg, llm, Telemetry(), io.StringIO("\n".join(map(json.dumps, reqs)) + "\n"), out).serve()
+    res = {m["id"]: m for m in map(json.loads, out.getvalue().strip().split("\n")) if "id" in m}
+    assert [m["name"] for m in res[1]["result"]["models"]] == ["alpha:1b", "beta:2b"]
+    assert res[2]["result"]["ok"] and res[2]["result"]["model"] == "beta:2b"
+    assert cfg.model == llm.model == "beta:2b" and cfg.num_ctx == 8192
+    assert "not installed" in res[3]["error"]["message"]
+
+
+def test_rpc_status_and_mcp_detection(monkeypatch, toy):
+    from nsoh.utilities import mcp_detect
+
+    found = {"servers": [{"name": "nsoh", "nsoh": True}], "checked": ["x"], "errors": []}
+    monkeypatch.setattr(mcp_detect, "detect_mcp_servers", lambda repo, home=None: found)
+    cfg = HarnessConfig.load(toy)
+    reqs = [
+        {"id": 1, "method": "status"},
+        {"id": 2, "method": "mcp_servers"},
+        {"id": 3, "method": "shutdown"},
+    ]
+    out = io.StringIO()
+    RpcServer(cfg, ScriptedLLM([]), Telemetry(), io.StringIO("\n".join(map(json.dumps, reqs)) + "\n"), out).serve()
+    res = {m["id"]: m for m in map(json.loads, out.getvalue().strip().split("\n")) if "id" in m}
+    assert res[1]["result"]["mcp"] == {"count": 1, "nsoh": True}
+    assert res[2]["result"]["servers"] == found["servers"]
 
 
 def test_repl_session(toy):

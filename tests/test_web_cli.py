@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 
 from nsoh.cli import main
-from nsoh.config import HarnessConfig
-from nsoh.repl import Repl
+from nsoh.core.repl import Repl
+from nsoh.utilities.config import HarnessConfig
 from nsoh.web.policy import web_access_enabled
 
 
@@ -55,7 +55,7 @@ def test_web_command_status_reports_provider_cache_and_rules(tmp_path, monkeypat
 
 
 def test_global_web_flag_is_parsed_and_enabled_for_chat(tmp_path, monkeypatch):
-    import nsoh.repl as repl_module
+    import nsoh.core.repl as repl_module
     from nsoh import cli
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "user-config"))
@@ -78,9 +78,9 @@ def test_global_web_flag_is_parsed_and_enabled_for_chat(tmp_path, monkeypatch):
 def test_repl_times_web_tool_invocations(tmp_path):
     from dataclasses import replace
 
-    from nsoh.telemetry import Telemetry
     from nsoh.tools.builtin import default_registry
     from nsoh.tools.registry import ToolResult
+    from nsoh.utilities.telemetry import Telemetry
 
     tel = Telemetry()
     repl = Repl.__new__(Repl)
@@ -100,9 +100,9 @@ def test_repl_times_web_tool_invocations(tmp_path):
 def test_repl_web_fetch_timing_updates_cache_hit_rate(tmp_path):
     from dataclasses import replace
 
-    from nsoh.telemetry import Telemetry
     from nsoh.tools.builtin import default_registry
     from nsoh.tools.registry import ToolResult
+    from nsoh.utilities.telemetry import Telemetry
 
     session = SimpleNamespace(web_fetches={"https://docs.example.com/": {}})
     tel = Telemetry()

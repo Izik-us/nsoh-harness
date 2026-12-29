@@ -1,5 +1,10 @@
 """CHIMERA contract: tiny canonical model builds; freeze_pretrained()/count_frozen() agree with the parameter table."""
-from nsoh.contracts import assert_finite_params, fail, param_accounting, require
+from nsoh.utilities.contracts import (
+    assert_finite_params,
+    fail,
+    param_accounting,
+    require,
+)
 
 torch = require("torch")
 try:

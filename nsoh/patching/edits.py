@@ -6,7 +6,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..index.symbols import index_source
-from ..textio import TextFile, decode_bytes, normalize_newlines, write_bytes_atomic, write_file
+from ..utilities.textio import (
+    TextFile,
+    decode_bytes,
+    normalize_newlines,
+    write_bytes_atomic,
+    write_file,
+)
 
 
 class EditError(Exception):

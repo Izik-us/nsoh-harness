@@ -8,15 +8,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from nsoh.config import HarnessConfig, user_config_dir
-from nsoh.isolation import capability, wrap_command
+from nsoh.core.repl import Repl
+from nsoh.core.ui import Ui
 from nsoh.llm.client import ScriptedLLM
-from nsoh.permissions import Permissions, is_readonly, rule_for
-from nsoh.repl import Repl
 from nsoh.rpc import RpcServer
-from nsoh.telemetry import Telemetry
-from nsoh.textio import child_env
-from nsoh.ui import Ui
+from nsoh.utilities.config import HarnessConfig, user_config_dir
+from nsoh.utilities.isolation import capability, wrap_command
+from nsoh.utilities.permissions import Permissions, is_readonly, rule_for
+from nsoh.utilities.telemetry import Telemetry
+from nsoh.utilities.textio import child_env
 
 
 # ------------------------------------------------------------------ 1.4 deny / allow rule matching
