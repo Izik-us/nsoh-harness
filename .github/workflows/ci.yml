@@ -3,7 +3,7 @@ name: CI
 on:
   # Run PR checks once for feature branches; validate direct pushes only on main.
   # An open PR push already generates a pull_request/synchronize event, so
-  # running the full six-job matrix for both events doubles CI without adding coverage.
+  # running the full matrix for both events doubles CI without adding coverage.
   push:
     branches: [main]
   pull_request:
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -34,6 +34,31 @@ jobs:
       - run: python -m compileall -q nsoh
       - run: python -m nsoh --help
       - run: python -m pytest -q --no-header -p no:cacheprovider
+
+  tui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4.1.0
+      - uses: actions/setup-go@v5.5.0
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - run: go test ./...
+        working-directory: tui
+
+  extension-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.1.0
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "22"
+      - run: node --check vscode-extension/extension.js
+      - run: node -e "JSON.parse(require('fs').readFileSync('vscode-extension/package.json', 'utf8'))"
 
   notebook-kernel:
     # Installs the notebook extra and registers a kernel so the real-kernel

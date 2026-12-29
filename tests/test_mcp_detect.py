@@ -1,6 +1,13 @@
 import json
 
+import pytest
+
 from nsoh.utilities.mcp_detect import detect_mcp_servers
+
+
+@pytest.fixture(autouse=True)
+def _isolated_appdata(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
 
 
 def _write(path, data):
