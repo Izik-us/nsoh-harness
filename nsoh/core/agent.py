@@ -244,12 +244,14 @@ class AgentResult:
 
 class AgentLoop:
     def __init__(self, ws, llm, registry: Registry, mem: MemoryManager, cfg, on_event=None, use_rag: bool = True,
-                 session: Session | None = None, perms=None, ask_user=None, confirm_continue=None):
+                 session: Session | None = None, perms=None, ask_user=None, confirm_continue=None,
+                 editor_call=None):
         self.ws, self.llm, self.reg, self.mem, self.cfg = ws, llm, registry, mem, cfg
         self.on_event = on_event or (lambda kind, data: None)
         self.use_rag, self.cancelled = use_rag, False
         self.session = session or Session()
         self.perms, self.ask_user, self.confirm_continue = perms, ask_user, confirm_continue
+        self.editor_call = editor_call
         self.names = registry.names()
         self.strict = bool(getattr(cfg, "strict_schema", True))
         self.schema = tool_schema(registry, cfg.max_also, self.strict)
@@ -679,7 +681,8 @@ class AgentLoop:
         turn = sess.begin_turn(task)
         t_start, commits_before = time.time(), len(self.ws.commits)
         self.mem.ledger.invalidate(self.ws.index, self.ws.graph)
-        ctx = ToolContext(self.ws, self.mem, cfg, self.llm, got, self.perms, sess, self.ask_user, emit)
+        ctx = ToolContext(self.ws, self.mem, cfg, self.llm, got, self.perms, sess, self.ask_user, emit,
+                          editor=self.editor_call)
         self._ctx = ctx
         self.policy = classify_task(task)
         if self.perms is not None and self.perms.mode == "plan":

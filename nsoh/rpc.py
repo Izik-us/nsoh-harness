@@ -72,7 +72,7 @@ class RpcServer:
     def _metrics(self, s):
         self.emit("metrics", {"model": s.model or self.llm.model, "tps": s.gen_tps, "ctx_pct": s.ctx_pct, "ttft": s.ttft, "line": s.line()})
 
-    def _wait_reply(self, request_id: int):
+    def _wait_reply(self, method: str, request_id: int):
         while True:
             line = self.fin.readline()
             if not line:
@@ -81,7 +81,7 @@ class RpcServer:
                 req = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(req, dict) or req.get("method") != "interactive_reply":
+            if not isinstance(req, dict) or req.get("method") != method:
                 continue
             params = req.get("params") or {}
             if params.get("request_id") == request_id:
@@ -95,7 +95,16 @@ class RpcServer:
         data = dict(data)
         data["request_id"] = request_id
         self.emit(event, data)
-        return self._wait_reply(request_id)
+        return self._wait_reply("interactive_reply", request_id)
+
+    def _editor_call(self, method: str, params: dict) -> dict:
+        self._interactive_seq += 1
+        request_id = self._interactive_seq
+        self.emit("editor_request", {"request_id": request_id, "method": method, "params": params})
+        value = self._wait_reply("editor_reply", request_id)
+        if not isinstance(value, dict) or not value.get("ok"):
+            raise RuntimeError(str((value or {}).get("error") or "Neovim editor call failed"))
+        return value.get("result") or {}
 
     def _confirm(self, kind: str, cmd: str, where: str) -> str:
         return str(self._interactive("permission", {
@@ -315,6 +324,7 @@ class RpcServer:
             ws = self._ws()
             ag = AgentLoop(ws, self.llm, self.reg, self.mem, self.cfg, session=self.session, perms=self.perms,
                            ask_user=self._ask_user, confirm_continue=self._keep_going,
+                           editor_call=self._editor_call,
                            on_event=lambda k, d: self.emit("step", {
                                "n": d["step"].n, "tool": d["step"].tool, "ok": d["step"].ok, "summary": d["step"].summary,
                                "output": d["step"].text, "thought": d["step"].thought}) if k == "step" else None)

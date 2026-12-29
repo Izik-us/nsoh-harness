@@ -22,6 +22,7 @@ class ToolContext:
     emit: Any = None              # callable(kind, data) : live events (shell output lines)
     task: str = ""                # the user's request, so reads can focus on what it names
     view_chars: int = 0           # characters of one tool result the model currently sees (0 = unknown)
+    editor: Any = None            # callable(method, params) -> dict : live Neovim editor bridge
 
 
 @dataclass

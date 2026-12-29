@@ -644,6 +644,39 @@ def ask_user(a, ctx):
     return ToolResult(True, f"user answered: {ans}" if ans else "the user gave no answer; make a reasonable assumption and continue", mutated=False)
 
 
+def _editor(a, ctx, method: str, *, write: bool = False):
+    if ctx.editor is None:
+        return ToolResult(False, "no live Neovim editor bridge is attached; use :NsohAsk from the Neovim integration", mutated=False)
+    if write:
+        if ctx.perms is None:
+            return ToolResult(False, "Neovim mutation needs approval; no permission policy is attached", mutated=False)
+        ok, reason = ctx.perms.authorize("write", f"Neovim {method}: {json.dumps(a, ensure_ascii=False)[:500]}", "repo")
+        if not ok:
+            return ToolResult(False, f"Neovim mutation not approved: {reason}", mutated=False)
+    try:
+        result = ctx.editor(method, a)
+    except Exception as exc:
+        return ToolResult(False, f"Neovim {method} failed: {type(exc).__name__}: {exc}", mutated=False)
+    return ToolResult(True, json.dumps(result, ensure_ascii=False, indent=2), mutated=write)
+
+
+NVIM_ACTIONS = (
+    "context", "buffers", "read_buffer", "write_buffer", "selection", "diagnostics",
+    "workspace", "lsp", "command", "lua", "open_file", "terminal", "diffview",
+)
+NVIM_WRITE_ACTIONS = {"write_buffer", "lsp", "command", "lua", "open_file", "terminal", "diffview"}
+
+
+def nvim(a, ctx):
+    action = str(a.get("action") or "")
+    if action not in NVIM_ACTIONS:
+        return ToolResult(False, f"unknown Neovim action {action!r}; choose one of {', '.join(NVIM_ACTIONS)}", mutated=False)
+    params = a.get("params") or {}
+    if not isinstance(params, dict):
+        return ToolResult(False, "Neovim params must be an object", mutated=False)
+    return _editor(params, ctx, action, write=action in NVIM_WRITE_ACTIONS)
+
+
 PAGE_CHARS = 6400
 
 
@@ -1101,6 +1134,10 @@ BUILTIN = [
     T("write_file", "create or overwrite ordinary text files in the sandbox; .ipynb files require edit_notebook_cell; verified like edit",
       {"path": (S, True, "relative path"), "content": (S, True, "full file content"), "title": (S, False, "short description")}, write_file, readonly=False),
     T("ask_user", "ask the human a clarifying question and wait for the answer", {"question": (S, True, "the question"), "options": (A, False, "optional choices")}, ask_user, local_only=True),
+    T("nvim", "live Neovim environment bridge. action=context|buffers|read_buffer|write_buffer|selection|diagnostics|workspace|lsp|command|lua|open_file|terminal|diffview. params is an action-specific object. Read actions inspect live editor state. write_buffer changes the live unsaved buffer. lsp/command/lua/open_file/terminal/diffview require approval. Lua/command can access plugins, filesystem and OS.",
+      {"action": (S, True, "Neovim action"), "params": (O, False, "action-specific object")},
+      nvim, readonly=False, local_only=True,
+      param_schemas={"action": {"type": "string", "enum": list(NVIM_ACTIONS)}}),
     T("recall_step", "full, untruncated output of an earlier step in this session (long outputs come in pages: part=N)", {"n": (I, True, "step number"), "part": (I, False, "page, default 1")}, recall_step, local_only=True),
     T("tool_help", "how to call a tool: signature, example, arguments that worked on this repo, known pitfalls", {"tool": (S, True, "tool name")}, tool_help),
     T("remember", "save a durable project note", {"note": (S, True, "text")}, remember, readonly=False),
