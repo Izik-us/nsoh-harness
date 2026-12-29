@@ -14,7 +14,7 @@ from .memory.manager import MemoryManager
 from .patches import PatchStore
 from .tools.builtin import default_registry
 from .tools.registry import ToolContext
-from .utilities.permissions import Permissions
+from .utilities.permissions import Permissions, rule_for
 from .utilities.telemetry import Telemetry, model_state
 from .utilities.textio import setup_stdio
 
@@ -29,6 +29,7 @@ class RpcServer:
         self.session = Session.new(cfg.state_dir)
         self.perms = Permissions(cfg.permissions_path)   # user-level rules; no interactive approver: only read-only commands run
         self.running = True
+        self._interactive_seq = 0
         tel.listener = self._metrics
         pid = str(getattr(llm, "provider", "ollama") or "ollama")
         spec = llm_providers.get_provider(pid) or llm_providers.get_provider("ollama")
@@ -36,6 +37,7 @@ class RpcServer:
         self.provider_name = spec["name"]
         self.api_key = str(getattr(llm, "api_key", "") or "")
         self.active_url = str(getattr(llm, "url", "") or cfg.ollama_url).rstrip("/")
+        self.perms.ask = self._confirm
 
     def _swap_llm(self, llm):
         self.llm = llm
@@ -69,6 +71,46 @@ class RpcServer:
 
     def _metrics(self, s):
         self.emit("metrics", {"model": s.model or self.llm.model, "tps": s.gen_tps, "ctx_pct": s.ctx_pct, "ttft": s.ttft, "line": s.line()})
+
+    def _wait_reply(self, request_id: int):
+        while True:
+            line = self.fin.readline()
+            if not line:
+                raise EOFError("RPC input closed while waiting for an interactive reply")
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(req, dict) or req.get("method") != "interactive_reply":
+                continue
+            params = req.get("params") or {}
+            if params.get("request_id") == request_id:
+                self.fout.write(json.dumps({"id": req.get("id"), "result": {"ok": True}}) + "\n")
+                self.fout.flush()
+                return params.get("value")
+
+    def _interactive(self, event: str, data: dict):
+        self._interactive_seq += 1
+        request_id = self._interactive_seq
+        data = dict(data)
+        data["request_id"] = request_id
+        self.emit(event, data)
+        return self._wait_reply(request_id)
+
+    def _confirm(self, kind: str, cmd: str, where: str) -> str:
+        return str(self._interactive("permission", {
+            "kind": kind, "cmd": cmd, "where": where, "rule": rule_for(kind, cmd),
+        }) or "n")
+
+    def _ask_user(self, q: str, options: list[str]) -> str:
+        return str(self._interactive("ask_user", {"question": q, "options": options}) or "")
+
+    def _keep_going(self, steps: int) -> int:
+        value = self._interactive("keep_going", {"steps": steps})
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return 0
 
     def _ws(self) -> Workspace:
         if self.ws is None:
@@ -249,9 +291,30 @@ class RpcServer:
             if self.provider != "ollama":
                 raise ValueError(f"model loading is only supported for Ollama (active provider: {self.provider_name})")
             return ModelManager(self.cfg.ollama_url).ensure(p.get("model") or self.llm.model, self.cfg.num_ctx)
+        if method == "set_mode":
+            mode = str(p.get("mode") or "").strip()
+            if mode not in ("ask", "auto", "plan"):
+                raise ValueError("mode must be ask, auto, or plan")
+            self.perms.mode = mode
+            return {"ok": True, "mode": mode}
+        if method == "permission_allow":
+            spec = str(p.get("spec") or "").strip()
+            if not spec:
+                raise ValueError("a permission rule is required")
+            self.perms.add(spec)
+            return {"ok": True, "spec": spec}
+        if method == "model":
+            model = str(p.get("model") or "").strip()
+            if not model:
+                raise ValueError("a model name is required")
+            return self.dispatch("connect", {
+                "provider": self.provider, "url": self.active_url,
+                "model": model, "api_key": self.api_key,
+            })
         if method == "ask":
             ws = self._ws()
             ag = AgentLoop(ws, self.llm, self.reg, self.mem, self.cfg, session=self.session, perms=self.perms,
+                           ask_user=self._ask_user, confirm_continue=self._keep_going,
                            on_event=lambda k, d: self.emit("step", {
                                "n": d["step"].n, "tool": d["step"].tool, "ok": d["step"].ok, "summary": d["step"].summary,
                                "output": d["step"].text, "thought": d["step"].thought}) if k == "step" else None)
