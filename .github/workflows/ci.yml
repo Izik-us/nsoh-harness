@@ -27,6 +27,19 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+      - name: Report macOS runner and Python environment
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          echo "=== macOS version ==="
+          sw_vers
+          echo "=== Runner architecture ==="
+          uname -m
+          echo "=== CPU count ==="
+          sysctl -n hw.ncpu
+          echo "=== Python ==="
+          python -VV
+          python -c "import platform, sys; print('machine:', platform.machine()); print('platform:', platform.platform()); print('executable:', sys.executable)"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e ".[dev]"
       - run: python -m pip check
@@ -47,6 +60,17 @@ jobs:
         with:
           go-version-file: tui/go.mod
           cache-dependency-path: tui/go.sum
+      - name: Report macOS runner and Go environment
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          echo "=== macOS version ==="
+          sw_vers
+          echo "=== Runner architecture ==="
+          uname -m
+          echo "=== Go ==="
+          go version
+          go env GOOS GOARCH GOTOOLCHAIN
       - run: go test ./...
         working-directory: tui
 
