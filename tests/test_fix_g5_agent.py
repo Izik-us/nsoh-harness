@@ -6,6 +6,7 @@ through ScriptedLLM subclasses or a local fake HTTP server.
 import ast
 import io
 import json
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -209,7 +210,9 @@ def test_shell_change_counts_and_unrelated_tests_do_not_verify_it(tmp_path):
     _receipt_repo(tmp_path)
     ag, ws, llm, ev = make(tmp_path, [
         act("read_symbol", {"symbol": "pkg/core.py::add"}),
-        act("shell", {"command": "sed -i 's/a + b/b + a/' pkg/core.py"}),
+        act("shell", {
+            "command": f'"{sys.executable}" -c "from pathlib import Path; p=Path(\'pkg/core.py\'); p.write_text(p.read_text().replace(\'a + b\', \'b + a\'))"'
+        }),
         act("final", {"answer": "done"}),
         act("run_tests", {"paths": ["tests/test_other.py"]}),
         act("final", {"answer": "done"}),

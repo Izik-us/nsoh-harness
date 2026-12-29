@@ -409,8 +409,7 @@ def test_shell_tool_approval_and_verified_file_changes(toy):
 
 def test_shell_changes_that_fail_verification_are_rolled_back(toy):
     ws, ctx, reg = ctx_for(toy, perms=Permissions(None, mode="auto"))
-    command = ("python -c \"from pathlib import Path; p=Path('pkg/core.py'); p.write_text(p.read_text().replace('return a - b', 'return a +'))\""
-               if os.name == "nt" else "sed -i 's/return a - b/return a +/' pkg/core.py")
+    command = f'"{sys.executable}" -c "from pathlib import Path; p=Path(\'pkg/core.py\'); p.write_text(p.read_text().replace(\'return a - b\', \'return a +\'))"'
     r = reg.call("shell", {"command": command}, ctx)
     assert not r.ok and "rolled back" in r.output and "return a - b" in (ws.sb.path / "pkg/core.py").read_text() and not ws.commits
     ws.close()
