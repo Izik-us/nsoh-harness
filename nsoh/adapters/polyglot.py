@@ -7,13 +7,13 @@ import os
 import re
 import shlex
 import shutil
-from contextlib import contextmanager
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..textio import decode_bytes
+from ..utilities.textio import decode_bytes
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 

@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from nsoh import textio as T
-from nsoh.config import HarnessConfig
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM
 from nsoh.patching.edits import Edit, apply_edits
-from nsoh.shell import run_shell
-from nsoh.util import run
-from nsoh.workspace import Workspace
+from nsoh.utilities import textio as T
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.shell import run_shell
+from nsoh.utilities.util import run
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,9 +73,8 @@ def test_ambiguous_detector_cannot_override_windows_ansi_for_cp1252_edits(tmp_pa
 
 
 def test_windows_ansi_codepage_is_not_replaced_by_python_utf8_mode(monkeypatch):
-    from types import SimpleNamespace
-
     import ctypes
+    from types import SimpleNamespace
 
     monkeypatch.setattr(T.os, "name", "nt")
     monkeypatch.setattr(T.locale, "getpreferredencoding", lambda _do_setlocale: "utf-8")
@@ -146,11 +145,11 @@ def test_patches_are_byte_exact_for_non_utf8_files(tmp_path):
 SCRIPT = textwrap.dedent('''
     import sys, json
     from pathlib import Path
-    from nsoh.config import HarnessConfig
+    from nsoh.utilities.config import HarnessConfig
     from nsoh.llm.client import ScriptedLLM
-    from nsoh.repl import Repl
-    from nsoh.telemetry import Telemetry
-    from nsoh.textio import setup_stdio
+    from nsoh.core.repl import Repl
+    from nsoh.utilities.telemetry import Telemetry
+    from nsoh.utilities.textio import setup_stdio
     setup_stdio()
     repo = Path(sys.argv[1])
     cfg = HarnessConfig.load(repo)

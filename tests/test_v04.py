@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from nsoh.agent import AgentLoop, _notebook_selector_context, step_schema
-from nsoh.apcm import (
+from nsoh.core.agent import AgentLoop, _notebook_selector_context, step_schema
+from nsoh.core.apcm import (
     EvidenceStore,
     Section,
     Sufficiency,
@@ -16,19 +16,19 @@ from nsoh.apcm import (
     manifest_block,
     window_source,
 )
-from nsoh.config import HarnessConfig
-from nsoh.learn import learn
+from nsoh.core.learn import learn
+from nsoh.core.prompting import build_system, tool_schema
+from nsoh.core.session import Session
+from nsoh.core.skills import SkillLibrary
+from nsoh.core.toolbook import ToolBook
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import LLMResult, ScriptedLLM, validate
 from nsoh.memory.manager import MemoryManager
-from nsoh.permissions import Permissions
-from nsoh.prompting import build_system, tool_schema
 from nsoh.reasoning.got import GRAPH_SCHEMA
-from nsoh.session import Session
-from nsoh.skills import SkillLibrary
-from nsoh.toolbook import ToolBook
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
-from nsoh.workspace import Workspace
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
 
 FIX = {"edits": [{"file": "pkg/core.py", "search": "    return a - b", "replace": "    return a + b"}], "title": "fix add"}
 
@@ -96,7 +96,7 @@ def test_evidence_store_is_immutable_deduplicated_and_paged(tmp_path):
 def test_evidence_freshness_detects_deleted_and_modified_files(tmp_path):
     from types import SimpleNamespace
 
-    from nsoh.util import sha1
+    from nsoh.utilities.util import sha1
 
     source = tmp_path / "source.py"
     source.write_text("x = 1\n", encoding="utf-8")

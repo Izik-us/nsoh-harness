@@ -92,7 +92,7 @@ def test_index_source_catches_value_and_recursion_errors():
 
 def test_index_update_isolates_unexpected_errors(tmp_path, monkeypatch):
     make_repo(tmp_path, {"ok.py": "def fine():\n    return 1\n", "bad.py": "def bad():\n    return 2\n"})
-    import nsoh.index.store as store
+    from nsoh.index import store
     orig = store.index_source
 
     def boom(rel, src):
@@ -168,6 +168,7 @@ def test_source_root_from_packaging_config(tmp_path):
 
 def test_test_env_includes_source_roots(tmp_path):
     from types import SimpleNamespace
+
     from nsoh.verify import checks
     make_repo(tmp_path, {"src/mypkg/__init__.py": "", "src/mypkg/core.py": LIB,
                          "src/mypkg/app.py": APP, "tests/test_app.py": TEST})
@@ -230,10 +231,10 @@ def test_test_filter_applies_before_cut_and_on_word_boundary(tmp_path):
 
 # ---------------------------------------------------------------- 5.4
 def test_oversized_single_function_reaches_the_model(tmp_path):
-    from nsoh.config import HarnessConfig
     from nsoh.llm.client import ScriptedLLM
     from nsoh.orchestrator.machine import Orchestrator
     from nsoh.orchestrator.state import Subtask
+    from nsoh.utilities.config import HarnessConfig
     body = "\n".join(f"    v{i} = x + {i}" for i in range(400))
     make_repo(tmp_path, {"big.py": f"def big(x):\n{body}\n    return x\n"})
     cfg = HarnessConfig.load(tmp_path, n_samples=1, pack_budget=1500, max_steps=6)
@@ -484,7 +485,11 @@ def test_pathological_file_does_not_stop_the_rest_of_the_index(tmp_path):
 
 
 def test_ordinary_and_large_but_flat_code_is_not_rejected():
-    from nsoh.pysafe import MAX_TREE_DEPTH, check_complexity, tree_depth_estimate
+    from nsoh.utilities.pysafe import (
+        MAX_TREE_DEPTH,
+        check_complexity,
+        tree_depth_estimate,
+    )
     flat_list = "T = [\n" + "".join(f"    ({i}, 'name{i}', {i} * 2 + 1),\n" for i in range(20000)) + "]\n"
     flat_bools = "ok = (\n" + " and\n".join(["a"] * 5000) + ")\n"
     flat_compare = "ok = " + " < ".join(["a"] * 2000) + "\n"
@@ -499,6 +504,6 @@ def test_ordinary_and_large_but_flat_code_is_not_rejected():
 
 
 def test_complexity_guard_survives_malformed_source():
-    from nsoh.pysafe import tree_depth_estimate
+    from nsoh.utilities.pysafe import tree_depth_estimate
     for src in ("x = (" * 300, "'''unterminated\n" * 50, "def f(:\n" * 100, "x = 1\x00\n" * 50, "\t\n  x\n" * 100):
         tree_depth_estimate(src)          # must not raise

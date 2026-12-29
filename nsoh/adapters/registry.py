@@ -3,9 +3,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .python_adapter import PythonAdapter
 from .notebook import NotebookAdapter
-from .polyglot import JavaScriptAdapter, TypeScriptAdapter, CAdapter, CppAdapter, MatlabAdapter
+from .polyglot import (
+    CAdapter,
+    CppAdapter,
+    JavaScriptAdapter,
+    MatlabAdapter,
+    TypeScriptAdapter,
+)
+from .python_adapter import PythonAdapter
 
 
 def default_adapters():

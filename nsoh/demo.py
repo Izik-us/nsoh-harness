@@ -11,10 +11,10 @@ import textwrap
 import time
 from pathlib import Path
 
-from .config import HarnessConfig
 from .llm.client import LLMResult, validate
-from .telemetry import CallStats, Telemetry
-from .util import est_tokens
+from .utilities.config import HarnessConfig
+from .utilities.telemetry import CallStats, Telemetry
+from .utilities.util import est_tokens
 
 FILES = {
     "pkg/__init__.py": "from .core import add, Calculator\n",
@@ -141,7 +141,7 @@ def run_demo(fast: bool = False, color: bool | None = None, out=None, interactiv
     cfg = HarnessConfig.load(tmp)
     tel = Telemetry()
     llm = DemoLLM(tel, 0.0 if fast else 0.006)
-    from .repl import Repl
+    from .core.repl import Repl
     lines = iter([T1, "y", "@pkg/util.py " + T2, "!ls pkg", "/diff", "/apply", "/mode plan", "/facts", "/sessions", "/quit"])
     holder = {}
 

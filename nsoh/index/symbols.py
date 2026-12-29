@@ -5,8 +5,8 @@ import ast
 import re
 from dataclasses import asdict, dataclass, field
 
-from ..pysafe import parse_python
-from ..util import sha1
+from ..utilities.pysafe import parse_python
+from ..utilities.util import sha1
 
 _TEST_RE = re.compile(r"(^|/)(tests?)/|(^|/)test_[^/]*\.py$|_test\.py$|(^|/)conftest\.py$")
 

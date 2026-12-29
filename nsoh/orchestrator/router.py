@@ -26,6 +26,7 @@ class Signals:
     decomposed: bool = False
     needs_resolved: bool = False   # model asked for symbols the harness could resolve
     status: str = ""           # status of the failing verdict: FAILED | NOT RUN | ERROR | SKIPPED
+    confidence: float = 1.0    # verification confidence (0..1), computed at verify stage
 
 
 def decide(s: Signals) -> Action:
@@ -39,13 +40,25 @@ def decide(s: Signals) -> Action:
             return Action.WIDEN
         if s.retries < 3:
             return Action.RETRY
+        if s.confidence < 0.35 and not s.decomposed:
+            return Action.DECOMPOSE
         return Action.WIDEN if s.widen < 2 else Action.ESCALATE
     if s.repairs >= s.max_repairs:
         return Action.DECOMPOSE if not s.decomposed else Action.ESCALATE
     if k in ("apply", "syntax", "scope", "lint"):
+        if s.confidence < 0.25 and s.repairs >= 2 and s.widen < 2:
+            return Action.WIDEN
+        if s.confidence < 0.2 and s.repairs >= 2 and not s.decomposed:
+            return Action.DECOMPOSE
         return Action.REPAIR
     if k in ("graph", "tests", "contracts"):
-        if s.repairs >= 1 and s.widen < 2 and (s.same_error_twice or s.agreement < 0.5):
-            return Action.WIDEN   # repeated identical failure => the model is missing context, not effort
+        if s.repairs >= 1 and s.widen < 2 and (s.same_error_twice or s.agreement < 0.5 or s.confidence < 0.35):
+            return Action.WIDEN   # repeated identical failure / low confidence => the model is missing context, not effort
+        if s.confidence < 0.2 and not s.decomposed and s.repairs >= 2:
+            return Action.DECOMPOSE
+        if s.confidence < 0.15 and s.decomposed:
+            return Action.ESCALATE
         return Action.REPAIR
+    if s.confidence < 0.2 and not s.decomposed:
+        return Action.DECOMPOSE
     return Action.REPAIR

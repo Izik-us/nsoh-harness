@@ -30,12 +30,12 @@ Still reproduces unchanged:
 
 Changed by the new commits; read these notes before starting the item:
 
-- **3.1:** `nsoh/isolation.py` is untouched, so the argument order problem remains. Two things changed around it. The shell runner now feeds standard input through a pipe, so it no longer depends on the null device for that. The test and contract verifiers now call the shell runner with isolation turned off, so verification no longer goes through the wrapper. The agent's own shell tool still does. The shell runner already has an isolation switch; build step 3 on that parameter.
+- **3.1:** `nsoh/utilities/isolation.py` is untouched, so the argument order problem remains. Two things changed around it. The shell runner now feeds standard input through a pipe, so it no longer depends on the null device for that. The test and contract verifiers now call the shell runner with isolation turned off, so verification no longer goes through the wrapper. The agent's own shell tool still does. The shell runner already has an isolation switch; build step 3 on that parameter.
 - **3.2:** the shell runner gained a second read path, used when an input handler is attached, which reads one byte at a time into an unbounded buffer. Apply the cap to both paths.
 - **2.2 and 2.3:** the test verifier now runs pytest through the shell runner. The stop-on-first-failure option is still passed.
 - **Part 9:** notebook execution was reworked and now has a second, client-based path for live input. Items 9.1 to 9.3 were not re-run. Confirm each against the new code before fixing it.
-- **Part 12, item 20:** `nsoh/input_broker.py` was restructured. Confirm the timeout behaviour again before changing it.
-- **Line numbers** have shifted in `nsoh/shell.py`, `nsoh/verify/checks.py`, `nsoh/tools/builtin.py`, `nsoh/adapters/notebook.py`, `nsoh/adapters/python_adapter.py`, `nsoh/input_broker.py`, `nsoh/workspace.py`, `nsoh/zenith.py` and `nsoh/orchestrator/machine.py`. Find the code by function name in those files.
+- **Part 12, item 20:** `nsoh/core/input_broker.py` was restructured. Confirm the timeout behaviour again before changing it.
+- **Line numbers** have shifted in `nsoh/utilities/shell.py`, `nsoh/verify/checks.py`, `nsoh/tools/builtin.py`, `nsoh/adapters/notebook.py`, `nsoh/adapters/python_adapter.py`, `nsoh/core/input_broker.py`, `nsoh/core/workspace.py`, `nsoh/zenith.py` and `nsoh/orchestrator/machine.py`. Find the code by function name in those files.
 
 Not re-run: everything not listed above. Those items touch files the new commits did not change, except where noted.
 
@@ -70,7 +70,7 @@ Steps:
 
 1. In `_safe_path`, after resolving the path, compute it relative to the root and reject it if any component equals `.git`, compared case-insensitively. Raise the existing edit error with a clear message.
 2. Apply the same rejection in `_workspace_path`, so `read_file`, `write_file`, `list_dir` and the notebook tools refuse these paths too.
-3. Add `.git` to the default sensitive patterns in `nsoh/sensitive.py`.
+3. Add `.git` to the default sensitive patterns in `nsoh/utilities/sensitive.py`.
 4. As a second layer, change `Sandbox._git` so every git invocation overrides the file-system-monitor setting to empty and points the hooks path at an empty location. A tampered config then cannot start a program.
 5. Consider a third layer: create the sandbox with its git directory stored outside the working tree, so no workspace path can reach it.
 
@@ -78,7 +78,7 @@ Done when: edits and whole-file writes aimed at `.git/config` and at a file unde
 
 ### 1.2 `/apply` reports success while changing nothing
 
-- **Where:** `nsoh/patching/sandbox.py` (`apply_patch_to_repo`, about lines 253 to 299); `nsoh/patches.py` (`PatchStore.check`, `PatchStore.apply`); `nsoh/repl.py` (`cmd_apply`).
+- **Where:** `nsoh/patching/sandbox.py` (`apply_patch_to_repo`, about lines 253 to 299); `nsoh/patches.py` (`PatchStore.check`, `PatchStore.apply`); `nsoh/core/repl.py` (`cmd_apply`).
 - **Evidence:** Reproduced.
 - **Problem:** When the project folder is a subdirectory of a larger git repository, `git apply` treats the patch paths as outside the current directory and silently skips all of them. The pre-check, the apply and the reverse check all succeed. The REPL then rebuilds the sandbox, which drops the verified commits, and run patches are marked as applied.
 
@@ -94,7 +94,7 @@ Done when: a test with a project nested inside another git repository shows the 
 
 ### 1.3 The read-only command classifier can be bypassed
 
-- **Where:** `nsoh/permissions.py` (`is_readonly`, `segments`, `SAFE`, `SAFE_GIT`, about lines 17 to 90).
+- **Where:** `nsoh/utilities/permissions.py` (`is_readonly`, `segments`, `SAFE`, `SAFE_GIT`, about lines 17 to 90).
 - **Evidence:** Reproduced. Two of the bypasses were executed in plan mode and created and overwrote files.
 - **Problem:** The classifier matches patterns against the raw command string. Commands that write files or run programs are classed as read-only and auto-approved in ask mode and allowed in plan mode. Over RPC and MCP there is no human approver, so this classifier is the only gate.
 
@@ -121,7 +121,7 @@ Done when: every bypass shape is classed as not read-only, the ordinary commands
 
 ### 1.4 Deny rules and allow rules match the wrong commands
 
-- **Where:** `nsoh/permissions.py` (`_spec_match`, about line 93; `decide`; `authorize`).
+- **Where:** `nsoh/utilities/permissions.py` (`_spec_match`, about line 93; `decide`; `authorize`).
 - **Evidence:** Reproduced.
 - **Problem:** A rule matches only if every segment of the command starts with the rule's words. For deny rules this means a denied command passes when anything else is chained in front of it. For allow rules, the check ignores redirects, backgrounding and substitution, so allowing one program allows arbitrary commands that start with it.
 
@@ -137,7 +137,7 @@ Done when: a deny rule for a program blocks it when chained after another comman
 
 ### 1.5 The permission prompt and terminal output can be spoofed with control characters
 
-- **Where:** `nsoh/ui.py` (`permission`, about lines 436 to 450; `ev_step`; `ev_output`; the streamed-thought path; `answer`); `nsoh/textio.py` (`SafeOut`).
+- **Where:** `nsoh/core/ui.py` (`permission`, about lines 436 to 450; `ev_step`; `ev_output`; the streamed-thought path; `answer`); `nsoh/utilities/textio.py` (`SafeOut`).
 - **Evidence:** Reproduced by the reviewer; the code path was read and confirmed.
 - **Problem:** Model text, tool output and file content reach the terminal with control bytes intact. A command containing a carriage return and an erase-line sequence can display as a harmless command in the approval box. Clipboard-write and screen-clear sequences also pass through.
 
@@ -152,7 +152,7 @@ Done when: a test feeding a command with a carriage return and an erase sequence
 
 ### 1.6 Sensitive files are readable through the shell
 
-- **Where:** `nsoh/permissions.py` (`SAFE`); `nsoh/isolation.py` (`wrap_command`); `nsoh/textio.py` (`child_env`).
+- **Where:** `nsoh/utilities/permissions.py` (`SAFE`); `nsoh/utilities/isolation.py` (`wrap_command`); `nsoh/utilities/textio.py` (`child_env`).
 - **Evidence:** Classifier result reproduced; the files themselves were not read.
 - **Problem:** The sensitive-path exclusions apply only to the file tools. Reading a private key by absolute path, or printing the environment, is classed as read-only and auto-approved. The isolation wrapper mounts the whole file system readable.
 
@@ -161,13 +161,13 @@ Steps:
 1. In the classifier, treat any argument that is an absolute path, starts with a tilde, or contains a parent-directory component as not read-only, so the command asks for approval.
 2. Remove the environment-printing commands from the safe set.
 3. In `child_env`, drop variables whose names contain key, token, secret or password before starting any child process.
-4. In the Bubblewrap wrapper, cover each credential directory that exists in the home directory with an empty temporary file system. Start with the directories already named in `nsoh/sensitive.py`.
+4. In the Bubblewrap wrapper, cover each credential directory that exists in the home directory with an empty temporary file system. Start with the directories already named in `nsoh/utilities/sensitive.py`.
 
 Done when: reading a file outside the sandbox asks for approval, the environment is not auto-printed, and a command run under the wrapper cannot list the user's SSH directory.
 
 ### 1.7 The hard-deny list blocks harmless commands and misses dangerous ones
 
-- **Where:** `nsoh/permissions.py` (`HARD_DENY`, about lines 17 to 21; the sudo check in `decide`).
+- **Where:** `nsoh/utilities/permissions.py` (`HARD_DENY`, about lines 17 to 21; the sudo check in `decide`).
 - **Evidence:** Reproduced.
 - **Problem:** The patterns run against the raw string. Searching for the word shutdown, or echoing the word sudo, is refused in every mode. Meanwhile recursive deletion of the home directory with a trailing slash, with a glob, or with the root in quotes is not caught.
 
@@ -182,7 +182,7 @@ Done when: both lists of test commands behave as described.
 
 ### 1.8 Applying a run patch destroys pending agent edits
 
-- **Where:** `nsoh/repl.py` (`cmd_apply`, about lines 544 to 551); `nsoh/workspace.py` (`resync`).
+- **Where:** `nsoh/core/repl.py` (`cmd_apply`, about lines 544 to 551); `nsoh/core/workspace.py` (`resync`).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** After any patch is applied, the sandbox is rebuilt and all its commits are dropped. If the applied patch was a run patch, the agent's own pending edits are lost, and the message says they are now in the destination.
 
@@ -197,7 +197,7 @@ Done when: a test with one pending agent edit and one pending run patch shows th
 
 ### 1.9 Ctrl-C at the idle prompt quits and discards verified edits
 
-- **Where:** `nsoh/repl.py` (main loop, about lines 170 to 193); `nsoh/ui.py` (the input helpers, about lines 448 and 462).
+- **Where:** `nsoh/core/repl.py` (main loop, about lines 170 to 193); `nsoh/core/ui.py` (the input helpers, about lines 448 and 462).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** An interrupt at the prompt is treated as end of input. Shutdown deletes the sandbox, and the agent's patch is saved nowhere. An interrupt at a question or permission prompt is swallowed, so the agent keeps running.
 
@@ -225,7 +225,7 @@ Done when: a test with two runs shows that list number two selects the second ru
 
 ### 1.11 Files in a cloned repository's `.nsoh` directory are trusted
 
-- **Where:** `nsoh/config.py` (`HarnessConfig.load`); `nsoh/rpc.py` (permissions path); `nsoh/repl.py` (permissions path).
+- **Where:** `nsoh/utilities/config.py` (`HarnessConfig.load`); `nsoh/rpc.py` (permissions path); `nsoh/core/repl.py` (permissions path).
 - **Evidence:** From reading.
 - **Problem:** A repository can ship its own `.nsoh/config.json` and `.nsoh/permissions.json`. The first can point the model URL at a remote server, which would receive source code. The second can pre-approve all shell commands.
 
@@ -243,7 +243,7 @@ Done when: a repository that ships an allow-all permissions file gets no extra p
 
 ### 2.1 A no-op edit is verified and wins best-of-N
 
-- **Where:** `nsoh/orchestrator/machine.py` (`_evaluate`, about line 214; `_verify`, about line 229; `_accept`, about line 243); `nsoh/workspace.py` (`try_edits`).
+- **Where:** `nsoh/orchestrator/machine.py` (`_evaluate`, about line 214; `_verify`, about line 229; `_accept`, about line 243); `nsoh/core/workspace.py` (`try_edits`).
 - **Evidence:** Reproduced.
 - **Problem:** An edit whose replacement equals its search text produces no changes. Every verifier passes vacuously, tests are not run, and the attempt counts as passing. Selection prefers the fewest changed lines, so the no-op beats a real fix. The run reports a verified patch with an empty diff and exits zero.
 
@@ -383,7 +383,7 @@ Done when: an edit to an ignored file appears in the changes, and is gone after 
 
 ### 2.10 A malformed constitution or config file silently loads as empty
 
-- **Where:** `nsoh/memory/constitution.py` (`load`, about lines 30 to 35); `nsoh/config.py` (`load`, about lines 48 to 50); `nsoh/textio.py` (`read_json`).
+- **Where:** `nsoh/memory/constitution.py` (`load`, about lines 30 to 35); `nsoh/utilities/config.py` (`load`, about lines 48 to 50); `nsoh/utilities/textio.py` (`read_json`).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** A syntax error in the constitution, such as a trailing comma, makes protected paths, contracts and known failures all disappear with no warning.
 
@@ -402,7 +402,7 @@ Done when: a constitution with a trailing comma stops the command with a clear e
 
 ### 3.1 The Bubblewrap wrapper breaks the shell tool
 
-- **Where:** `nsoh/isolation.py` (`wrap_command`, about lines 54 to 85; `capability`); `nsoh/shell.py` (`run_shell`, about line 104); `nsoh/tools/builtin.py` (`shell`).
+- **Where:** `nsoh/utilities/isolation.py` (`wrap_command`, about lines 54 to 85; `capability`); `nsoh/utilities/shell.py` (`run_shell`, about line 104); `nsoh/tools/builtin.py` (`shell`).
 - **Evidence:** Reproduced. The macOS and Firejail notes are from reading.
 - **Problem:** The device and proc mounts are listed before the read-only bind of the root, so the root bind covers them and the null device becomes unusable. Pytest crashes at startup. The temporary directory is read-only, so temporary files land inside the sandbox tree. The login-shell flag runs profile scripts on every command. The wrapper is applied to repository-mode commands too, which therefore have no network. The tests disable the wrapper, so none of this is caught.
 
@@ -423,7 +423,7 @@ Done when: the integration test passes with Bubblewrap installed, a command that
 
 ### 3.2 The output cap does not cap memory
 
-- **Where:** `nsoh/shell.py` (read loop, about line 178).
+- **Where:** `nsoh/utilities/shell.py` (read loop, about line 178).
 - **Evidence:** Reproduced. A 300 MB line with no newline raised the process from 16 MB to 875 MB with a 4 MB cap.
 - **Problem:** The loop reads whole lines, so a single line is held in memory regardless of the cap. After the cap is passed, the loop keeps reading and discarding until the timeout.
 
@@ -437,7 +437,7 @@ Done when: the same 300 MB test leaves memory near its starting level and return
 
 ### 3.3 Sandboxes leak
 
-- **Where:** `nsoh/cli.py` (`cmd_mcp`, about line 259); `nsoh/mcp_server.py` (`serve`); `nsoh/workspace.py` (constructor, `close`).
+- **Where:** `nsoh/cli.py` (`cmd_mcp`, about line 259); `nsoh/mcp_server.py` (`serve`); `nsoh/core/workspace.py` (constructor, `close`).
 - **Evidence:** Reproduced.
 - **Problem:** The MCP server never closes its workspace, so every session leaves a full copy of the repository under the sandboxes directory. Nothing removes sandboxes left by a crash.
 
@@ -467,7 +467,7 @@ Done when: two edits applied one after the other over RPC both succeed.
 
 ### 3.5 Git error output can end up inside patch text
 
-- **Where:** `nsoh/util.py` (`run`, about line 51); callers that request exact output, such as `patch_since_base`.
+- **Where:** `nsoh/utilities/util.py` (`run`, about line 51); callers that request exact output, such as `patch_since_base`.
 - **Evidence:** From reading.
 - **Problem:** The helper appends the error stream to the output stream. Any git warning would be appended to the patch.
 
@@ -529,7 +529,7 @@ Done when: a repository containing each bad file still indexes, and each bad fil
 
 ### 4.3 Plain questions can never finish
 
-- **Where:** `nsoh/apcm.py` (task classification patterns, about lines 375 to 381; `finish_gate`, about lines 558 to 571); `nsoh/agent.py` (about lines 534 to 540).
+- **Where:** `nsoh/core/apcm.py` (task classification patterns, about lines 375 to 381; `finish_gate`, about lines 558 to 571); `nsoh/core/agent.py` (about lines 534 to 540).
 - **Evidence:** Reproduced by the reviewer; the patterns were read and confirmed.
 - **Problem:** Any task containing words such as why, bug, error, move or extract is classed as a debugging or refactoring task. The final answer is then refused until an edit is committed and a verifier passes. A correct answer to a question is rejected until the step limit.
 
@@ -544,7 +544,7 @@ Done when: each example question finishes with an answer in a normal number of s
 
 ### 4.4 A symbol read that needed name correction never counts as a read
 
-- **Where:** `nsoh/apcm.py` (`Sufficiency.note`, about lines 452 to 455); `nsoh/tools/builtin.py` (`_noted`, about lines 60 to 65); `nsoh/agent.py` (about lines 585 to 606).
+- **Where:** `nsoh/core/apcm.py` (`Sufficiency.note`, about lines 452 to 455); `nsoh/tools/builtin.py` (`_noted`, about lines 60 to 65); `nsoh/core/agent.py` (about lines 585 to 606).
 - **Evidence:** Reproduced by the reviewer; code read and confirmed.
 - **Problem:** The gate looks for the file header at the very start of the tool output. When the resolver corrected the name, a note is placed before the header, so the file is never marked as read. The edit is blocked, the re-read is served from cache, and the loop guard never fires.
 
@@ -558,7 +558,7 @@ Done when: reading a symbol by a bare homonym or a dotted path, then editing its
 
 ### 4.5 The model sees at most 1,400 characters of any tool result
 
-- **Where:** `nsoh/agent.py` (`_view`, about lines 248 to 255; the fitting levels, about line 337); `nsoh/tools/builtin.py` (`recall_step`, about lines 572 to 597).
+- **Where:** `nsoh/core/agent.py` (`_view`, about lines 248 to 255; the fitting levels, about line 337); `nsoh/tools/builtin.py` (`recall_step`, about lines 572 to 597).
 - **Evidence:** Reproduced by the reviewer; code read and confirmed.
 - **Problem:** The view limit is a constant unrelated to the context window. The recovery tool's own output is clipped by the same limit, so the rest of a long result cannot be read. The file still counts as read for the edit gate.
 
@@ -574,7 +574,7 @@ Done when: a test reading a 240-line file can reach every line through the recov
 
 ### 4.6 Completion receipts are both too strict and too loose
 
-- **Where:** `nsoh/apcm.py` (about lines 413 to 418, 440 to 445 and 469 to 474).
+- **Where:** `nsoh/core/apcm.py` (about lines 413 to 418, 440 to 445 and 469 to 474).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** In a repository with no tests, or with one failing test, an edit can never be finished. A change made through the shell tool does not count as a change even though the workspace verified and committed it. Any unrelated passing test satisfies the verification requirement.
 
@@ -590,7 +590,7 @@ Done when: the reviewer's three scenarios behave correctly: a documentation fix 
 
 ### 4.7 Argument alias correction never runs by default
 
-- **Where:** `nsoh/agent.py` (about lines 486 to 491 and 554); `nsoh/llm/client.py` (about lines 32 to 35).
+- **Where:** `nsoh/core/agent.py` (about lines 486 to 491 and 554); `nsoh/llm/client.py` (about lines 32 to 35).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** Strict schema validation rejects a call with an aliased argument name before the alias normaliser sees it. The rejection message has no detail and counts toward the invalid-reply limit.
 
@@ -604,7 +604,7 @@ Done when: a call using a known alias succeeds with strict schema on.
 
 ### 4.8 The loop guard and the read-before-edit gate have gaps
 
-- **Where:** `nsoh/agent.py` (about lines 399 to 402, 425, 560 to 583 and 595 to 598); `nsoh/apcm.py` (about lines 434 to 437 and 456 to 459); `nsoh/repl.py` (about line 226).
+- **Where:** `nsoh/core/agent.py` (about lines 399 to 402, 425, 560 to 583 and 595 to 598); `nsoh/core/apcm.py` (about lines 434 to 437 and 456 to 459); `nsoh/core/repl.py` (about line 226).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** Failing mutating calls advance the state counter, so identical failures are never seen as repeats. Cached results are replayed for repository-mode commands after the files changed. Stripping a leading dot-slash also strips the dot from dot-directories, so those files skip the gate. Files merely mentioned in attachments count as read even when they were dropped from the prompt. A one-line read counts as reading the whole file.
 
@@ -621,7 +621,7 @@ Done when: tests cover each gap: repeated identical failures stop the run, a cha
 
 ### 4.9 Tool output can forge harness sections in the prompt
 
-- **Where:** `nsoh/agent.py` (prompt assembly, about lines 267 to 269, 345 and 370); `nsoh/toolbook.py` (about lines 203 to 207 and 259 to 260).
+- **Where:** `nsoh/core/agent.py` (prompt assembly, about lines 267 to 269, 345 and 370); `nsoh/core/toolbook.py` (about lines 203 to 207 and 259 to 260).
 - **Evidence:** Reproduced by the reviewer for the prompt. The toolbook persistence is from reading.
 - **Problem:** Sections are plain header lines. A file whose content contains the same header text appears in the prompt as a real section. The first line of failing tool output is also saved to the toolbook and replayed in later sessions as instructions.
 
@@ -636,7 +636,7 @@ Done when: the reviewer's forged-header docstring appears inside a tool block an
 
 ### 4.10 Small context windows cannot run, and budgets ignore the model's real window
 
-- **Where:** `nsoh/prompting.py` (about lines 158 and 166); `nsoh/models.py` (about lines 89 to 90); `nsoh/telemetry.py` (about lines 64 to 68).
+- **Where:** `nsoh/core/prompting.py` (about lines 158 and 166); `nsoh/core/models.py` (about lines 89 to 90); `nsoh/utilities/telemetry.py` (about lines 64 to 68).
 - **Evidence:** Small-window failure reproduced by the reviewer. The rest is from reading.
 - **Problem:** The full system prompt needs about 4,700 estimated tokens. With the default generation reserve, any window under about 7,700 fails before the first step, so the slim-prompt branch can never run. When the configured window exceeds the model's maximum, only a warning is printed. Estimated and real token counts are never compared.
 
@@ -726,7 +726,7 @@ Done when: the reviewer's 400-line function scenario reaches the model.
 
 ### 5.5 Budgets ignore the context window, and replies are capped at 2,048 tokens
 
-- **Where:** `nsoh/config.py` (about lines 15 to 17); `nsoh/retrieval/packer.py`; `nsoh/llm/client.py` (`chat`, about line 153); `nsoh/agent.py` (about line 478); `nsoh/orchestrator/machine.py` (about line 168).
+- **Where:** `nsoh/utilities/config.py` (about lines 15 to 17); `nsoh/retrieval/packer.py`; `nsoh/llm/client.py` (`chat`, about line 153); `nsoh/core/agent.py` (about line 478); `nsoh/orchestrator/machine.py` (about line 168).
 - **Evidence:** Budget overflow reproduced by the reviewer. The reply cap was confirmed by reading; its effect on large edits is from reading.
 - **Problem:** The pack and map budgets are never limited by the window, so a small window is silently overfilled and truncated by the server. Neither the agent nor the batch pipeline passes a reply limit, so the default applies and the generation reserve setting is ignored. A reply cut for length is reported as a parse failure and retried identically.
 
@@ -773,7 +773,7 @@ Done when: the reviewer's four scenarios pass.
 
 ### 5.8 Ollama errors are mishandled
 
-- **Where:** `nsoh/llm/client.py` (about lines 126 to 131, 139 to 145 and 165 to 169); `nsoh/agent.py` (about lines 446 to 453 and 494 to 502); `nsoh/models.py` (about lines 61 to 66).
+- **Where:** `nsoh/llm/client.py` (about lines 126 to 131, 139 to 145 and 165 to 169); `nsoh/core/agent.py` (about lines 446 to 453 and 494 to 502); `nsoh/core/models.py` (about lines 61 to 66).
 - **Evidence:** Reproduced by the reviewers with a fake server. The keep-alive point is from reading.
 - **Problem:** An incomplete response raises an uncaught error and aborts the run. HTTP error bodies are discarded, so a model-not-found reply becomes a schema downgrade and then a server-unreachable message. An error line in a stream is reported as a stream that ended early. Only the warm-up call asks the server to keep the model loaded.
 
@@ -795,7 +795,7 @@ Done when: the fake-server tests show the real server message for a missing mode
 
 ### 6.1 `/set` cannot turn a boolean off and several keys do not take effect
 
-- **Where:** `nsoh/repl.py` (`cmd_set`, about lines 642 to 650); `nsoh/agent.py` (about lines 229 to 232).
+- **Where:** `nsoh/core/repl.py` (`cmd_set`, about lines 642 to 650); `nsoh/core/agent.py` (about lines 229 to 232).
 - **Evidence:** Reproduced by the reviewer; code read and confirmed.
 - **Problem:** The value is converted by calling the current value's type on the text, and any non-empty text converts to true. Several settings are captured when the agent is built and are not refreshed. Changing the model updates the config but not the client. Tuple and path settings report success and do nothing.
 
@@ -811,7 +811,7 @@ Done when: turning each boolean off shows it off, and a changed model is used by
 
 ### 6.2 Any apostrophe breaks a slash command
 
-- **Where:** `nsoh/repl.py` (`slash`, about line 266).
+- **Where:** `nsoh/core/repl.py` (`slash`, about line 266).
 - **Evidence:** Reproduced by the reviewer; code read and confirmed.
 - **Problem:** Every command line is split with shell quoting rules, even though most commands use the raw remainder. An unpaired apostrophe raises an error.
 
@@ -825,7 +825,7 @@ Done when: remembering a note, searching and running a goal that each contain an
 
 ### 6.3 Failures print nothing or exit with success
 
-- **Where:** `nsoh/repl.py` (about lines 483 to 488 and 609 to 611); `nsoh/models.py` (about lines 20 to 24 and 48 to 59); `nsoh/cli.py` (about lines 266 to 271).
+- **Where:** `nsoh/core/repl.py` (about lines 483 to 488 and 609 to 611); `nsoh/core/models.py` (about lines 20 to 24 and 48 to 59); `nsoh/cli.py` (about lines 266 to 271).
 - **Evidence:** Reproduced by the reviewer for the REPL commands. The CLI exit codes are from reading.
 - **Problem:** Chatting against a dead server prints only a header. Listing models prints an empty line. The model commands exit zero when the server is down or a pull fails.
 
@@ -844,7 +844,7 @@ Done when: each command against a stopped server prints a clear message, and the
 
 ### 7.1 `nsoh learn` double-counts sessions already recorded live
 
-- **Where:** `nsoh/learn.py` (about lines 39 to 55); `nsoh/toolbook.py` (about lines 212 to 225); `nsoh/agent.py` (about lines 435 to 440 and 607).
+- **Where:** `nsoh/core/learn.py` (about lines 39 to 55); `nsoh/core/toolbook.py` (about lines 212 to 225); `nsoh/core/agent.py` (about lines 435 to 440 and 607).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** Live recording does not add the session to the ingested set, so a later learn pass counts every call and recipe again.
 
@@ -858,7 +858,7 @@ Done when: running the learn pass after a live turn leaves all counts unchanged.
 
 ### 7.2 A saved name correction hides a real symbol added later
 
-- **Where:** `nsoh/symbolbook.py` (about lines 87, 117 to 119 and 144 to 149).
+- **Where:** `nsoh/core/symbolbook.py` (about lines 87, 117 to 119 and 144 to 149).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** Saved corrections are consulted before the index. If a fuzzy correction was saved for a name and a symbol with that exact name is created later, the saved correction still wins.
 
@@ -872,7 +872,7 @@ Done when: the reviewer's scenario resolves to the new symbol.
 
 ### 7.3 A resumed session tells the model that discarded edits exist
 
-- **Where:** `nsoh/session.py` (about lines 217 to 222); `nsoh/repl.py` (about lines 190 to 193).
+- **Where:** `nsoh/core/session.py` (about lines 217 to 222); `nsoh/core/repl.py` (about lines 190 to 193).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** The session digest lists edits from earlier turns. On resume, the sandbox is rebuilt from the repository, so unapplied edits are gone, but the digest still presents them as done.
 
@@ -886,7 +886,7 @@ Done when: a resumed session's digest does not claim an edit that is not in the 
 
 ### 7.4 Session files are rewritten every step and ids can collide
 
-- **Where:** `nsoh/session.py` (about lines 44 to 54, 132 to 137 and 252 to 257); `nsoh/repl.py` (about line 184).
+- **Where:** `nsoh/core/session.py` (about lines 44 to 54, 132 to 137 and 252 to 257); `nsoh/core/repl.py` (about line 184).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** The whole session is rewritten on every step, so cost grows with the square of the step count. Outputs are also duplicated in the evidence store. Two sessions created in the same second get the same id and file. Every REPL exit saves an empty session.
 
@@ -902,7 +902,7 @@ Done when: 300 long steps save in roughly constant time each, and two sessions c
 
 ### 7.5 Shared state files are last-writer-wins across processes
 
-- **Where:** `nsoh/textio.py` (`write_json`, about line 322); `nsoh/workspace.py` (the shared database and book paths); `nsoh/index/store.py`.
+- **Where:** `nsoh/utilities/textio.py` (`write_json`, about line 322); `nsoh/core/workspace.py` (the shared database and book paths); `nsoh/index/store.py`.
 - **Evidence:** From reading.
 - **Problem:** Atomic writes use a fixed temporary name, so two writers can collide. Each process rewrites whole files from its in-memory copy. One index database is shared between the repository view and every sandbox view.
 
@@ -934,7 +934,7 @@ Done when: the reviewer's two cases leave the files with their original, consist
 
 ### 8.2 Files with mixed line endings are flattened
 
-- **Where:** `nsoh/textio.py` (about lines 194 to 203, 215 to 219 and 237).
+- **Where:** `nsoh/utilities/textio.py` (about lines 194 to 203, 215 to 219 and 237).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** On any write, a file with mixed endings is rewritten in its majority style, and a lone carriage return becomes a line break. This contradicts the byte-compatibility claim.
 
@@ -978,7 +978,7 @@ Done when: the reviewer's three cases are each either applied correctly or refus
 
 ### 8.5 New files get owner-only permissions and symlinks are replaced
 
-- **Where:** `nsoh/textio.py` (about lines 253 to 267); `update_nsoh.py` (about lines 2810 to 2823).
+- **Where:** `nsoh/utilities/textio.py` (about lines 253 to 267); `update_nsoh.py` (about lines 2810 to 2823).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** Atomic writes create new files through a temporary file, which is owner-only. A write to a symlink replaces the link with a regular file.
 
@@ -991,7 +991,7 @@ Done when: a new file has normal permissions and a symlink is still a symlink af
 
 ### 8.6 Changing a file's encoding leaves its old declaration
 
-- **Where:** `nsoh/textio.py` (about lines 221 to 226; the declaration handling, about lines 112 to 133; the trusted-codec list, about line 74).
+- **Where:** `nsoh/utilities/textio.py` (about lines 221 to 226; the declaration handling, about lines 112 to 133; the trusted-codec list, about line 74).
 - **Evidence:** Reproduced by the reviewer.
 - **Problem:** When a file with an encoding declaration is upgraded to UTF-8, the declaration stays, so Python and NSOH then misread it. A declaration naming an undefined codec raises an error despite the never-raises claim. A declaration naming an escape codec silently rewrites backslashes. The trusted prefix for Mac encodings never matches the normalised codec names.
 
@@ -1254,7 +1254,7 @@ Steps:
 3. Add a CI job with Bubblewrap installed for the integration test in item 3.1.
 4. Add newer Python versions to the test matrix.
 5. Widen the lint rule set gradually; start with unused imports and unused variables, which currently have a handful of hits.
-6. Add direct tests for modules that have none, starting with `nsoh/sensitive.py`, `nsoh/symbolbook.py` and `nsoh/cli.py`.
+6. Add direct tests for modules that have none, starting with `nsoh/utilities/sensitive.py`, `nsoh/core/symbolbook.py` and `nsoh/cli.py`.
 
 Done when: CI shows zero skipped kernel tests in the notebook job and a passing isolation test in the Bubblewrap job.
 
@@ -1279,10 +1279,10 @@ Done when: the README matches the code and the parent directory is no longer a r
 
 Each of these is a one-step change.
 
-1. `nsoh/apcm.py` about line 525 and `nsoh/verify/checks.py` about lines 80 to 81: the output contains a literal backslash followed by the letter n. Use a real newline. Also remove the stray bare decorator name near line 573 of `nsoh/apcm.py`.
-2. `nsoh/repl.py` about lines 221 and 605: a focus or attachment range starting at line zero attaches nothing. Clamp the start to one.
-3. `nsoh/repl.py` about lines 398 to 400: a step limit of zero or a non-number is silently ignored. Print a usage message.
-4. `nsoh/repl.py` about line 611: the model list stars every tag with the same base name. Compare the full tag.
+1. `nsoh/core/apcm.py` about line 525 and `nsoh/verify/checks.py` about lines 80 to 81: the output contains a literal backslash followed by the letter n. Use a real newline. Also remove the stray bare decorator name near line 573 of `nsoh/core/apcm.py`.
+2. `nsoh/core/repl.py` about lines 221 and 605: a focus or attachment range starting at line zero attaches nothing. Clamp the start to one.
+3. `nsoh/core/repl.py` about lines 398 to 400: a step limit of zero or a non-number is silently ignored. Print a usage message.
+4. `nsoh/core/repl.py` about line 611: the model list stars every tag with the same base name. Compare the full tag.
 5. `nsoh/index/spec.py` about lines 34 to 38: the specification check ignores inherited constructors and reports false errors. Resolve the constructor through the class hierarchy, and skip the check when it cannot be resolved.
 6. `nsoh/retrieval/structured.py` about lines 89 to 101: the tests expansion adds ids that are always discarded. Expand to test functions, or render test files as cards.
 7. `nsoh/patching/sandbox.py` about lines 134 to 136: a filename containing spaces is followed by a tab in the diff header, so the changed-range lookup misses and the whole file is linted. Strip the trailing tab.
@@ -1293,12 +1293,12 @@ Each of these is a one-step change.
 12. `nsoh/memory/ledger.py` about line 86: the recency term outweighs relevance once ids differ by more than a thousand, and facts are returned with zero overlap. Normalise recency and require some overlap.
 13. `nsoh/orchestrator/machine.py` about line 206: removals are allowed whenever the goal text contains the letters of remove or delete. Require an explicit flag or a whole-word match.
 14. `nsoh/profiles/chimera/contracts/param_accounting.py` about lines 12 and 17: the checks pass when the method they test has been deleted. Fail when the method is missing.
-15. `nsoh/ui.py` about line 437: the permission prompt shows a different rule name from the one stored. Show the stored rule.
-16. `nsoh/cli.py` about line 194 and `nsoh/ui.py` about line 124: the no-colour option also disables line editing, completion and the spinner. Separate colour from interactivity.
-17. `nsoh/telemetry.py` about line 66: a missing prompt token count becomes zero and understates usage. Treat it as unknown.
-18. `nsoh/agent.py` about line 625: the note about skipped batched calls is added after the step is saved, so it is lost. Add it before saving.
-19. `nsoh/prompting.py` about lines 125 to 126 and `nsoh/toolbook.py` about lines 198 to 201: learned examples are cut in the middle of their JSON and change the stable prompt prefix. Shorten the values, not the serialised text, and use fixed examples for mutating tools.
-20. `nsoh/input_broker.py`: on timeout only the direct child is killed. Start the child in its own process group and kill the group.
+15. `nsoh/core/ui.py` about line 437: the permission prompt shows a different rule name from the one stored. Show the stored rule.
+16. `nsoh/cli.py` about line 194 and `nsoh/core/ui.py` about line 124: the no-colour option also disables line editing, completion and the spinner. Separate colour from interactivity.
+17. `nsoh/utilities/telemetry.py` about line 66: a missing prompt token count becomes zero and understates usage. Treat it as unknown.
+18. `nsoh/core/agent.py` about line 625: the note about skipped batched calls is added after the step is saved, so it is lost. Add it before saving.
+19. `nsoh/core/prompting.py` about lines 125 to 126 and `nsoh/core/toolbook.py` about lines 198 to 201: learned examples are cut in the middle of their JSON and change the stable prompt prefix. Shorten the values, not the serialised text, and use fixed examples for mutating tools.
+20. `nsoh/core/input_broker.py`: on timeout only the direct child is killed. Start the child in its own process group and kill the group.
 21. `nsoh/tools/builtin.py` (`list_dir`, about lines 484 to 495): entries are made relative to an unresolved root while the base is resolved, which fails when the sandbox path contains a symlink. Resolve the root once and use it for both. Evidence for this one is from reading.
 22. `nsoh/tools/builtin.py` (`execute_language`): files created by an executed program are left uncommitted in the sandbox. Reset or adopt them after the run, as the shell tool does.
 23. `nsoh/tools/builtin.py` (`grep`): a model-supplied pattern can take unbounded time. Add a per-file time limit or a pattern-length cap.

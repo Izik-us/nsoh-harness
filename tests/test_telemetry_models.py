@@ -6,9 +6,9 @@ from urllib.error import HTTPError
 
 import pytest
 
+from nsoh.core.models import ModelManager
 from nsoh.llm.client import OllamaLLM
-from nsoh.models import ModelManager
-from nsoh.telemetry import CallStats, Telemetry, context_window, model_state
+from nsoh.utilities.telemetry import CallStats, Telemetry, context_window, model_state
 
 STATS = {"prompt_eval_count": 1000, "eval_count": 200, "load_duration": int(5e8), "prompt_eval_duration": int(1e9),
          "eval_duration": int(4e9), "total_duration": int(5.5e9)}

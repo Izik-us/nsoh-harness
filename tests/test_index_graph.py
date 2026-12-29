@@ -1,6 +1,6 @@
 from nsoh.index.graph import CodeGraph
-from nsoh.index.store import Index
 from nsoh.index.repomap import render_repo_map
+from nsoh.index.store import Index
 
 
 def build(toy):

@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from nsoh.isolation import dummy_capability, wrap_command
+from nsoh.utilities.isolation import dummy_capability, wrap_command
 
 
 @pytest.mark.skipif(os.name != "nt", reason="dummy backend is a Windows test fixture")

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ..core.apcm import window_source
 from ..index.graph import CodeGraph
 from ..index.repomap import render_repo_map
-from ..apcm import window_source
-from ..config import map_limit, pack_limit
-from ..util import est_tokens
+from ..utilities.config import map_limit, pack_limit
+from ..utilities.util import est_tokens
 
 
 def _whole(items: list[str], budget_chars: int, sep: str = "\n", what: str = "item") -> str:

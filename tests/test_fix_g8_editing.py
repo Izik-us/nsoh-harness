@@ -11,15 +11,24 @@ from types import SimpleNamespace
 
 import pytest
 
-from nsoh import textio
 from nsoh.adapters import notebook as nbmod
 from nsoh.adapters.notebook import (
-    _notebook_input_bootstrap, execute_notebook, insert_notebook_cell, render_notebook,
+    _notebook_input_bootstrap,
+    execute_notebook,
+    insert_notebook_cell,
+    render_notebook,
     replace_cell,
 )
 from nsoh.patching import edits as edits_mod
 from nsoh.patching.edits import Edit, EditError, apply_edits
-from nsoh.textio import TextFile, decode_bytes, read_file, write_file, write_text
+from nsoh.utilities import textio
+from nsoh.utilities.textio import (
+    TextFile,
+    decode_bytes,
+    read_file,
+    write_file,
+    write_text,
+)
 
 
 # ------------------------------------------------------------------------------------------------ 8.1
@@ -429,13 +438,13 @@ def test_list_dir_works_when_the_sandbox_path_contains_a_symlink(tmp_path):
 
 # --------------------------------------------------------------------------- 8.4 step 4: fuzzy match is reported
 def test_fuzzy_match_is_reported_in_the_edit_tool_result(toy):
-    from nsoh.config import HarnessConfig
+    from nsoh.core.workspace import Workspace
     from nsoh.llm.client import ScriptedLLM
     from nsoh.memory.manager import MemoryManager
-    from nsoh.permissions import Permissions
     from nsoh.tools.builtin import edit
     from nsoh.tools.registry import ToolContext
-    from nsoh.workspace import Workspace
+    from nsoh.utilities.config import HarnessConfig
+    from nsoh.utilities.permissions import Permissions
 
     ws = Workspace(HarnessConfig.load(toy), ScriptedLLM([]))
     try:

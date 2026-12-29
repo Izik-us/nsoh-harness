@@ -11,8 +11,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..pysafe import parse_python
-from ..textio import read_text
+from ..utilities.pysafe import parse_python
+from ..utilities.textio import read_text
 from .graph import CodeGraph
 
 

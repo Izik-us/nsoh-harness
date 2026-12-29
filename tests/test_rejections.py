@@ -4,16 +4,22 @@ import subprocess
 import sys
 import types
 
-from nsoh import shell as shell_module
-from nsoh.config import HarnessConfig
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
-from nsoh.permissions import Permissions
-from nsoh.rejections import RejectionLog, footer, gone_note, key_reason, signature
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
+from nsoh.utilities import shell as shell_module
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
+from nsoh.utilities.rejections import (
+    RejectionLog,
+    footer,
+    gone_note,
+    key_reason,
+    signature,
+)
 from nsoh.verify.base import Verdict
-from nsoh.workspace import Workspace
 
 PYTEST_OUT = """\
 >           assert status[f"PHS-{n:02d}"] == "DONE", f"..."

@@ -1,11 +1,11 @@
 """A large repository must not put its whole symbol list into every agent prompt."""
-from nsoh.agent import AgentLoop
-from nsoh.config import HarnessConfig
+from nsoh.core.agent import AgentLoop
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
 from nsoh.tools.builtin import default_registry
-from nsoh.util import est_tokens
-from nsoh.workspace import Workspace
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.util import est_tokens
 
 
 def _prompts(toy, script, rag=False):

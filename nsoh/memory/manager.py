@@ -3,7 +3,7 @@ The ledger is project-scoped and persisted (.nsoh/ledger.json), so what was lear
 is available to the next — until the files it was learned from change."""
 from __future__ import annotations
 
-from ..util import clip
+from ..utilities.util import clip
 from .episodic import Episodic
 from .ledger import FactLedger
 from .semantic import SemanticMemory

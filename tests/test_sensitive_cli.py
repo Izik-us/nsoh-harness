@@ -3,7 +3,7 @@ import pytest
 
 from nsoh import __version__
 from nsoh.cli import main
-from nsoh.sensitive import is_sensitive_path
+from nsoh.utilities.sensitive import is_sensitive_path
 
 
 @pytest.mark.parametrize("path", [

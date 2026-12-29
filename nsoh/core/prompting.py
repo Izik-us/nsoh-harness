@@ -21,9 +21,9 @@ import os
 import platform
 import shutil
 
-from .reasoning.got import GRAPH_SCHEMA
+from ..reasoning.got import GRAPH_SCHEMA
+from ..utilities.util import est_tokens
 from .toolbook import EXAMPLES, short_args
-from .util import est_tokens
 
 CONTRACT = """You are NSOH-Agent, a coding agent in a Symbolic Orchestration Harness. You work on ONE repository, only through the typed tools below.
 

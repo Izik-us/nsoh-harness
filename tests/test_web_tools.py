@@ -1,9 +1,9 @@
 from types import SimpleNamespace
 from typing import ClassVar
 
-from nsoh.config import HarnessConfig
-from nsoh.permissions import Permissions
 from nsoh.tools.registry import Registry, ToolContext
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
 from nsoh.web.net import Fetched
 from nsoh.web.policy import set_web_access_enabled
 from nsoh.web.tools import WEB_FETCH_TOOL, WEB_SEARCH_TOOL
@@ -718,7 +718,7 @@ def test_default_registry_and_mcp_respect_web_tool_exposure(tmp_path):
 
 
 def test_toolbook_has_web_url_aliases_and_examples():
-    from nsoh.toolbook import ALIASES, EXAMPLES, ToolBook
+    from nsoh.core.toolbook import ALIASES, EXAMPLES, ToolBook
     from nsoh.tools.builtin import default_registry
     from nsoh.web.tools import WEB_TOOLS
 
@@ -736,8 +736,8 @@ def test_toolbook_has_web_url_aliases_and_examples():
 
 
 def test_web_tools_render_in_orient_phase_and_fit_prompt_budget():
-    from nsoh.prompting import build_system, est_tokens, render_tools
-    from nsoh.toolbook import ToolBook
+    from nsoh.core.prompting import build_system, est_tokens, render_tools
+    from nsoh.core.toolbook import ToolBook
     from nsoh.tools.builtin import default_registry
     from nsoh.web.tools import WEB_TOOLS
 
@@ -757,11 +757,11 @@ def test_web_tools_render_in_orient_phase_and_fit_prompt_budget():
 def test_scripted_agent_calls_web_search_then_web_fetch(tmp_path, monkeypatch):
     import json
 
-    from nsoh.agent import AgentLoop, MemoryManager, Session
-    from nsoh.permissions import Permissions
+    from nsoh.core.agent import AgentLoop, MemoryManager, Session
+    from nsoh.core.workspace import Workspace
     from nsoh.tools.builtin import default_registry
+    from nsoh.utilities.permissions import Permissions
     from nsoh.web import tools
-    from nsoh.workspace import Workspace
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "user-config"))
     cfg = HarnessConfig.load(tmp_path / "repo")

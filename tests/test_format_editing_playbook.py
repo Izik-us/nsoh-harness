@@ -1,4 +1,4 @@
-from nsoh.prompting import CONTRACT, FORMAT_PLAYBOOK
+from nsoh.core.prompting import CONTRACT, FORMAT_PLAYBOOK
 
 
 def test_system_prompt_contains_explicit_notebook_editing_contract():

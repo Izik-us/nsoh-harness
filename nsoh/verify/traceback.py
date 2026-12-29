@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from ..memory.episodic import error_sig  # re-export convenience
-from ..util import clip
+from ..utilities.util import clip
 
 __all__ = ["compress_output", "error_sig", "failed_ids"]
 

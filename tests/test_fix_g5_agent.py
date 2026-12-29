@@ -12,23 +12,23 @@ from pathlib import Path
 
 import pytest
 
-from nsoh import apcm
-from nsoh.agent import AgentLoop
-from nsoh.apcm import Sufficiency, classify_task, shown_source_lines
-from nsoh.config import HarnessConfig, map_limit, pack_limit, reply_limit
+from nsoh.core import apcm
+from nsoh.core.agent import AgentLoop
+from nsoh.core.apcm import Sufficiency, classify_task, shown_source_lines
+from nsoh.core.models import ModelManager
+from nsoh.core.prompting import build_system, render_tools, tool_schema
+from nsoh.core.repl import Repl
+from nsoh.core.toolbook import EXAMPLES, ToolBook
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import LLMResult, OllamaLLM, ScriptedLLM, validate
 from nsoh.memory.manager import MemoryManager
-from nsoh.models import ModelManager
-from nsoh.permissions import Permissions
-from nsoh.prompting import build_system, render_tools, tool_schema
-from nsoh.repl import Repl
 from nsoh.retrieval.packer import Packer, _whole
-from nsoh.telemetry import CallStats, Telemetry, fmt_k, from_ollama
-from nsoh.toolbook import EXAMPLES, ToolBook
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
-from nsoh.util import est_tokens
-from nsoh.workspace import Workspace
+from nsoh.utilities.config import HarnessConfig, map_limit, pack_limit, reply_limit
+from nsoh.utilities.permissions import Permissions
+from nsoh.utilities.telemetry import CallStats, Telemetry, fmt_k, from_ollama
+from nsoh.utilities.util import est_tokens
 
 FIX = {"title": "fix add", "edits": [{"file": "pkg/core.py", "search": "    return a - b", "replace": "    return a + b"}]}
 

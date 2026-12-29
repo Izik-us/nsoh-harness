@@ -3,8 +3,8 @@ import shutil
 
 import pytest
 
-from nsoh.config import HarnessConfig
 from nsoh.patching.sandbox import Sandbox, SandboxError
+from nsoh.utilities.config import HarnessConfig
 
 
 def test_custom_state_dir_is_not_copied_recursively(toy):

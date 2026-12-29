@@ -4,14 +4,13 @@
     python scripts/eval_symbol_ids.py --repo . --model <your model> --n 40
 """
 import argparse
-import json
 import random
 import tempfile
 from pathlib import Path
 
+from nsoh.core.symbolbook import SymbolBook
 from nsoh.index.store import Index
 from nsoh.llm.client import OllamaLLM
-from nsoh.symbolbook import SymbolBook
 
 
 def main():

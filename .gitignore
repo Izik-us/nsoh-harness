@@ -65,3 +65,7 @@ Desktop.ini
 # Leftovers from the removed update_nsoh.py script
 *.v0.4.new
 .nsoh-backup-*/
+
+# local build artifacts
+/tui/tui
+/tui/nsoh-tui

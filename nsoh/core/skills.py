@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 import time
 
-from .textio import read_json, write_json
-from .util import split_ident
+from ..utilities.textio import read_json, write_json
+from ..utilities.util import split_ident
 
 SHAPES = {"symbol": "<symbol>", "focus": "<symbol>", "path": "<path>", "query": "<keywords>", "pattern": "<regex>", "paths": "<tests>",
           "code": "<python>", "command": "<cmd>", "edits": "<edits>", "content": "<text>", "question": "<q>", "note": "<note>"}

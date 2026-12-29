@@ -1,11 +1,10 @@
 import pytest
-
 from conftest import GOOD_EDIT, SYNTAX_EDIT, WRONG_EDIT
 
-from nsoh.config import HarnessConfig
 from nsoh.llm.client import ScriptedLLM
 from nsoh.orchestrator.machine import Orchestrator
 from nsoh.orchestrator.state import Phase, Subtask
+from nsoh.utilities.config import HarnessConfig
 
 ST = Subtask("t1", "fix add", "Fix add() so it returns the sum of a and b", symbols=["pkg/core.py::add"])
 

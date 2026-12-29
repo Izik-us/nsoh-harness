@@ -8,9 +8,9 @@ import stat
 from pathlib import Path
 
 from ..index.store import SKIP_DIRS
-from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
-from ..textio import normalize_newlines, read_file, read_text, write_patch
-from ..util import run, run_split
+from ..utilities.sensitive import DEFAULT_SENSITIVE_EXCLUDES, is_sensitive_path
+from ..utilities.textio import normalize_newlines, read_file, read_text, write_patch
+from ..utilities.util import run, run_split
 
 MAX_COPY_BYTES = 3_000_000
 

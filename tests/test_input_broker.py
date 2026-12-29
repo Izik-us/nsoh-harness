@@ -1,5 +1,5 @@
 
-from nsoh.input_broker import run_interactive_python
+from nsoh.core.input_broker import run_interactive_python
 
 
 def test_input_request_resumes_same_process(tmp_path):

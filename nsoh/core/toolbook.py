@@ -18,7 +18,7 @@ import re
 import time
 from pathlib import Path, PureWindowsPath
 
-from .textio import file_lock, read_json, write_json
+from ..utilities.textio import file_lock, read_json, write_json
 
 ALIASES = {
     "symbol": ["symbol_name", "name", "function", "func", "qualname", "symbol_id", "id", "fn", "method", "class", "target", "ref",

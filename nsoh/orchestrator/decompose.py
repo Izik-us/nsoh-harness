@@ -1,10 +1,9 @@
 """Neuro-symbolic task decomposition: the model proposes, the index grounds (or rejects) every reference."""
 from __future__ import annotations
 
-
+from ..core.schemas import DECOMPOSE_SCHEMA
 from ..index.repomap import render_repo_map
 from ..llm.client import validate
-from ..schemas import DECOMPOSE_SCHEMA
 from .prompts import decompose_messages
 from .state import Subtask
 

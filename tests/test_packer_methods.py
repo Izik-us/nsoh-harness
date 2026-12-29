@@ -1,8 +1,8 @@
-from nsoh.config import HarnessConfig
 from nsoh.index.graph import CodeGraph
 from nsoh.index.store import Index
 from nsoh.memory.constitution import Constitution
 from nsoh.retrieval.packer import Packer
+from nsoh.utilities.config import HarnessConfig
 
 
 def test_method_target_gets_class_context(toy):

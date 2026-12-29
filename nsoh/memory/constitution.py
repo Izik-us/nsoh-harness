@@ -4,8 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..sensitive import DEFAULT_SENSITIVE_EXCLUDES
-from ..textio import JSONFileError, read_json_strict, write_json
+from ..utilities.sensitive import DEFAULT_SENSITIVE_EXCLUDES
+from ..utilities.textio import JSONFileError, read_json_strict, write_json
 
 
 @dataclass

@@ -102,12 +102,12 @@ def _detector(data: bytes) -> str | None:
         return None
     guess = None
     try:
-        from charset_normalizer import from_bytes          # type: ignore
+        from charset_normalizer import from_bytes  # type: ignore
         best = from_bytes(data[:200_000]).best()
         guess = _norm(best.encoding) if best else None
     except Exception:
         try:
-            import chardet                                   # type: ignore
+            import chardet  # type: ignore
             d = chardet.detect(data[:200_000])
             guess = _norm(d.get("encoding")) if d and (d.get("confidence") or 0) >= 0.7 else None
         except Exception:

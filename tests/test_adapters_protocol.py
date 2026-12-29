@@ -2,25 +2,32 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from nsoh.index.store import Index
-from nsoh.adapters.polyglot import (
-    CAdapter, CppAdapter, JavaScriptAdapter, MatlabAdapter, TypeScriptAdapter,
-)
-
+import nsoh.tools.builtin as builtin_tools
 from nsoh.adapters.notebook import (
-    build_notebook, execute_notebook, insert_notebook_cell, parse_notebook,
-    render_notebook, replace_cell,
+    build_notebook,
+    execute_notebook,
+    insert_notebook_cell,
+    parse_notebook,
+    render_notebook,
+    replace_cell,
+)
+from nsoh.adapters.polyglot import (
+    CAdapter,
+    CppAdapter,
+    JavaScriptAdapter,
+    MatlabAdapter,
+    TypeScriptAdapter,
 )
 from nsoh.adapters.registry import default_adapters, detect_adapter
-from nsoh.reasoning.got import ThoughtGraph
-from nsoh.tools.registry import ToolContext, ToolResult
-import nsoh.tools.builtin as builtin_tools
-from nsoh.tools.builtin import default_registry
-from nsoh.session import Session
-from nsoh.config import HarnessConfig
+from nsoh.core.session import Session
+from nsoh.core.workspace import Workspace
+from nsoh.index.store import Index
 from nsoh.llm.client import ScriptedLLM
-from nsoh.permissions import Permissions
-from nsoh.workspace import Workspace
+from nsoh.reasoning.got import ThoughtGraph
+from nsoh.tools.builtin import default_registry
+from nsoh.tools.registry import ToolContext, ToolResult
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
 
 
 def test_python_adapter_detects_and_extracts_symbols(tmp_path):
@@ -205,7 +212,7 @@ def test_notebook_adapter_reports_kernel_capability():
 
 
 def test_isolation_status_is_explicit(monkeypatch):
-    from nsoh.isolation import capability
+    from nsoh.utilities.isolation import capability
     cap = capability()
     assert cap.mode in {"job-object", "bwrap", "firejail", "sandbox-exec", "policy-only"}
     assert isinstance(cap.available, bool)
@@ -991,7 +998,7 @@ def test_python_eval_adopts_successful_file_changes_and_rolls_back_failed_execut
         ctx = ToolContext(ws, None, cfg, perms=Permissions(None, mode="auto"))
         registry = default_registry()
 
-        from nsoh.input_broker import InteractiveResult
+        from nsoh.core.input_broker import InteractiveResult
 
         def successful_run(_code, cwd, **_kwargs):
             (Path(cwd) / "from_python.txt").write_text("created", encoding="utf-8")

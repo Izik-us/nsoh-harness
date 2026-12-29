@@ -11,24 +11,26 @@ import sys
 import tempfile
 from pathlib import Path
 
+from ..core.apcm import shown_source_lines
+from ..core.input_broker import InputBroker, run_interactive_python
 from ..index.repomap import render_repo_map
 from ..index.spec import check_readme
 from ..index.store import SKIP_DIRS
-from ..patching.edits import Edit, EditError, apply_edits
-from ..shell import run_shell
-from ..textio import read_file as read_tf, read_text
-from ..permissions import is_readonly
-from ..sensitive import is_sensitive_path
-from ..isolation import capability
-from ..input_broker import InputBroker, run_interactive_python
-from ..util import run
-from ..apcm import shown_source_lines
-from ..cmdhints import command_hint
-from ..rejections import gone_note
-from ..verify.traceback import compress_output
+from ..patching.edits import Edit
+from ..utilities.cmdhints import command_hint
+from ..utilities.isolation import capability
+from ..utilities.permissions import is_readonly
+from ..utilities.rejections import gone_note
+from ..utilities.sensitive import is_sensitive_path
+from ..utilities.shell import run_shell
+from ..utilities.textio import read_file as read_tf
+from ..utilities.textio import read_text
+from ..utilities.util import run
 from ..verify.checks import passed_count
+from ..verify.traceback import compress_output
 from ..web.tools import WEB_TOOLS
-from .registry import Registry, Tool, ToolContext, ToolResult, page_bounds as _page_bounds, recall_page_chars
+from .registry import Registry, Tool, ToolContext, ToolResult, recall_page_chars
+from .registry import page_bounds as _page_bounds
 
 TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
 
@@ -143,26 +145,6 @@ def list_symbols(a, ctx):
     return ToolResult(True, f"{len(ids)} of {total} valid symbol ids:\n" + "\n".join(ids) + more)
 
 
-FOCUS_LINES = 150   # a wider read of a file holding a symbol the task names returns that symbol instead
-
-
-def _named_only(ctx, rel, lines):
-    """The source of the functions/classes the task names in this file, or None to read the file as asked."""
-    hits = [s for s in ctx.ws.book.named_in(ctx.task) if s.file == rel] if ctx.task else []
-    if not hits or sum(s.end_lineno - s.lineno + 1 for s in hits) > FOCUS_LINES:
-        return None
-    out = [f"# {rel} has {len(lines)} lines. Showing only what the task names. For other lines, call read_file "
-           f"with start and end at most {FOCUS_LINES} lines apart."]
-    for s in hits:
-        out.append(f"## {s.id} lines {s.lineno}-{s.end_lineno}")
-        out += [f"{i:>5}  {lines[i - 1]}" for i in range(s.lineno, s.end_lineno + 1)]
-        callers = sorted(c for c in ctx.ws.graph.inn.get(s.id, ()) if not c.endswith("::<module>"))[:5]
-        if callers:
-            out.append("called by: " + ", ".join(callers))
-    spans = [(rel, s.lineno, s.end_lineno) for s in hits]
-    return ToolResult(True, "\n".join(out), [(f"read {s.id}", [rel]) for s in hits], reads=spans)
-
-
 def read_file(a, ctx):
     try:
         rel, p = _workspace_path(ctx.ws.sb.path, a["path"])
@@ -177,10 +159,6 @@ def read_file(a, ctx):
     lines = read_text(p).split("\n")
     start = max(1, int(a.get("start", 1)))
     end = min(len(lines), int(a.get("end", start + 599)), start + 1999)
-    if p.suffix == ".py" and end - start + 1 > FOCUS_LINES:
-        focused = _named_only(ctx, rel, lines)
-        if focused:
-            return focused
     body = "\n".join(f"{i:>5}  {lines[i - 1]}" for i in range(start, end + 1))
     return ToolResult(True, f"# {a['path']} lines {start}-{end} of {len(lines)}\n{body}", [(f"read {a['path']}:{start}-{end}", [a["path"]])],
                       reads=[(rel, start, end)])
@@ -544,40 +522,7 @@ def edit(a, ctx):
     except (KeyError, TypeError) as e:
         return ToolResult(False, f"each edit needs file/search/replace ({e})")
     title = str(a.get("title", "agent edit"))[:80]
-    try:
-        edits, drafted = _onto_drafts(ctx.ws, edits)
-    except EditError as exc:
-        return ToolResult(False, f"REJECTED: {exc}\nThe draft is unchanged.", mutated=False)
-    return _keep_drafts(ctx.ws, _edit_result(ctx.ws.try_edits(edits, title=title), title), drafted)
-
-
-def _onto_drafts(ws, edits):
-    """Apply edits aimed at a rejected new file to its kept draft. Returns (edits to verify, {path: new content})."""
-    mine = [e for e in edits if e.file in ws.drafts and not (ws.sb.path / e.file).exists()]
-    if not mine:
-        return edits, {}
-    drafted = {}
-    with tempfile.TemporaryDirectory() as tmp:
-        for rel in dict.fromkeys(e.file for e in mine):
-            target = Path(tmp) / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(ws.drafts[rel], encoding="utf-8")
-            apply_edits(Path(tmp), [e for e in mine if e.file == rel])
-            drafted[rel] = target.read_text(encoding="utf-8")
-    rest = [e for e in edits if e not in mine]
-    return rest + [Edit(rel, "", text, require_absent=True) for rel, text in drafted.items()], drafted
-
-
-def _keep_drafts(ws, result, drafted):
-    for rel, text in drafted.items():
-        if result.ok:
-            ws.drafts.pop(rel, None)
-            continue
-        ws.drafts[rel] = text
-        result.output += (f"\nDRAFT KEPT for {rel}. Do NOT send the whole file again. Call edit with small "
-                          "search/replace blocks that change only the lines named above; search text is copied from "
-                          "your draft.")
-    return result
+    return _edit_result(ctx.ws.try_edits(edits, title=title), title)
 
 
 def write_file(a, ctx):
@@ -601,8 +546,7 @@ def write_file(a, ctx):
     ed = Edit(rel, "", content, require_absent=True) if old is None else \
         Edit(rel, "", content, expected=old, replace_file=True)
     title = str(a.get("title", f"write {rel}"))[:80]
-    result = _edit_result(ctx.ws.try_edits([ed], title=title), title)
-    return _keep_drafts(ctx.ws, result, {rel: content} if old is None else {})
+    return _edit_result(ctx.ws.try_edits([ed], title=title), title)
 
 
 def list_dir(a, ctx):

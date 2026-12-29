@@ -1,8 +1,8 @@
 import shlex
 import sys
 
-from nsoh.input_broker import InputBroker, run_interactive_python
-from nsoh.shell import run_shell
+from nsoh.core.input_broker import InputBroker, run_interactive_python
+from nsoh.utilities.shell import run_shell
 
 
 def test_shared_broker_uses_agent_only_for_unambiguous_answers():

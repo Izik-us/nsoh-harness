@@ -88,5 +88,32 @@ def score(verdicts: list[Verdict], total: int) -> float:
     return sum(1 for v in verdicts if v.status == "PASSED") / total
 
 
+def verification_confidence(verdicts: list[Verdict], total: int, *, failure_kind: str = "", same_error_twice: bool = False,
+                            agreement: float = 1.0, overflow: bool = False) -> float:
+    """0..1 confidence in the current fix direction from verification signals (not model self-confidence)."""
+    if not verdicts:
+        return 0.0
+    base = score(verdicts, total)
+    # environment failures say nothing about model understanding; keep confidence low but distinct.
+    if any(v.status in ("NOT RUN", "ERROR") and v.blocking for v in verdicts) and failure_kind != "coverage":
+        return round(min(base, 0.2), 3)
+    conf = base
+    if failure_kind in ("parse", "noop", "duplicate"):
+        conf = min(conf, 0.25)
+    elif failure_kind in ("apply", "syntax", "scope"):
+        conf = min(conf, 0.35)
+    elif failure_kind in ("lint", "graph", "tests", "contracts"):
+        conf = min(conf, 0.6)
+    if same_error_twice:
+        conf -= 0.15
+    if agreement < 0.5:
+        conf -= (0.5 - agreement) * 0.3
+    if overflow:
+        conf -= 0.1
+    if any(v.name in ("tests", "contracts") and v.status == "PASSED" for v in verdicts):
+        conf += 0.15
+    return round(max(0.0, min(1.0, conf)), 3)
+
+
 def all_blocking_ok(verdicts: list[Verdict]) -> bool:
     return bool(verdicts) and all(not v.blocking or v.status == "PASSED" for v in verdicts)

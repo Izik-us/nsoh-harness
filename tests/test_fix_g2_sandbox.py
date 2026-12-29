@@ -11,7 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from nsoh.config import HarnessConfig
+from nsoh.core.repl import Repl
+from nsoh.core.session import Session
+from nsoh.core.ui import Ui
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM
 from nsoh.mcp_server import McpServer
 from nsoh.memory.manager import MemoryManager
@@ -19,16 +22,13 @@ from nsoh.patches import PatchStore
 from nsoh.patching import sandbox as sandbox_mod
 from nsoh.patching.edits import Edit
 from nsoh.patching.sandbox import Sandbox, apply_patch_to_repo, sweep_stale_sandboxes
-from nsoh.permissions import Permissions
-from nsoh.repl import Repl
 from nsoh.rpc import RpcServer
-from nsoh.session import Session
-from nsoh.telemetry import Telemetry
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
-from nsoh.ui import Ui
-from nsoh.util import run
-from nsoh.workspace import Workspace
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
+from nsoh.utilities.telemetry import Telemetry
+from nsoh.utilities.util import run
 
 FIX = [Edit("pkg/core.py", "    return a - b", "    return a + b")]
 

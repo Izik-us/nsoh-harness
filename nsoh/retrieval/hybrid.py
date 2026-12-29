@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from ..index.store import Index
-from ..util import split_ident
+from ..utilities.util import split_ident
 from .bm25 import BM25
 
 STOP = set("the a an and or of to in for on with by is are be that this it as at from into new add make fix update "

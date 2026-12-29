@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict, deque
 
-from ..textio import read_text
+from ..utilities.textio import read_text
 from .store import Index
 
 try:

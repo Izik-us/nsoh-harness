@@ -1,5 +1,5 @@
 """CHIMERA contract: package imports cleanly and public API names resolve (side-effect-free import)."""
-from nsoh.contracts import fail, require
+from nsoh.utilities.contracts import fail, require
 
 require("torch")
 try:

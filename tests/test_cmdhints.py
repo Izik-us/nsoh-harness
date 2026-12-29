@@ -2,14 +2,14 @@ import sys
 
 import pytest
 
-from nsoh.cmdhints import command_hint, is_pytest_command
-from nsoh.config import HarnessConfig
+from nsoh.core.workspace import Workspace
 from nsoh.llm.client import ScriptedLLM
 from nsoh.memory.manager import MemoryManager
-from nsoh.permissions import Permissions
 from nsoh.tools.builtin import default_registry
 from nsoh.tools.registry import ToolContext
-from nsoh.workspace import Workspace
+from nsoh.utilities.cmdhints import command_hint, is_pytest_command
+from nsoh.utilities.config import HarnessConfig
+from nsoh.utilities.permissions import Permissions
 
 DURATIONS_ERR = ("ERROR: usage: pytest [options] [file_or_dir] [file_or_dir] [...]\n"
                  "pytest: error: argument --durations: expected one argument\n")

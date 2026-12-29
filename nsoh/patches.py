@@ -12,9 +12,13 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .patching.sandbox import adapt_patch_line_endings, apply_patch_to_repo, git_apply_env
-from .textio import read_json, read_patch, write_json, write_patch, write_text
-from .util import run_split, sha1
+from .patching.sandbox import (
+    adapt_patch_line_endings,
+    apply_patch_to_repo,
+    git_apply_env,
+)
+from .utilities.textio import read_json, read_patch, write_json, write_patch, write_text
+from .utilities.util import run_split, sha1
 
 
 @dataclass

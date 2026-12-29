@@ -2,9 +2,9 @@ import io
 
 import pytest
 
-from nsoh.config import HarnessConfig, JSONFileError
-from nsoh.permissions import Permissions
-from nsoh.ui import Ui
+from nsoh.core.ui import Ui
+from nsoh.utilities.config import HarnessConfig, JSONFileError
+from nsoh.utilities.permissions import Permissions
 from nsoh.web.policy import (
     WEB_OFF_MESSAGE,
     set_web_access_enabled,
