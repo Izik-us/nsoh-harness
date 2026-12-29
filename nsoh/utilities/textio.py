@@ -28,8 +28,28 @@ import re
 import stat
 import sys
 import tempfile
+import threading
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
+
+# Windows can transiently reject concurrent ReplaceFile/MoveFile operations on the same target.
+# Keep one short-lived in-process lock per normalized destination; weak values avoid an unbounded
+# registry as NSOH writes state files across many workspaces.
+_REPLACE_LOCKS: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()
+_REPLACE_LOCKS_GUARD = threading.Lock()
+
+
+def _path_replace_lock(path: Path) -> threading.Lock:
+    key = os.path.normcase(os.path.abspath(os.fspath(path)))
+    with _REPLACE_LOCKS_GUARD:
+        lock = _REPLACE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _REPLACE_LOCKS[key] = lock
+        return lock
+
+
 
 __all__ = ["decode_exact", "encode_exact", "write_patch", "read_patch", "TextFile", "decode_bytes", "decode_line", "read_file", "read_text", "write_text", "write_file", "scrub",
            "detect_newline", "setup_stdio", "child_env", "SafeOut", "safe_print", "can_encode", "ASCII_FALLBACK",
@@ -354,19 +374,23 @@ def write_bytes_atomic(path, data: bytes, mode: int | None = None) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(tmp, mode)
-        if os.name == "nt":
-            import time
-            deadline = time.monotonic() + 1
-            while True:
-                try:
-                    os.replace(tmp, p)
-                    break
-                except PermissionError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.005)
-        else:
-            os.replace(tmp, p)
+        # Serialize replacement of one destination within this process. Unique temporary
+        # files prevent temp-name collisions, but Windows can still return ERROR_ACCESS_DENIED
+        # when multiple threads concurrently replace the same destination.
+        with _path_replace_lock(p):
+            if os.name == "nt":
+                import time
+                deadline = time.monotonic() + 1
+                while True:
+                    try:
+                        os.replace(tmp, p)
+                        break
+                    except PermissionError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.005)
+            else:
+                os.replace(tmp, p)
     except BaseException:
         try:
             os.unlink(tmp)
