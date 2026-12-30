@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .notebook import NotebookAdapter
+from .lua import LuaAdapter\nfrom .notebook import NotebookAdapter
 from .polyglot import (
     CAdapter,
     CppAdapter,
@@ -16,7 +16,7 @@ from .python_adapter import PythonAdapter
 
 def default_adapters():
     return [PythonAdapter(), NotebookAdapter(), JavaScriptAdapter(), TypeScriptAdapter(),
-            CAdapter(), CppAdapter(), MatlabAdapter()]
+            CAdapter(), CppAdapter(), MatlabAdapter(), LuaAdapter()]
 
 
 def detect_adapter(path: str | Path, adapters=None):
