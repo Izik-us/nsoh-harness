@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from nsoh.adapters.lua import LuaAdapter
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.index.store import Index
