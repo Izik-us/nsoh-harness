@@ -1,6 +1,7 @@
 """Lua language adapter using the shared NSOH adapter contract."""
 from __future__ import annotations
 
+import bisect
 import re
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 
 def _mask_lua(text: str) -> str:
-    """Blank Lua comments and quoted/long-bracket strings without changing offsets."""
+    """Blank Lua comments and strings while preserving offsets and line numbers."""
     chars = list(text)
     n = len(text)
     i = 0
@@ -22,8 +23,7 @@ def _mask_lua(text: str) -> str:
 
     while i < n:
         if text.startswith("--", i):
-            # A long comment starts with --[=[ and ends with ]=].
-            match = re.match(r"--\\[(=*)\\[", text[i:])
+            match = re.match(r"--\[(=*)\[", text[i:])
             if match:
                 close = "]" + match.group(1) + "]"
                 end_at = text.find(close, i + match.end())
@@ -48,7 +48,7 @@ def _mask_lua(text: str) -> str:
             blank(start, i)
             continue
         if text[i] == "[":
-            match = re.match(r"\\[(=*)\\[", text[i:])
+            match = re.match(r"\[(=*)\[", text[i:])
             if match:
                 close = "]" + match.group(1) + "]"
                 end_at = text.find(close, i + match.end())
@@ -68,16 +68,16 @@ class LuaAdapter(LanguageAdapter):
 
     _FUNCTIONS = (
         re.compile(
-            r"(?m)^[ \\t]*(?:local[ \\t]+)?function[ \\t]+"
-            r"(?P<name>[A-Za-z_]\\w*(?:[.:][A-Za-z_]\\w*)*)[ \\t]*\\("
+            r"(?m)^[ \t]*(?:local[ \t]+)?function[ \t]+"
+            r"(?P<name>[A-Za-z_]\w*(?:[.:][A-Za-z_]\w*)*)[ \t]*\("
         ),
         re.compile(
-            r"(?m)^[ \\t]*local[ \\t]+(?P<name>[A-Za-z_]\\w*)[ \\t]*="
-            r"[ \\t]*function[ \\t]*\\("
+            r"(?m)^[ \t]*local[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]*="
+            r"[ \t]*function[ \t]*\("
         ),
         re.compile(
-            r"(?m)^[ \\t]*(?P<name>[A-Za-z_]\\w*(?:[.:][A-Za-z_]\\w*)*)[ \\t]*="
-            r"[ \\t]*function[ \\t]*\\("
+            r"(?m)^[ \t]*(?P<name>[A-Za-z_]\w*(?:[.:][A-Za-z_]\w*)*)[ \t]*="
+            r"[ \t]*function[ \t]*\("
         ),
     )
 
@@ -94,7 +94,6 @@ class LuaAdapter(LanguageAdapter):
         line_starts.extend(match.end() for match in re.finditer("\\n", text))
 
         def line_at(offset: int) -> int:
-            import bisect
             return bisect.bisect_right(line_starts, offset)
 
         symbols: list[SymbolMetadata] = []
@@ -111,18 +110,14 @@ class LuaAdapter(LanguageAdapter):
                 parent = raw_name.rsplit(".", 1)[0] if "." in raw_name else (
                     raw_name.rsplit(":", 1)[0] if ":" in raw_name else None
                 )
-                kind = "method" if parent else "function"
                 symbols.append(SymbolMetadata(
-                    name, kind, str(path), line, line,
+                    name, "method" if parent else "function", str(path), line, line,
                     parent=parent,
-                    metadata={"qualified_name": raw_name, "end_known": False,
-                              "language": "lua"},
+                    metadata={"qualified_name": raw_name, "end_known": False, "language": "lua"},
                 ))
 
-        # Module/table declarations are useful structural symbols in Lua projects.
         table_pattern = re.compile(
-            r"(?m)^[ \\t]*(?:local[ \\t]+)?(?P<name>[A-Za-z_]\\w*)"
-            r"[ \\t]*=[ \\t]*\\{"
+            r"(?m)^[ \t]*(?:local[ \t]+)?(?P<name>[A-Za-z_]\w*)[ \t]*=[ \t]*\{"
         )
         for match in table_pattern.finditer(masked):
             name = match.group("name")
@@ -130,8 +125,7 @@ class LuaAdapter(LanguageAdapter):
             if (name, line) not in seen:
                 symbols.append(SymbolMetadata(
                     name, "table", str(path), line, line,
-                    metadata={"qualified_name": name, "end_known": False,
-                              "language": "lua"},
+                    metadata={"qualified_name": name, "end_known": False, "language": "lua"},
                 ))
 
         symbols.sort(key=lambda item: (item.lineno, item.kind, item.name))
@@ -140,15 +134,11 @@ class LuaAdapter(LanguageAdapter):
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
         compiler = shutil.which("luac")
         if not compiler:
-            return AdapterResult(
-                False, "NOT RUN - luac is unavailable", unsupported=["diagnostics"],
-                diagnostics=["Install a Lua compiler (luac) to enable syntax verification"],
-            )
+            return AdapterResult(False, "NOT RUN - luac is unavailable", unsupported=["diagnostics"],
+                                 diagnostics=["Install luac to enable Lua syntax verification"])
         try:
-            proc = subprocess.run(
-                [compiler, "-p", "-"], input=text.encode("utf-8"),
-                capture_output=True, timeout=30, check=False,
-            )
+            proc = subprocess.run([compiler, "-p", "-"], input=text.encode("utf-8"),
+                                  capture_output=True, timeout=30, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return AdapterResult(False, diagnostics=[f"Lua syntax check failed: {exc}"])
         output = (proc.stdout + proc.stderr).decode("utf-8", errors="replace").strip()
