@@ -747,20 +747,27 @@ def spec_check(a, ctx):
 
 
 def language_symbols(a, ctx):
-    """List adapter-derived symbols for one file or the indexed polyglot workspace."""
+    """Search the unified cross-language symbol catalog."""
     path_filter = str(a.get("path", "") or "").replace("\\", "/").strip()
     name_filter = str(a.get("query", "") or "").strip().lower()
+    language_filter = str(a.get("language", "") or "").strip().lower()
     index = ctx.ws.index
-    paths = [path_filter] if path_filter else sorted(index.language_symbols)
+    catalog = getattr(index, "symbol_catalog", {})
     rows = []
-    for rel in paths:
-        if rel not in index.language_symbols:
+    for symbol in catalog.values():
+        if path_filter and symbol["file"] != path_filter:
             continue
-        for symbol in index.language_symbols[rel]:
-            if name_filter and name_filter not in symbol.name.lower():
-                continue
-            rows.append(f"{rel}:{symbol.lineno} [{symbol.kind}] {symbol.name}")
-    return ToolResult(True, "\n".join(rows) or "no adapter-indexed symbols found")
+        if language_filter and symbol["language"].lower() != language_filter:
+            continue
+        searchable = (symbol["name"] + " " + symbol["qualified_name"]).lower()
+        if name_filter and name_filter not in searchable:
+            continue
+        rows.append(
+            f'{symbol["file"]}:{symbol["lineno"]} '
+            f'[{symbol["language"]} {symbol["kind"]}] {symbol["qualified_name"]}'
+        )
+    rows.sort(key=str.lower)
+    return ToolResult(True, "\n".join(rows[:300]) or "no indexed symbols found")
 
 
 def language_dependencies(a, ctx):
