@@ -45,6 +45,8 @@ class Index:
         self.language_files: dict[str, object] = {}
         self.language_symbols: dict[str, list] = {}
         self.language_dependencies: list[dict] = []
+        # Language-neutral view over Python and every registered adapter symbol.
+        self.symbol_catalog: dict[str, dict] = {}
 
     def close(self):
         self.db.close()
@@ -149,6 +151,33 @@ class Index:
                                        "capabilities": adapter.capabilities()}
                 language_symbols[rel] = []
         self.language_files, self.language_symbols = language_files, language_symbols
+        # Normalize every adapter symbol into one cross-language catalog. Keep the original
+        # SymbolMetadata object and metadata so language-specific details are never discarded.
+        catalog: dict[str, dict] = {}
+        for rel, file_symbols in language_symbols.items():
+            language = language_files.get(rel, {}).get("language", "unknown")
+            for item in file_symbols:
+                qualified = item.metadata.get("qualified_name", item.name)
+                symbol_id = f"{rel}::{qualified}"
+                catalog[symbol_id] = {
+                    "id": symbol_id, "file": rel, "language": language,
+                    "name": item.name, "qualified_name": qualified, "kind": item.kind,
+                    "parent": item.parent, "lineno": item.lineno,
+                    "end_lineno": item.end_lineno, "metadata": dict(item.metadata),
+                    "source": "adapter",
+                }
+        for item in self.symbols.values():
+            catalog[item.id] = {
+                "id": item.id, "file": item.file, "language": "python",
+                "name": item.name, "qualified_name": item.qualname, "kind": item.kind,
+                "parent": item.parent, "lineno": item.lineno,
+                "end_lineno": item.end_lineno,
+                "metadata": {"signature": item.signature, "doc": item.doc,
+                             "params": item.params, "refs": item.refs,
+                             "bases": item.bases, "decorators": item.decorators},
+                "source": "python-ast",
+            }
+        self.symbol_catalog = catalog
         known = set(language_files) | set(files)
         dependencies = []
         candidates = ("", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h",
