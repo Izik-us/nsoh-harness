@@ -111,6 +111,7 @@ PHASES = [
     ("CHANGE", ["edit", "write_file", "create_notebook", "add_notebook_cell", "edit_notebook_cell"]),
     ("HUMAN/MEMORY", ["ask_user", "remember", "recall", "tool_help"]),
     ("GRAPH", ["graph_add_node", "graph_attach_evidence", "graph_update_status", "graph_get_state", "graph_get_node"]),
+    ("EDITOR", ["nvim"]),
 ]
 CORE_EXAMPLES = ("search_code", "read_symbol", "read_file", "grep", "find_callers", "edit", "run_tests", "shell", "list_symbols")
 
@@ -141,7 +142,13 @@ def render_tools(reg, toolbook=None, with_examples: bool = True) -> str:
     rest = [n for n in reg.names() if n not in seen]
     if rest:
         rows.append("[OTHER]")
-        rows += ["  " + reg.tools[n].spec() for n in rest]
+        for n in rest:
+            spec = reg.tools[n].spec()
+            if not with_examples:
+                # The compact prompt must compact tools outside the curated
+                # workflow phases too; otherwise [OTHER] can dominate it.
+                spec = spec.split(" — ", 1)[0]
+            rows.append("  " + spec)
     return "\n".join(rows)
 
 

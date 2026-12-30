@@ -17,7 +17,7 @@ from nsoh.core.apcm import (
     window_source,
 )
 from nsoh.core.learn import learn
-from nsoh.core.prompting import build_system, tool_schema
+from nsoh.core.prompting import build_system, render_tools, tool_schema
 from nsoh.core.session import Session
 from nsoh.core.skills import SkillLibrary
 from nsoh.core.toolbook import ToolBook
@@ -286,6 +286,33 @@ def test_args_are_fixed_before_the_call_and_the_model_is_told(toy):
 
 
 # ---------------------------------------------------------------- prompting + schema
+def test_compact_prompt_also_strips_descriptions_from_other_tools():
+    rendered = render_tools(default_registry(), with_examples=False)
+    other = rendered.split("[OTHER]", 1)[1]
+    assert " — " not in other
+    editor = next(line for line in rendered.splitlines() if line.strip().startswith("nvim("))
+    assert " — " not in editor
+    assert "context" in editor and "diffview" in editor
+
+
+def test_nvim_is_only_advertised_when_editor_bridge_is_attached(toy):
+    cfg = HarnessConfig.load(toy, use_skills=False)
+    llm = ScriptedLLM([])
+    ws = Workspace(cfg, llm)
+    mem = MemoryManager(cfg)
+    without_editor = AgentLoop(ws, llm, default_registry(), mem, cfg, use_rag=False)
+    assert "nvim" not in without_editor.reg.tools
+    assert not any(v["properties"]["tool"]["enum"] == ["nvim"]
+                   for v in without_editor.schema["properties"]["action"]["anyOf"])
+
+    with_editor = AgentLoop(ws, llm, default_registry(), mem, cfg, use_rag=False,
+                            editor_call=lambda method, params: {})
+    assert "nvim" in with_editor.reg.tools
+    assert any(v["properties"]["tool"]["enum"] == ["nvim"]
+               for v in with_editor.schema["properties"]["action"]["anyOf"])
+    ws.close()
+
+
 def test_system_prompt_is_strict_and_lists_tools_by_phase():
     s = build_system(default_registry(), "plan", ["never touch pkg/old.py"], classify_task("why does x fail"), None, 8192)
     for needle in ("OUTPUT CONTRACT", "MISSION LOCK", "WORKFLOW", "NAMING THINGS", "PLAN MODE", "never touch pkg/old.py", "[READ]", "[CHANGE]", "TASK TYPE: debug", "read_symbol(", "list_symbols(", "Provide exactly ONE of", "CELL_SELECTOR_JSON"):

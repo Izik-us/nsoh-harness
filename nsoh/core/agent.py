@@ -246,15 +246,21 @@ class AgentLoop:
     def __init__(self, ws, llm, registry: Registry, mem: MemoryManager, cfg, on_event=None, use_rag: bool = True,
                  session: Session | None = None, perms=None, ask_user=None, confirm_continue=None,
                  editor_call=None):
-        self.ws, self.llm, self.reg, self.mem, self.cfg = ws, llm, registry, mem, cfg
+        self.ws, self.llm, self.mem, self.cfg = ws, llm, mem, cfg
         self.on_event = on_event or (lambda kind, data: None)
         self.use_rag, self.cancelled = use_rag, False
         self.session = session or Session()
         self.perms, self.ask_user, self.confirm_continue = perms, ask_user, confirm_continue
         self.editor_call = editor_call
-        self.names = registry.names()
+        # The live Neovim bridge is meaningful only when the RPC/editor callback
+        # is attached. Do not advertise an unusable tool or pay its schema cost
+        # in terminal, CLI, and headless sessions.
+        active_tools = (tool for tool in registry.tools.values()
+                        if tool.name != "nvim" or editor_call is not None)
+        self.reg = Registry(active_tools)
+        self.names = self.reg.names()
         self.strict = bool(getattr(cfg, "strict_schema", True))
-        self.schema = tool_schema(registry, cfg.max_also, self.strict)
+        self.schema = tool_schema(self.reg, cfg.max_also, self.strict)
         self._focus: tuple[str, bool] | None = None     # (tool, failed inside `also`) after a bad call: narrows the next decode
         self._choices: tuple[str, list] | None = None  # (tool, ids) after an ambiguous symbol name
         self._last_problem = ""
