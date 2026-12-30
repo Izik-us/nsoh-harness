@@ -1,6 +1,7 @@
 """Language adapter foundation."""
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
-from .lua import LuaAdapter\nfrom .notebook import NotebookAdapter
+from .lua import LuaAdapter
+from .notebook import NotebookAdapter
 from .polyglot import (
            CAdapter,
            CppAdapter,
