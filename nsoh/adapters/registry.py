@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .lua import LuaAdapter\nfrom .notebook import NotebookAdapter
+from .lua import LuaAdapter
+from .notebook import NotebookAdapter
 from .polyglot import (
     CAdapter,
     CppAdapter,
