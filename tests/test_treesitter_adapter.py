@@ -117,7 +117,7 @@ def test_registry_detects_broad_language_families(tmp_path):
         "index.html": "html", "site.css": "css", "theme.scss": "scss",
         "config.json": "json", "config.jsonc": "jsonc", "config.yaml": "yaml", "config.toml": "toml",
         "document.xml": "xml", "README.md": "markdown", "README.mdx": "mdx", "schema.proto": "proto",
-        "api.graphql": "graphql", "main.tf": "hcl", "flake.nix": "nix",
+        "api.graphql": "graphql", "main.hcl": "hcl", "main.tf": "terraform", "flake.nix": "nix",
         "App.vue": "vue", "App.svelte": "svelte", "Dockerfile": "dockerfile",
         "Makefile": "make", "settings.ini": "ini",
         "solver.f90": "fortran", "design.vhd": "vhdl",
