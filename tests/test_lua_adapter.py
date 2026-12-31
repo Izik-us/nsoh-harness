@@ -51,3 +51,24 @@ def test_index_builds_one_symbol_catalog_for_python_and_lua(tmp_path):
                    for item in catalog.values())
     finally:
         index.close()
+
+
+def test_lua_adapter_masks_short_and_long_comments_and_strings(tmp_path):
+    source = """-- function hidden_comment() end
+local short = "function hidden_string() end"
+local long = [==[
+function hidden_long_string() end
+]==]
+--[=[ function hidden_long_comment() end ]=]
+local M = {}
+function M.visible()
+    return short
+end
+"""
+    result = LuaAdapter().parse(tmp_path / "mask.lua", source)
+    names = {item.name for item in result.symbols}
+    assert "M" in names
+    assert "visible" in names
+    assert not names.intersection({
+        "hidden_comment", "hidden_string", "hidden_long_string", "hidden_long_comment"
+    })
