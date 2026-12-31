@@ -123,16 +123,25 @@ def read_symbol(a, ctx):
         if not path.is_file() or is_sensitive_path(rel, ctx.ws.con.sensitive_excludes):
             return ToolResult(False, f"symbol source is unavailable: {rel}", mutated=False)
         lines = read_text(path).split("\n")
-        start = max(1, int(record["lineno"]))
-        end = max(start, int(record.get("end_lineno") or start))
-        end = min(len(lines), end)
-        if end - start + 1 > PART_LINES:
-            end = start + PART_LINES - 1
+        symbol_start = max(1, int(record["lineno"]))
+        symbol_end = min(len(lines), max(symbol_start, int(record.get("end_lineno") or symbol_start)))
+        total = symbol_end - symbol_start + 1
+        part = int(a.get("part", 0) or 0)
+        if total <= PART_LINES and part in (0, 1):
+            start, end, tag = symbol_start, symbol_end, ""
+        else:
+            n_parts = -(-total // PART_LINES)
+            part = max(1, part)
+            if part > n_parts:
+                return ToolResult(False, f"{symbol_ref} has only {n_parts} part(s) of ~{PART_LINES} lines", mutated=False)
+            start = symbol_start + (part - 1) * PART_LINES
+            end = min(symbol_end, start + PART_LINES - 1)
+            tag = f" [PART {part} of {n_parts}]"
         body = "\n".join(f"{number:>5}  {lines[number - 1]}"
                            for number in range(start, end + 1))
         label = f'{record["language"]} {record["kind"]} {record["qualified_name"]}'
         return ToolResult(
-            True, f"# {rel}:{start}-{end} [{label}]\n{body}",
+            True, f"# {rel}:{start}-{end} [{label}]{tag}\n{body}",
             [(f"{label} at {rel}:{start}-{end}", [rel])],
             reads=[(rel, start, end)],
         )
