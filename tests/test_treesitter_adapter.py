@@ -2,7 +2,7 @@ from types import ModuleType, SimpleNamespace
 import sys
 
 from nsoh.adapters.registry import default_adapters, detect_adapter
-from nsoh.adapters.treesitter import TreeSitterAdapter
+from nsoh.adapters.treesitter import TreeSitterAdapter, _pack
 
 
 class FakeFeature:
@@ -18,6 +18,7 @@ class FakeConfig:
 
 
 def test_tree_sitter_adapter_extracts_nested_symbols_without_download(tmp_path, monkeypatch):
+    _pack.cache_clear()
     observed = {}
 
     class FakePack:
@@ -78,6 +79,8 @@ def test_tree_sitter_adapter_extracts_nested_symbols_without_download(tmp_path, 
 
 
 def test_tree_sitter_adapter_reports_missing_grammar_without_network(tmp_path, monkeypatch):
+    _pack.cache_clear()
+
     class FakePack:
         @classmethod
         def new(cls):
@@ -103,6 +106,7 @@ def test_tree_sitter_adapter_reports_missing_grammar_without_network(tmp_path, m
 
 
 def test_registry_detects_broad_language_families(tmp_path):
+    _pack.cache_clear()
     cases = {
         "main.rs": "rust", "main.go": "go", "Main.java": "java",
         "Program.cs": "csharp", "Main.kt": "kotlin", "App.swift": "swift",
