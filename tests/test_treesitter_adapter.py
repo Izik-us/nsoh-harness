@@ -5,6 +5,7 @@ import pytest
 
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.adapters.treesitter import TreeSitterAdapter, _pack
+from nsoh.tools.builtin import language_symbols
 
 
 class FakeFeature:
@@ -144,3 +145,18 @@ def test_registered_tree_sitter_grammars_exist_in_installed_pack():
                   if isinstance(adapter, TreeSitterAdapter)]
     missing = sorted({adapter.grammar for adapter in registered if not pack.has_language(adapter.grammar)})
     assert not missing, f"unavailable Tree-sitter grammar identifiers: {missing}"
+
+
+def test_symbol_search_explains_when_optional_parser_is_not_available():
+    ctx = SimpleNamespace(ws=SimpleNamespace(index=SimpleNamespace(
+        symbol_catalog={},
+        language_files={"main.rs": {
+            "language": "rust",
+            "capabilities": {"symbols": False},
+            "diagnostics": ["Run nsoh-ts-install rust"],
+        }},
+    )))
+    result = language_symbols({"path": "main.rs"}, ctx)
+    assert result.ok
+    assert "NOT RUN - parser unavailable" in result.output
+    assert "nsoh-ts-install rust" in result.output
