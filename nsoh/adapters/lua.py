@@ -18,7 +18,7 @@ def _mask_lua(text: str) -> str:
 
     def blank(start: int, end: int) -> None:
         for pos in range(start, min(end, n)):
-            if chars[pos] != "\\n":
+            if chars[pos] != "\n":
                 chars[pos] = " "
 
     while i < n:
@@ -29,7 +29,7 @@ def _mask_lua(text: str) -> str:
                 end_at = text.find(close, i + match.end())
                 end = n if end_at < 0 else end_at + len(close)
             else:
-                end_at = text.find("\\n", i)
+                end_at = text.find("\n", i)
                 end = n if end_at < 0 else end_at
             blank(i, end)
             i = end
@@ -38,7 +38,7 @@ def _mask_lua(text: str) -> str:
             quote, start = text[i], i
             i += 1
             while i < n:
-                if text[i] == "\\\\":
+                if text[i] == "\\":
                     i += 2
                     continue
                 if text[i] == quote:
@@ -91,7 +91,7 @@ class LuaAdapter(LanguageAdapter):
     def parse(self, path: Path, text: str) -> AdapterResult:
         masked = _mask_lua(text)
         line_starts = [0]
-        line_starts.extend(match.end() for match in re.finditer("\\n", text))
+        line_starts.extend(match.end() for match in re.finditer("\n", text))
 
         def line_at(offset: int) -> int:
             return bisect.bisect_right(line_starts, offset)
