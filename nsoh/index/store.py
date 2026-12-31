@@ -45,6 +45,7 @@ class Index:
         self.language_files: dict[str, object] = {}
         self.language_symbols: dict[str, list] = {}
         self.language_dependencies: list[dict] = []
+        self.language_metadata: dict[str, dict] = {}
         # Language-neutral view over Python and every registered adapter symbol.
         self.symbol_catalog: dict[str, dict] = {}
 
@@ -129,7 +130,7 @@ class Index:
         self.files = files
         self.symbols = {s.id: s for fi in files.values() for s in fi.symbols}
         self.imports = [i for fi in files.values() for i in fi.imports]
-        language_files, language_symbols, sources = {}, {}, {}
+        language_files, language_symbols, language_metadata, sources = {}, {}, {}, {}
         for rel, path in self._walk_languages():
             adapter = detect_adapter(path, self.adapters)
             if adapter is None:
@@ -138,6 +139,7 @@ class Index:
                 source = read_text(path)
                 sources[rel] = source
                 parsed = adapter.parse(path, source)
+                language_metadata[rel] = parsed.data if isinstance(parsed.data, dict) else {}
                 language_files[rel] = {"language": adapter.language, "ok": parsed.ok,
                                        "diagnostics": list(parsed.diagnostics),
                                        "capabilities": adapter.capabilities()}
@@ -152,7 +154,9 @@ class Index:
                                        "diagnostics": [f"index failed: {type(exc).__name__}: {exc}"],
                                        "capabilities": adapter.capabilities()}
                 language_symbols[rel] = []
+                language_metadata[rel] = {}
         self.language_files, self.language_symbols = language_files, language_symbols
+        self.language_metadata = language_metadata
         # Normalize every adapter symbol into one cross-language catalog. Keep the original
         # SymbolMetadata object and metadata so language-specific details are never discarded.
         catalog: dict[str, dict] = {}
@@ -197,19 +201,28 @@ class Index:
             elif language in {"c", "cpp"}:
                 specifiers = re.findall(r"""^\s*#\s*include\s*"([^"]+)" """.rstrip(), source, re.M)
             elif language == "matlab":
-                specifiers = re.findall(r"(?m)^\s*import\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)", source)
+                specifiers = re.findall(r"(?m)^\\s*import\\s+([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)", source)
             else:
-                specifiers = []
+                specifiers = language_metadata.get(rel, {}).get("imports", [])
             for specifier in specifiers:
                 target = None
+                confidence = "heuristic"
                 if language in {"javascript", "typescript", "c", "cpp"} and (
                         specifier.startswith(".") or language in {"c", "cpp"}):
                     base = (Path(rel).parent / specifier).as_posix()
                     options = [base] if Path(base).suffix else [base + ext for ext in candidates if ext]
                     target = next((Path(option).as_posix() for option in options
                                    if Path(option).as_posix() in known), None)
-                dependencies.append({"source": rel, "specifier": specifier, "target": target,
-                                     "kind": "imports", "confidence": "heuristic",
+                elif str(specifier).startswith((".", "/")):
+                    confidence = "tree-sitter"
+                    base = (Path(rel).parent / str(specifier)).as_posix()
+                    options = [base] if Path(base).suffix else [base + ext for ext in candidates if ext]
+                    target = next((Path(option).as_posix() for option in options
+                                   if Path(option).as_posix() in known), None)
+                elif language_metadata.get(rel, {}).get("imports"):
+                    confidence = "tree-sitter"
+                dependencies.append({"source": rel, "specifier": str(specifier), "target": target,
+                                     "kind": "imports", "confidence": confidence,
                                      "resolution": "resolved" if target else "unresolved"})
         self.language_dependencies = dependencies
         self.stats = {"files": len(files), "symbols": len(self.symbols), "reindexed": changed,
