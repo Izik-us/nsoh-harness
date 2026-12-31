@@ -96,6 +96,7 @@ end
         ctx = SimpleNamespace(
             ws=SimpleNamespace(
                 index=index,
+                book=SimpleNamespace(list=lambda path, query, limit: ([], 0)),
                 sb=SimpleNamespace(path=tmp_path),
                 con=SimpleNamespace(sensitive_excludes=()),
             )
