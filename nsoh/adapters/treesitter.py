@@ -52,6 +52,15 @@ class TreeSitterAdapter(LanguageAdapter):
             "format": False, "execute": False, "edit": False, "notebook": False,
         }
 
+    def diagnostics(self, path: Path, text: str) -> AdapterResult:
+        result = self.parse(path, text)
+        if not result.ok:
+            return result
+        if result.best_effort:
+            return AdapterResult(False, result.output, diagnostics=result.diagnostics,
+                                 unsupported=result.unsupported, data=result.data)
+        return AdapterResult(True, result.output, diagnostics=result.diagnostics, data=result.data)
+
     def parse(self, path: Path, text: str) -> AdapterResult:
         pack, feature, config_type = self._runtime()
         if pack is None:
