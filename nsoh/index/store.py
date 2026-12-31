@@ -225,7 +225,15 @@ class Index:
                     target = next((Path(option).as_posix() for option in options
                                    if Path(option).as_posix() in known), None)
                 elif language_metadata.get(rel, {}).get("imports"):
-                    confidence = "tree-sitter"
+                    confidence = language_metadata[rel].get("import_confidence", "tree-sitter")
+                if language == "lua":
+                    confidence = language_metadata.get(rel, {}).get("import_confidence", "lexical")
+                    module_path = str(specifier).replace(".", "/")
+                    relative_base = (Path(rel).parent / module_path).as_posix()
+                    options = [relative_base + ".lua", (Path(relative_base) / "init.lua").as_posix(),
+                               module_path + ".lua", (Path(module_path) / "init.lua").as_posix()]
+                    target = next((Path(option).as_posix() for option in options
+                                   if Path(option).as_posix() in known), target)
                 dependencies.append({"source": rel, "specifier": str(specifier), "target": target,
                                      "kind": "imports", "confidence": confidence,
                                      "resolution": "resolved" if target else "unresolved"})
