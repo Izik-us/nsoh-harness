@@ -187,7 +187,12 @@ class Index:
         known = set(language_files) | set(files)
         dependencies = []
         candidates = ("", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h",
-                      ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m")
+                      ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m", ".lua", ".rs", ".go",
+                      ".java", ".cs", ".kt", ".kts", ".swift", ".rb", ".php", ".r", ".jl",
+                      ".sql", ".sh", ".bash", ".ex", ".exs", ".hs", ".ml", ".mli",
+                      ".scala", ".sc", ".dart", ".zig", ".html", ".css", ".scss",
+                      ".json", ".yaml", ".yml", ".toml", ".xml", ".md", ".proto",
+                      ".graphql", ".gql", ".hcl", ".tf", ".nix", ".vue", ".svelte")
         for rel in language_files:
             source = sources.get(rel)
             if source is None:
