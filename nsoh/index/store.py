@@ -228,7 +228,9 @@ class Index:
                     confidence = language_metadata[rel].get("import_confidence", "tree-sitter")
                 if language == "lua":
                     confidence = language_metadata.get(rel, {}).get("import_confidence", "lexical")
-                    module_path = str(specifier).replace(".", "/")
+                    module_path = str(specifier)
+                    if not module_path.startswith((".", "/")):
+                        module_path = module_path.replace(".", "/")
                     relative_base = (Path(rel).parent / module_path).as_posix()
                     options = [relative_base + ".lua", (Path(relative_base) / "init.lua").as_posix(),
                                module_path + ".lua", (Path(module_path) / "init.lua").as_posix()]
