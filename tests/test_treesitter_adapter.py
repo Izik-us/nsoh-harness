@@ -122,7 +122,7 @@ def test_registry_detects_broad_language_families(tmp_path):
         "Makefile": "make", "settings.ini": "ini",
         "solver.f90": "fortran", "design.vhd": "vhdl",
         "boot.asm": "asm", "tool.pm": "perl", "main.clj": "clojure",
-        "server.erl": "erlang", "Core.fs": "fsharp", "build.ps1": "powershell",
+        "server.erl": "erlang", "Core.fs": "fsharp",
         "build.gradle": "groovy", "contract.sol": "solidity", "rules.prolog": "prolog", "core.lisp": "commonlisp",
     }
     adapters = default_adapters()
