@@ -28,6 +28,9 @@ end
     assert ("setup", "method", "M") in found
     assert ("refresh", "method", "M") in found
     assert ("helper", "function", None) in found
+    ranges = {item.name: (item.lineno, item.end_lineno, item.metadata["end_known"])
+              for item in result.symbols if item.kind in {"function", "method"}}
+    assert ranges == {"setup": (3, 5, True), "refresh": (6, 8, True), "helper": (9, 11, True)}
     assert not any(item.name == "hidden" for item in result.symbols)
 
 
