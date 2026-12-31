@@ -22,7 +22,7 @@ def default_adapters():
             TreeSitterAdapter("rust", (".rs",)),
             TreeSitterAdapter("go", (".go",)),
             TreeSitterAdapter("java", (".java",)),
-            TreeSitterAdapter("csharp", (".cs",), grammar="c_sharp"),
+            TreeSitterAdapter("csharp", (".cs",)),
             TreeSitterAdapter("kotlin", (".kt", ".kts")),
             TreeSitterAdapter("swift", (".swift",)),
             TreeSitterAdapter("ruby", (".rb",)),
