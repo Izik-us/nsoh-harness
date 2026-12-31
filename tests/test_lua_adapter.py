@@ -41,11 +41,14 @@ def test_lua_adapter_is_registered_for_lua_files(tmp_path):
 
 def test_index_builds_one_symbol_catalog_for_python_and_lua(tmp_path):
     (tmp_path / "main.py").write_text(
-        "class Engine:\n    def run(self):\n        return 1\n", encoding="utf-8"
+        "class Engine:\\n    def run(self):\\n        return 1\\n", encoding="utf-8"
     )
     (tmp_path / "init.lua").write_text(
-        "local Engine = {}\nfunction Engine.run()\n return 1\nend\n", encoding="utf-8"
+        'local foo = require("foo.bar")\\nlocal Engine = {}\\nfunction Engine.run()\\n return 1\\nend\\n',
+        encoding="utf-8"
     )
+    (tmp_path / "foo").mkdir()
+    (tmp_path / "foo" / "bar.lua").write_text("return {}\\n", encoding="utf-8")
     index = Index(tmp_path, tmp_path / ".nsoh-index.sqlite3")
     try:
         stats = index.update()
