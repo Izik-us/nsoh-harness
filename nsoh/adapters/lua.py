@@ -144,8 +144,31 @@ class LuaAdapter(LanguageAdapter):
                     metadata={"qualified_name": name, "end_known": False, "language": "lua"},
                 ))
 
+        imports = []
+        for match in re.finditer(r"\\brequire\\s*(?:\\(\\s*)?", masked):
+            pos = match.end()
+            if pos >= len(text) or text[pos] not in {"'", '"'}:
+                continue
+            quote = text[pos]
+            end = pos + 1
+            value = []
+            while end < len(text):
+                if text[end] == "\\\\" and end + 1 < len(text):
+                    value.append(text[end + 1])
+                    end += 2
+                    continue
+                if text[end] == quote:
+                    break
+                value.append(text[end])
+                end += 1
+            if end < len(text):
+                module = "".join(value).strip()
+                if module and module not in imports:
+                    imports.append(module)
+
         symbols.sort(key=lambda item: (item.lineno, item.kind, item.name))
-        return AdapterResult(True, symbols=symbols)
+        return AdapterResult(True, symbols=symbols,
+                             data={"imports": imports, "import_confidence": "lexical"})
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
         compiler = shutil.which("luac")
