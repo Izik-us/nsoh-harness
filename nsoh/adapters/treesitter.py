@@ -98,8 +98,10 @@ class TreeSitterAdapter(LanguageAdapter):
             for item in items or ():
                 name = str(_value(item, "name", "") or "")
                 raw_kind = _value(item, "kind", "symbol")
-                kind = str(raw_kind).lower()
-                kind = kind.replace(" ", "_")
+                if isinstance(raw_kind, dict):
+                    raw_kind = raw_kind.get("Other") or next(iter(raw_kind.values()), "symbol")
+                raw_kind = getattr(raw_kind, "value", raw_kind)
+                kind = str(raw_kind).lower().replace(" ", "_")
                 span = _value(item, "span")
                 start = int(_value(span, "start_line", 0)) + 1 if span is not None else 1
                 end = int(_value(span, "end_line", start - 1)) + 1 if span is not None else start
