@@ -44,7 +44,7 @@ def default_adapters():
             TreeSitterAdapter("yaml", (".yaml", ".yml")),
             TreeSitterAdapter("toml", (".toml",)),
             TreeSitterAdapter("xml", (".xml",)),
-            TreeSitterAdapter("markdown", (".md", ".markdown", ".mdx")),
+            TreeSitterAdapter("markdown", (".md", ".markdown")),
             TreeSitterAdapter("proto", (".proto",)),
             TreeSitterAdapter("graphql", (".graphql", ".gql")),
             TreeSitterAdapter("hcl", (".hcl", ".tf")),
