@@ -819,7 +819,21 @@ def language_symbols(a, ctx):
             f'[{symbol["language"]} {symbol["kind"]}] {symbol["qualified_name"]}'
         )
     rows.sort(key=str.lower)
-    return ToolResult(True, "\n".join(rows[:300]) or "no indexed symbols found")
+    if rows:
+        return ToolResult(True, "\n".join(rows[:300]))
+    if path_filter:
+        files = [(path, info) for path, info in getattr(index, "language_files", {}).items()
+                 if path == path_filter or path.startswith(path_filter.rstrip("/") + "/")]
+        if files:
+            status = []
+            for path, info in files[:8]:
+                capabilities = info.get("capabilities", {})
+                state = "parser available" if capabilities.get("symbols") else "NOT RUN - parser unavailable"
+                detail = "; ".join(info.get("diagnostics", []))
+                status.append(f'{path} [{info.get("language", "unknown")}] {state}'
+                              + (f": {detail}" if detail else ""))
+            return ToolResult(True, "no indexed symbols matched; file status:\\n" + "\\n".join(status))
+    return ToolResult(True, "no indexed symbols found")
 
 
 def language_dependencies(a, ctx):
