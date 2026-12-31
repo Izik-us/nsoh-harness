@@ -145,8 +145,16 @@ class LuaAdapter(LanguageAdapter):
                 ))
 
         imports = []
-        for match in re.finditer(r"\brequire\s*(?:\(\s*)?", masked):
+        for match in re.finditer(r"\brequire\b", masked):
+            # Strings are blanked in `masked`, so never let a whitespace matcher
+            # consume the blanked module name. Walk the original source instead.
             pos = match.end()
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos < len(text) and text[pos] == "(":
+                pos += 1
+                while pos < len(text) and text[pos].isspace():
+                    pos += 1
             if pos >= len(text) or text[pos] not in {"'", '"'}:
                 continue
             quote = text[pos]
