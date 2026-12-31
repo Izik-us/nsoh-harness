@@ -978,7 +978,12 @@ def execute_language(a, ctx):
         return shlex.quote(str(value).replace("\\", "/"))
 
     language = adapter.language
-    if language == "javascript":
+    if language == "lua":
+        runtime = shutil.which("lua") or shutil.which("luajit")
+        if not runtime:
+            return ToolResult(False, "NOT RUN - Lua/LuaJIT runtime unavailable", mutated=False)
+        commands = [[runtime, str(path)]]
+    elif language == "javascript":
         runtime = shutil.which("node")
         commands = [[runtime, str(path)]]
     elif language == "typescript":
@@ -1170,7 +1175,7 @@ BUILTIN = [
     T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
     T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
-    T("execute_language", "execute JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox; flushed runtime prompts are brokered when detectable (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
+    T("execute_language", "execute Lua, JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox; flushed runtime prompts are brokered when detectable (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
     T("shell", "run a shell command (like a terminal) with brokered, flushed input prompts. where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
       {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 1800")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),
