@@ -51,7 +51,15 @@ def default_adapters():
             TreeSitterAdapter("nix", (".nix",)),
             TreeSitterAdapter("vue", (".vue",)),
             TreeSitterAdapter("svelte", (".svelte",)),
-            TreeSitterAdapter("dockerfile", (".dockerfile",))]
+            TreeSitterAdapter("dockerfile", (".dockerfile",), filenames=("Dockerfile",)),
+            TreeSitterAdapter("make", (".mk",), filenames=("Makefile", "GNUmakefile")),
+            TreeSitterAdapter("cmake", (".cmake",), filenames=("CMakeLists.txt",)),
+            TreeSitterAdapter("ini", (".ini", ".cfg")),
+            TreeSitterAdapter("properties", (".properties",)),
+            TreeSitterAdapter("csv", (".csv", ".tsv")),
+            TreeSitterAdapter("latex", (".tex",)),
+            TreeSitterAdapter("rst", (".rst",)),
+            TreeSitterAdapter("mdx", (".mdx",), grammar="mdx")]
 
 
 def detect_adapter(path: str | Path, adapters=None):
