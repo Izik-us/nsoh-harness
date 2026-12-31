@@ -1,6 +1,8 @@
 from types import ModuleType, SimpleNamespace
 import sys
 
+import pytest
+
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.adapters.treesitter import TreeSitterAdapter, _pack
 
@@ -133,6 +135,7 @@ def test_registry_detects_broad_language_families(tmp_path):
 
 
 def test_registered_tree_sitter_grammars_exist_in_installed_pack():
+    pytest.importorskip("tree_sitter_language_pack")
     from tree_sitter_language_pack import Pack
 
     _pack.cache_clear()
