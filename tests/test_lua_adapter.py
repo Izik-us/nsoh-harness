@@ -103,3 +103,23 @@ def test_read_and_list_symbols_work_for_non_python_catalog_entries(tmp_path):
         assert "lua method M.setup" in read.output
     finally:
         index.close()
+
+
+def test_lua_adapter_tracks_nested_block_ranges(tmp_path):
+    source = """function M.deep()
+    if true then
+        do
+            local function nested()
+                return 1
+            end
+        end
+    end
+    repeat
+        local ready = true
+    until ready
+end
+"""
+    result = LuaAdapter().parse(tmp_path / "nested.lua", source)
+    ranges = {item.name: (item.lineno, item.end_lineno)
+              for item in result.symbols if item.kind in {"function", "method"}}
+    assert ranges == {"deep": (1, 12), "nested": (4, 6)}
