@@ -27,10 +27,15 @@ def _value(obj, name: str, default=None):
 class TreeSitterAdapter(LanguageAdapter):
     """Shared parser-backed adapter; each registered instance selects one grammar."""
 
-    def __init__(self, language: str, extensions: tuple[str, ...], grammar: str | None = None):
+    def __init__(self, language: str, extensions: tuple[str, ...], grammar: str | None = None,
+                 filenames: tuple[str, ...] = ()):
         self.language = language
         self.extensions = extensions
         self.grammar = grammar or language
+        self.filenames = tuple(name.casefold() for name in filenames)
+
+    def detects(self, path: str | Path) -> bool:
+        return Path(path).name.casefold() in self.filenames or super().detects(path)
 
     def _runtime(self):
         try:
