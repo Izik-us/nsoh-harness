@@ -173,19 +173,24 @@ def list_symbols(a, ctx):
     path_filter = str(a.get("path", "") or "").replace("\\", "/").strip()
     query = str(a.get("query", "") or "").strip().lower()
     limit = min(max(1, int(a.get("limit", 60) or 60)), 200)
+    # Preserve the SymbolBook's established fuzzy ranking for Python symbols.
+    python_ids, python_total = ctx.ws.book.list(path_filter, str(a.get("query", "") or ""), 200)
     catalog = getattr(ctx.ws.index, "symbol_catalog", {})
-    matches = []
+    polyglot = []
     for record in catalog.values():
+        if record.get("source") == "python-ast":
+            continue
         file_path = record["file"]
         if path_filter and not (file_path == path_filter or file_path.startswith(path_filter.rstrip("/") + "/")):
             continue
         searchable = (record["name"] + " " + record["qualified_name"]).lower()
         if query and query not in searchable:
             continue
-        matches.append(record)
-    matches.sort(key=lambda item: (item["file"], item["lineno"], item["qualified_name"].lower()))
-    ids = [item["id"] for item in matches[:limit]]
-    total = len(matches)
+        polyglot.append(record)
+    polyglot.sort(key=lambda item: (item["file"], item["lineno"], item["qualified_name"].lower()))
+    combined = list(dict.fromkeys([*python_ids, *(item["id"] for item in polyglot)]))
+    ids = combined[:limit]
+    total = python_total + len(polyglot)
     if not ids:
         return ToolResult(True, f"no valid symbols match (repo has {len(catalog)} indexed symbols). Try a shorter query or a directory path.")
     more = f"\n…{total - len(ids)} more: narrow with path= or query=" if total > len(ids) else ""
