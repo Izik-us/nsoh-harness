@@ -96,6 +96,19 @@ class LuaAdapter(LanguageAdapter):
         def line_at(offset: int) -> int:
             return bisect.bisect_right(line_starts, offset)
 
+        def function_end(function_offset: int, fallback_line: int) -> tuple[int, bool]:
+            depth = 0
+            tokens = re.finditer(r"\\b(function|if|do|repeat|end|until)\\b", masked[function_offset:])
+            for token in tokens:
+                word = token.group(1)
+                if word in {"function", "if", "do", "repeat"}:
+                    depth += 1
+                else:
+                    depth -= 1
+                    if depth == 0:
+                        return line_at(function_offset + token.end() - 1), True
+            return fallback_line, False
+
         symbols: list[SymbolMetadata] = []
         seen: set[tuple[str, int]] = set()
         for pattern in self._FUNCTIONS:
@@ -110,10 +123,13 @@ class LuaAdapter(LanguageAdapter):
                 parent = raw_name.rsplit(".", 1)[0] if "." in raw_name else (
                     raw_name.rsplit(":", 1)[0] if ":" in raw_name else None
                 )
+                function_match = re.search(r"\\bfunction\\b", masked[match.start():match.end()])
+                function_offset = match.start() + function_match.start() if function_match else match.start()
+                end_line, end_known = function_end(function_offset, line)
                 symbols.append(SymbolMetadata(
-                    name, "method" if parent else "function", str(path), line, line,
+                    name, "method" if parent else "function", str(path), line, end_line,
                     parent=parent,
-                    metadata={"qualified_name": raw_name, "end_known": False, "language": "lua"},
+                    metadata={"qualified_name": raw_name, "end_known": end_known, "language": "lua"},
                 ))
 
         table_pattern = re.compile(
