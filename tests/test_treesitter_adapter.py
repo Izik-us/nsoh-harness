@@ -115,11 +115,15 @@ def test_registry_detects_broad_language_families(tmp_path):
         "app.ex": "elixir", "Main.hs": "haskell", "module.ml": "ocaml",
         "build.scala": "scala", "main.dart": "dart", "main.zig": "zig",
         "index.html": "html", "site.css": "css", "theme.scss": "scss",
-        "config.json": "json", "config.yaml": "yaml", "config.toml": "toml",
+        "config.json": "json", "config.jsonc": "jsonc", "config.yaml": "yaml", "config.toml": "toml",
         "document.xml": "xml", "README.md": "markdown", "README.mdx": "mdx", "schema.proto": "proto",
         "api.graphql": "graphql", "main.tf": "hcl", "flake.nix": "nix",
         "App.vue": "vue", "App.svelte": "svelte", "Dockerfile": "dockerfile",
         "Makefile": "make", "CMakeLists.txt": "cmake", "settings.ini": "ini",
+        "solver.f90": "fortran", "top.sv": "systemverilog", "design.vhd": "vhdl",
+        "boot.asm": "asm", "tool.pm": "perl", "main.clj": "clojure",
+        "server.erl": "erlang", "Core.fs": "fsharp", "build.ps1": "powershell",
+        "build.gradle": "groovy", "contract.sol": "solidity", "rules.prolog": "prolog",
     }
     adapters = default_adapters()
     for filename, language in cases.items():
