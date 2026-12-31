@@ -100,6 +100,7 @@ def test_read_and_list_symbols_work_for_non_python_catalog_entries(tmp_path):
         read = read_symbol({"symbol": symbol_id}, ctx)
         assert read.ok
         assert "function M.setup(opts)" in read.output
+        assert "return opts" in read.output
         assert "lua method M.setup" in read.output
     finally:
         index.close()
