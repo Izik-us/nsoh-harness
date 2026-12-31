@@ -73,12 +73,14 @@ class Index:
         """Yield supported non-Python source files for the language-adapter index."""
         supported = {ext.lower() for adapter in self.adapters for ext in adapter.extensions}
         supported.discard(".py")
+        supported_names = {name.casefold() for adapter in self.adapters
+                           for name in getattr(adapter, "filenames", ())}
         for dp, dn, fn in os.walk(self.root):
             dn[:] = sorted(d for d in dn if d not in SKIP_DIRS and d not in self.skip_dirs
                            and not d.endswith(".egg-info")
                            and not is_sensitive_path((Path(dp) / d).relative_to(self.root), self.sensitive_excludes))
             for name in sorted(fn):
-                if Path(name).suffix.lower() not in supported:
+                if Path(name).suffix.lower() not in supported and name.casefold() not in supported_names:
                     continue
                 path = Path(dp) / name
                 rel = path.relative_to(self.root).as_posix()
