@@ -32,7 +32,7 @@ from ..web.tools import WEB_TOOLS
 from .registry import Registry, Tool, ToolContext, ToolResult, recall_page_chars
 from .registry import page_bounds as _page_bounds
 
-TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
+TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".lua", ".rs", ".go", ".java", ".cs", ".kt", ".kts", ".swift", ".rb", ".php", ".r", ".jl", ".sql", ".sh", ".bash", ".zsh", ".ex", ".exs", ".hs", ".ml", ".mli", ".scala", ".sc", ".dart", ".zig", ".html", ".htm", ".css", ".scss", ".md", ".mdx", ".markdown", ".rst", ".tex", ".toml", ".json", ".jsonc", ".yml", ".yaml", ".xml", ".ini", ".cfg", ".properties", ".csv", ".tsv", ".proto", ".graphql", ".gql", ".hcl", ".tf", ".nix", ".vue", ".svelte", ".dockerfile", ".mk", ".cmake", ".txt", ".f", ".for", ".f90", ".f95", ".f03", ".f08", ".v", ".vh", ".sv", ".svh", ".vhd", ".vhdl", ".asm", ".s", ".pm", ".clj", ".cljs", ".cljc", ".edn", ".erl", ".hrl", ".fs", ".fsi", ".fsx", ".ps1", ".psm1", ".psd1", ".groovy", ".gradle", ".sol", ".prolog", ".rkt", ".lisp", ".lsp", ".elm", ".purs", ".edn", "Dockerfile", "Makefile", "GNUmakefile", "CMakeLists.txt")
 
 
 def _sym(ctx: ToolContext, ref: str):
@@ -113,7 +113,39 @@ def _related(ctx, s) -> str:
 
 
 def read_symbol(a, ctx):
-    s, err, note = _need(ctx, a["symbol"])
+    symbol_ref = str(a["symbol"])
+    record = getattr(ctx.ws.index, "symbol_catalog", {}).get(symbol_ref)
+    if record and record.get("source") != "python-ast":
+        try:
+            rel, path = _workspace_path(ctx.ws.sb.path, record["file"])
+        except ValueError as exc:
+            return ToolResult(False, f"invalid symbol path: {exc}", mutated=False)
+        if not path.is_file() or is_sensitive_path(rel, ctx.ws.con.sensitive_excludes):
+            return ToolResult(False, f"symbol source is unavailable: {rel}", mutated=False)
+        lines = read_text(path).split("\n")
+        symbol_start = max(1, int(record["lineno"]))
+        symbol_end = min(len(lines), max(symbol_start, int(record.get("end_lineno") or symbol_start)))
+        total = symbol_end - symbol_start + 1
+        part = int(a.get("part", 0) or 0)
+        if total <= PART_LINES and part in (0, 1):
+            start, end, tag = symbol_start, symbol_end, ""
+        else:
+            n_parts = -(-total // PART_LINES)
+            part = max(1, part)
+            if part > n_parts:
+                return ToolResult(False, f"{symbol_ref} has only {n_parts} part(s) of ~{PART_LINES} lines", mutated=False)
+            start = symbol_start + (part - 1) * PART_LINES
+            end = min(symbol_end, start + PART_LINES - 1)
+            tag = f" [PART {part} of {n_parts}]"
+        body = "\n".join(f"{number:>5}  {lines[number - 1]}"
+                           for number in range(start, end + 1))
+        label = f'{record["language"]} {record["kind"]} {record["qualified_name"]}'
+        return ToolResult(
+            True, f"# {rel}:{start}-{end} [{label}]{tag}\n{body}",
+            [(f"{label} at {rel}:{start}-{end}", [rel])],
+            reads=[(rel, start, end)],
+        )
+    s, err, note = _need(ctx, symbol_ref)
     if err:
         return err
     lines = ctx.ws.index.source(s).split("\n")
@@ -138,9 +170,29 @@ def read_symbol(a, ctx):
 
 
 def list_symbols(a, ctx):
-    ids, total = ctx.ws.book.list(str(a.get("path", "") or ""), str(a.get("query", "") or ""), min(int(a.get("limit", 60) or 60), 200))
+    path_filter = str(a.get("path", "") or "").replace("\\", "/").strip()
+    query = str(a.get("query", "") or "").strip().lower()
+    limit = min(max(1, int(a.get("limit", 60) or 60)), 200)
+    # Preserve the SymbolBook's established fuzzy ranking for Python symbols.
+    python_ids, python_total = ctx.ws.book.list(path_filter, str(a.get("query", "") or ""), 200)
+    catalog = getattr(ctx.ws.index, "symbol_catalog", {})
+    polyglot = []
+    for record in catalog.values():
+        if record.get("source") == "python-ast":
+            continue
+        file_path = record["file"]
+        if path_filter and not (file_path == path_filter or file_path.startswith(path_filter.rstrip("/") + "/")):
+            continue
+        searchable = (record["name"] + " " + record["qualified_name"]).lower()
+        if query and query not in searchable:
+            continue
+        polyglot.append(record)
+    polyglot.sort(key=lambda item: (item["file"], item["lineno"], item["qualified_name"].lower()))
+    combined = list(dict.fromkeys([*python_ids, *(item["id"] for item in polyglot)]))
+    ids = combined[:limit]
+    total = python_total + len(polyglot)
     if not ids:
-        return ToolResult(True, f"no valid symbols match (repo has {len(ctx.ws.book)} symbols). Try a shorter query or a directory path.")
+        return ToolResult(True, f"no valid symbols match (repo has {len(catalog)} indexed symbols). Try a shorter query or a directory path.")
     more = f"\n…{total - len(ids)} more: narrow with path= or query=" if total > len(ids) else ""
     return ToolResult(True, f"{len(ids)} of {total} valid symbol ids:\n" + "\n".join(ids) + more)
 
@@ -747,20 +799,41 @@ def spec_check(a, ctx):
 
 
 def language_symbols(a, ctx):
-    """List adapter-derived symbols for one file or the indexed polyglot workspace."""
+    """Search the unified cross-language symbol catalog."""
     path_filter = str(a.get("path", "") or "").replace("\\", "/").strip()
     name_filter = str(a.get("query", "") or "").strip().lower()
+    language_filter = str(a.get("language", "") or "").strip().lower()
     index = ctx.ws.index
-    paths = [path_filter] if path_filter else sorted(index.language_symbols)
+    catalog = getattr(index, "symbol_catalog", {})
     rows = []
-    for rel in paths:
-        if rel not in index.language_symbols:
+    for symbol in catalog.values():
+        if path_filter and symbol["file"] != path_filter:
             continue
-        for symbol in index.language_symbols[rel]:
-            if name_filter and name_filter not in symbol.name.lower():
-                continue
-            rows.append(f"{rel}:{symbol.lineno} [{symbol.kind}] {symbol.name}")
-    return ToolResult(True, "\n".join(rows) or "no adapter-indexed symbols found")
+        if language_filter and symbol["language"].lower() != language_filter:
+            continue
+        searchable = (symbol["name"] + " " + symbol["qualified_name"]).lower()
+        if name_filter and name_filter not in searchable:
+            continue
+        rows.append(
+            f'{symbol["file"]}:{symbol["lineno"]} '
+            f'[{symbol["language"]} {symbol["kind"]}] {symbol["qualified_name"]}'
+        )
+    rows.sort(key=str.lower)
+    if rows:
+        return ToolResult(True, "\n".join(rows[:300]))
+    if path_filter:
+        files = [(path, info) for path, info in getattr(index, "language_files", {}).items()
+                 if path == path_filter or path.startswith(path_filter.rstrip("/") + "/")]
+        if files:
+            status = []
+            for path, info in files[:8]:
+                capabilities = info.get("capabilities", {})
+                state = "parser available" if capabilities.get("symbols") else "NOT RUN - parser unavailable"
+                detail = "; ".join(info.get("diagnostics", []))
+                status.append(f'{path} [{info.get("language", "unknown")}] {state}'
+                              + (f": {detail}" if detail else ""))
+            return ToolResult(True, "no indexed symbols matched; file status:\\n" + "\\n".join(status))
+    return ToolResult(True, "no indexed symbols found")
 
 
 def language_dependencies(a, ctx):
@@ -933,7 +1006,12 @@ def execute_language(a, ctx):
         return shlex.quote(str(value).replace("\\", "/"))
 
     language = adapter.language
-    if language == "javascript":
+    if language == "lua":
+        runtime = shutil.which("lua") or shutil.which("luajit")
+        if not runtime:
+            return ToolResult(False, "NOT RUN - Lua/LuaJIT runtime unavailable", mutated=False)
+        commands = [[runtime, str(path)]]
+    elif language == "javascript":
         runtime = shutil.which("node")
         commands = [[runtime, str(path)]]
     elif language == "typescript":
@@ -1095,8 +1173,8 @@ S, I, A, O = "string", "integer", "array", "object"
 T = Tool
 BUILTIN = [
     T("search_code", "hybrid search over Python AST symbols (names, docs, params); use language_symbols for polyglot files", {"query": (S, True, "keywords"), "k": (I, False, "max results"), "tests": ("boolean", False, "include tests")}, search_code),
-    T("read_symbol", "full source of ONE function/class/method. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
-    T("list_symbols", "list Python AST symbol ids; use language_symbols for JavaScript, TypeScript, C, C++, MATLAB and notebook cells", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
+    T("read_symbol", "read the source span for one indexed symbol across languages; Python symbols also include related context. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long Python symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
+    T("list_symbols", "list indexed symbol ids across Python and all registered language adapters", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
     T("read_file", "numbered lines of a text source file; use read_notebook for .ipynb files", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
     T("read_notebook", "first call lists a compact inventory of explicitly delimited cells. Each cell includes CELL_INDEX and copyable CELL_SELECTOR_JSON; copy that selector into edit_notebook_cell. Select cell_id OR cell_index to read complete source; use start_cell/max_cells to page through larger notebooks", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "optional zero-based cell index for complete source"), "cell_id": (S, False, "optional stable cell ID for complete source; do not combine with cell_index"), "start_cell": (I, False, "inventory page start index, default 0"), "max_cells": (I, False, "inventory page size, 1-40, default 10")}, read_notebook),
     T("grep", "regex search across text source files; .ipynb files are excluded, use read_notebook to search within cell structure", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
@@ -1121,11 +1199,11 @@ BUILTIN = [
       add_notebook_cell_tool, readonly=False,
       param_schemas={"cell_type": {"type": "string", "enum": ["code", "markdown", "raw"]}}),
     T("edit_notebook_cell", "replace exactly one Jupyter cell using the opaque CELL_READ_RECEIPT from a complete read_notebook cell read. The receipt binds path, cell identity and exact source fingerprint; stale content is rejected without reconstructing source from rendered text. Never infer the last cell. Preserves metadata and clears stale code outputs (requires write permission)", {"path": (S, True, "relative .ipynb path"), "read_receipt": (S, True, "32-character opaque CELL_READ_RECEIPT issued by read_notebook for this exact path and cell"), "source": (S, True, "complete replacement source for that cell"), "title": (S, False, "short edit description")}, edit_notebook_cell, readonly=False, param_schemas={"read_receipt": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}),
-    T("language_symbols", "list symbols extracted by the registered JavaScript, TypeScript, C, C++, MATLAB/Octave and notebook adapters", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name filter")}, language_symbols),
-    T("language_dependencies", "show heuristic local import/include relationships across indexed non-Python files; edges are explicitly non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
+    T("language_symbols", "search the unified symbol catalog across Python and every registered language adapter", {"path": (S, False, "optional relative file path"), "query": (S, False, "optional case-insensitive symbol-name or qualified-name filter"), "language": (S, False, "optional language filter such as lua, python, rust or go")}, language_symbols),
+    T("language_dependencies", "show best-effort local import/include relationships across indexed non-Python files; each edge reports heuristic or parser-derived confidence and is non-authoritative", {"path": (S, False, "optional source file filter")}, language_dependencies),
     T("language_diagnostics", "run language-specific diagnostics on current or proposed source text (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, language_diagnostics),
     T("format_language", "format current or proposed source text using an available language formatter; returns text without writing it (requires permission)", {"path": (S, True, "relative source file"), "source": (S, False, "optional proposed source buffer")}, format_language),
-    T("execute_language", "execute JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox; flushed runtime prompts are brokered when detectable (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
+    T("execute_language", "execute Lua, JavaScript, TypeScript, C, C++ or MATLAB/Octave source in the sandbox; flushed runtime prompts are brokered when detectable (requires approval)", {"path": (S, True, "relative source file"), "timeout": (I, False, "seconds, default 120")}, execute_language, readonly=False),
     T("shell", "run a shell command (like a terminal) with brokered, flushed input prompts. where=sandbox (default, disposable copy) or repo (your real tree). Read-only commands run freely; others need the user's approval; file changes in the sandbox are verified or rolled back",
       {"command": (S, True, "shell command line"), "where": (S, False, "sandbox|repo"), "timeout": (I, False, "seconds, default 1800")}, shell, readonly=False),
     T("git_log", "recent commits for the repo or a path", {"path": (S, False, "path"), "n": (I, False, "count")}, git_log),

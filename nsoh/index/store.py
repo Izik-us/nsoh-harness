@@ -45,6 +45,9 @@ class Index:
         self.language_files: dict[str, object] = {}
         self.language_symbols: dict[str, list] = {}
         self.language_dependencies: list[dict] = []
+        self.language_metadata: dict[str, dict] = {}
+        # Language-neutral view over Python and every registered adapter symbol.
+        self.symbol_catalog: dict[str, dict] = {}
 
     def close(self):
         self.db.close()
@@ -71,12 +74,14 @@ class Index:
         """Yield supported non-Python source files for the language-adapter index."""
         supported = {ext.lower() for adapter in self.adapters for ext in adapter.extensions}
         supported.discard(".py")
+        supported_names = {name.casefold() for adapter in self.adapters
+                           for name in getattr(adapter, "filenames", ())}
         for dp, dn, fn in os.walk(self.root):
             dn[:] = sorted(d for d in dn if d not in SKIP_DIRS and d not in self.skip_dirs
                            and not d.endswith(".egg-info")
                            and not is_sensitive_path((Path(dp) / d).relative_to(self.root), self.sensitive_excludes))
             for name in sorted(fn):
-                if Path(name).suffix.lower() not in supported:
+                if Path(name).suffix.lower() not in supported and name.casefold() not in supported_names:
                     continue
                 path = Path(dp) / name
                 rel = path.relative_to(self.root).as_posix()
@@ -125,7 +130,7 @@ class Index:
         self.files = files
         self.symbols = {s.id: s for fi in files.values() for s in fi.symbols}
         self.imports = [i for fi in files.values() for i in fi.imports]
-        language_files, language_symbols, sources = {}, {}, {}
+        language_files, language_symbols, language_metadata, sources = {}, {}, {}, {}
         for rel, path in self._walk_languages():
             adapter = detect_adapter(path, self.adapters)
             if adapter is None:
@@ -134,6 +139,7 @@ class Index:
                 source = read_text(path)
                 sources[rel] = source
                 parsed = adapter.parse(path, source)
+                language_metadata[rel] = parsed.data if isinstance(parsed.data, dict) else {}
                 language_files[rel] = {"language": adapter.language, "ok": parsed.ok,
                                        "diagnostics": list(parsed.diagnostics),
                                        "capabilities": adapter.capabilities()}
@@ -148,11 +154,45 @@ class Index:
                                        "diagnostics": [f"index failed: {type(exc).__name__}: {exc}"],
                                        "capabilities": adapter.capabilities()}
                 language_symbols[rel] = []
+                language_metadata[rel] = {}
         self.language_files, self.language_symbols = language_files, language_symbols
+        self.language_metadata = language_metadata
+        # Normalize every adapter symbol into one cross-language catalog. Keep the original
+        # SymbolMetadata object and metadata so language-specific details are never discarded.
+        catalog: dict[str, dict] = {}
+        for rel, file_symbols in language_symbols.items():
+            language = language_files.get(rel, {}).get("language", "unknown")
+            for item in file_symbols:
+                qualified = item.metadata.get("qualified_name", item.name)
+                symbol_id = f"{rel}::{qualified}"
+                catalog[symbol_id] = {
+                    "id": symbol_id, "file": rel, "language": language,
+                    "name": item.name, "qualified_name": qualified, "kind": item.kind,
+                    "parent": item.parent, "lineno": item.lineno,
+                    "end_lineno": item.end_lineno, "metadata": dict(item.metadata),
+                    "source": "adapter",
+                }
+        for item in self.symbols.values():
+            catalog[item.id] = {
+                "id": item.id, "file": item.file, "language": "python",
+                "name": item.name, "qualified_name": item.qualname, "kind": item.kind,
+                "parent": item.parent, "lineno": item.lineno,
+                "end_lineno": item.end_lineno,
+                "metadata": {"signature": item.signature, "doc": item.doc,
+                             "params": item.params, "refs": item.refs,
+                             "bases": item.bases, "decorators": item.decorators},
+                "source": "python-ast",
+            }
+        self.symbol_catalog = catalog
         known = set(language_files) | set(files)
         dependencies = []
         candidates = ("", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h",
-                      ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m")
+                      ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m", ".lua", ".rs", ".go",
+                      ".java", ".cs", ".kt", ".kts", ".swift", ".rb", ".php", ".r", ".jl",
+                      ".sql", ".sh", ".bash", ".ex", ".exs", ".hs", ".ml", ".mli",
+                      ".scala", ".sc", ".dart", ".zig", ".html", ".css", ".scss",
+                      ".json", ".yaml", ".yml", ".toml", ".xml", ".md", ".proto",
+                      ".graphql", ".gql", ".hcl", ".tf", ".nix", ".vue", ".svelte")
         for rel in language_files:
             source = sources.get(rel)
             if source is None:
@@ -166,19 +206,38 @@ class Index:
             elif language in {"c", "cpp"}:
                 specifiers = re.findall(r"""^\s*#\s*include\s*"([^"]+)" """.rstrip(), source, re.M)
             elif language == "matlab":
-                specifiers = re.findall(r"(?m)^\s*import\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)", source)
+                specifiers = re.findall(r"(?m)^\\s*import\\s+([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)", source)
             else:
-                specifiers = []
+                specifiers = language_metadata.get(rel, {}).get("imports", [])
             for specifier in specifiers:
                 target = None
+                confidence = "heuristic"
                 if language in {"javascript", "typescript", "c", "cpp"} and (
                         specifier.startswith(".") or language in {"c", "cpp"}):
                     base = (Path(rel).parent / specifier).as_posix()
                     options = [base] if Path(base).suffix else [base + ext for ext in candidates if ext]
                     target = next((Path(option).as_posix() for option in options
                                    if Path(option).as_posix() in known), None)
-                dependencies.append({"source": rel, "specifier": specifier, "target": target,
-                                     "kind": "imports", "confidence": "heuristic",
+                elif str(specifier).startswith((".", "/")):
+                    confidence = "tree-sitter"
+                    base = (Path(rel).parent / str(specifier)).as_posix()
+                    options = [base] if Path(base).suffix else [base + ext for ext in candidates if ext]
+                    target = next((Path(option).as_posix() for option in options
+                                   if Path(option).as_posix() in known), None)
+                elif language_metadata.get(rel, {}).get("imports"):
+                    confidence = language_metadata[rel].get("import_confidence", "tree-sitter")
+                if language == "lua":
+                    confidence = language_metadata.get(rel, {}).get("import_confidence", "lexical")
+                    module_path = str(specifier)
+                    if not module_path.startswith((".", "/")):
+                        module_path = module_path.replace(".", "/")
+                    relative_base = (Path(rel).parent / module_path).as_posix()
+                    options = [relative_base + ".lua", (Path(relative_base) / "init.lua").as_posix(),
+                               module_path + ".lua", (Path(module_path) / "init.lua").as_posix()]
+                    target = next((Path(option).as_posix() for option in options
+                                   if Path(option).as_posix() in known), target)
+                dependencies.append({"source": rel, "specifier": str(specifier), "target": target,
+                                     "kind": "imports", "confidence": confidence,
                                      "resolution": "resolved" if target else "unresolved"})
         self.language_dependencies = dependencies
         self.stats = {"files": len(files), "symbols": len(self.symbols), "reindexed": changed,
