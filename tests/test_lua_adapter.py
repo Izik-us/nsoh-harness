@@ -55,6 +55,8 @@ def test_index_builds_one_symbol_catalog_for_python_and_lua(tmp_path):
                    for item in catalog.values())
         assert any(item["language"] == "lua" and item["name"] == "run"
                    for item in catalog.values())
+        assert any(edge["source"] == "init.lua" and edge["specifier"] == "foo.bar"
+                   and edge["target"] == "foo/bar.lua" for edge in index.language_dependencies)
     finally:
         index.close()
 
