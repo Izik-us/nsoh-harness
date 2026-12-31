@@ -1,6 +1,9 @@
 from nsoh.adapters.lua import LuaAdapter
 from nsoh.adapters.registry import default_adapters, detect_adapter
+from types import SimpleNamespace
+
 from nsoh.index.store import Index
+from nsoh.tools.builtin import list_symbols, read_symbol
 
 
 def test_lua_adapter_extracts_functions_methods_and_tables(tmp_path):
@@ -72,3 +75,28 @@ end
     assert not names.intersection({
         "hidden_comment", "hidden_string", "hidden_long_string", "hidden_long_comment"
     })
+
+
+def test_read_and_list_symbols_work_for_non_python_catalog_entries(tmp_path):
+    source = "local M = {}\\nfunction M.setup(opts)\\n    return opts\\nend\\n"
+    path = tmp_path / "init.lua"
+    path.write_text(source, encoding="utf-8")
+    index = Index(tmp_path, tmp_path / ".nsoh-index.sqlite3")
+    try:
+        index.update()
+        ctx = SimpleNamespace(
+            ws=SimpleNamespace(
+                index=index,
+                sb=SimpleNamespace(path=tmp_path),
+                con=SimpleNamespace(sensitive_excludes=()),
+            )
+        )
+        symbol_id = "init.lua::M.setup"
+        listed = list_symbols({"query": "setup"}, ctx)
+        assert listed.ok and symbol_id in listed.output
+        read = read_symbol({"symbol": symbol_id}, ctx)
+        assert read.ok
+        assert "function M.setup(opts)" in read.output
+        assert "lua method M.setup" in read.output
+    finally:
+        index.close()
