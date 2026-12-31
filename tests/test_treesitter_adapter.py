@@ -119,14 +119,25 @@ def test_registry_detects_broad_language_families(tmp_path):
         "document.xml": "xml", "README.md": "markdown", "README.mdx": "mdx", "schema.proto": "proto",
         "api.graphql": "graphql", "main.tf": "hcl", "flake.nix": "nix",
         "App.vue": "vue", "App.svelte": "svelte", "Dockerfile": "dockerfile",
-        "Makefile": "make", "CMakeLists.txt": "cmake", "settings.ini": "ini",
-        "solver.f90": "fortran", "top.sv": "systemverilog", "design.vhd": "vhdl",
+        "Makefile": "make", "settings.ini": "ini",
+        "solver.f90": "fortran", "design.vhd": "vhdl",
         "boot.asm": "asm", "tool.pm": "perl", "main.clj": "clojure",
         "server.erl": "erlang", "Core.fs": "fsharp", "build.ps1": "powershell",
-        "build.gradle": "groovy", "contract.sol": "solidity", "rules.prolog": "prolog",
+        "build.gradle": "groovy", "contract.sol": "solidity", "rules.prolog": "prolog", "core.lisp": "commonlisp",
     }
     adapters = default_adapters()
     for filename, language in cases.items():
         adapter = detect_adapter(tmp_path / filename, adapters)
         assert adapter is not None, filename
         assert adapter.language == language, filename
+
+
+def test_registered_tree_sitter_grammars_exist_in_installed_pack():
+    from tree_sitter_language_pack import Pack
+
+    _pack.cache_clear()
+    pack = Pack.new()
+    registered = [adapter for adapter in default_adapters()
+                  if isinstance(adapter, TreeSitterAdapter)]
+    missing = sorted({adapter.grammar for adapter in registered if not pack.has_language(adapter.grammar)})
+    assert not missing, f"unavailable Tree-sitter grammar identifiers: {missing}"
