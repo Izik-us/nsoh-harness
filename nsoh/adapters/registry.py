@@ -40,7 +40,8 @@ def default_adapters():
             TreeSitterAdapter("html", (".html", ".htm")),
             TreeSitterAdapter("css", (".css",)),
             TreeSitterAdapter("scss", (".scss",)),
-            TreeSitterAdapter("json", (".json", ".jsonc")),
+            TreeSitterAdapter("json", (".json",)),
+            TreeSitterAdapter("jsonc", (".jsonc",)),
             TreeSitterAdapter("yaml", (".yaml", ".yml")),
             TreeSitterAdapter("toml", (".toml",)),
             TreeSitterAdapter("xml", (".xml",)),
@@ -59,7 +60,24 @@ def default_adapters():
             TreeSitterAdapter("csv", (".csv", ".tsv")),
             TreeSitterAdapter("latex", (".tex",)),
             TreeSitterAdapter("rst", (".rst",)),
-            TreeSitterAdapter("mdx", (".mdx",), grammar="mdx")]
+            TreeSitterAdapter("mdx", (".mdx",), grammar="mdx"),
+            TreeSitterAdapter("fortran", (".f", ".for", ".f90", ".f95", ".f03", ".f08")),
+            TreeSitterAdapter("verilog", (".v", ".vh")),
+            TreeSitterAdapter("systemverilog", (".sv", ".svh")),
+            TreeSitterAdapter("vhdl", (".vhd", ".vhdl")),
+            TreeSitterAdapter("asm", (".asm", ".s")),
+            TreeSitterAdapter("perl", (".pm",)),
+            TreeSitterAdapter("clojure", (".clj", ".cljs", ".cljc", ".edn")),
+            TreeSitterAdapter("erlang", (".erl", ".hrl")),
+            TreeSitterAdapter("fsharp", (".fs", ".fsi", ".fsx")),
+            TreeSitterAdapter("powershell", (".ps1", ".psm1", ".psd1")),
+            TreeSitterAdapter("groovy", (".groovy", ".gradle")),
+            TreeSitterAdapter("solidity", (".sol",)),
+            TreeSitterAdapter("prolog", (".prolog",)),
+            TreeSitterAdapter("racket", (".rkt",)),
+            TreeSitterAdapter("lisp", (".lisp", ".lsp")),
+            TreeSitterAdapter("elm", (".elm",)),
+            TreeSitterAdapter("purescript", (".purs",))]
 
 
 def detect_adapter(path: str | Path, adapters=None):
