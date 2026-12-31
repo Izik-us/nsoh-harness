@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 import sys
 
@@ -160,3 +161,17 @@ def test_symbol_search_explains_when_optional_parser_is_not_available():
     assert result.ok
     assert "NOT RUN - parser unavailable" in result.output
     assert "nsoh-ts-install rust" in result.output
+
+
+def test_real_cached_tree_sitter_parser_extracts_rust_declarations():
+    pytest.importorskip("tree_sitter_language_pack")
+    _pack.cache_clear()
+    pack = _pack()
+    if not pack.has_parser("rust"):
+        pytest.skip("the CI polyglot job pre-installs the Rust grammar")
+    result = TreeSitterAdapter("rust", (".rs",)).parse(
+        Path("engine.rs"),
+        "pub struct Engine;\\nimpl Engine { pub fn run(&self) -> i32 { 42 } }\\n",
+    )
+    assert result.ok, result.diagnostics
+    assert any(symbol.name == "Engine" and symbol.kind == "struct" for symbol in result.symbols)
