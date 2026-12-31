@@ -80,6 +80,21 @@ jobs:
       - run: node --check vscode-extension/extension.js
       - run: node -e "JSON.parse(require('fs').readFileSync('vscode-extension/package.json', 'utf8'))"
 
+  polyglot-adapters:
+    # Validate the optional parser backend and every registered grammar name.
+    # has_language() is cache/manifest-only: this job does not download grammars.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.1.0
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev,polyglot]"
+      - run: python -m pip check
+      - run: python -m pytest -q --no-header -p no:cacheprovider tests/test_treesitter_adapter.py
+
   notebook-kernel:
     # Installs the notebook extra and registers a kernel so the real-kernel
     # notebook tests run instead of skipping.
