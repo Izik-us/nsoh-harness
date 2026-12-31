@@ -98,7 +98,7 @@ class LuaAdapter(LanguageAdapter):
 
         def function_end(function_offset: int, fallback_line: int) -> tuple[int, bool]:
             depth = 0
-            tokens = re.finditer(r"\\b(function|if|do|repeat|end|until)\\b", masked[function_offset:])
+            tokens = re.finditer(r"\b(function|if|do|repeat|end|until)\b", masked[function_offset:])
             for token in tokens:
                 word = token.group(1)
                 if word in {"function", "if", "do", "repeat"}:
@@ -123,7 +123,7 @@ class LuaAdapter(LanguageAdapter):
                 parent = raw_name.rsplit(".", 1)[0] if "." in raw_name else (
                     raw_name.rsplit(":", 1)[0] if ":" in raw_name else None
                 )
-                function_match = re.search(r"\\bfunction\\b", masked[match.start():match.end()])
+                function_match = re.search(r"\bfunction\b", masked[match.start():match.end()])
                 function_offset = match.start() + function_match.start() if function_match else match.start()
                 end_line, end_known = function_end(function_offset, line)
                 symbols.append(SymbolMetadata(
@@ -145,7 +145,7 @@ class LuaAdapter(LanguageAdapter):
                 ))
 
         imports = []
-        for match in re.finditer(r"\\brequire\\s*(?:\\(\\s*)?", masked):
+        for match in re.finditer(r"\brequire\s*(?:\(\s*)?", masked):
             pos = match.end()
             if pos >= len(text) or text[pos] not in {"'", '"'}:
                 continue
