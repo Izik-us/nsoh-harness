@@ -113,7 +113,30 @@ def _related(ctx, s) -> str:
 
 
 def read_symbol(a, ctx):
-    s, err, note = _need(ctx, a["symbol"])
+    symbol_ref = str(a["symbol"])
+    record = getattr(ctx.ws.index, "symbol_catalog", {}).get(symbol_ref)
+    if record and record.get("source") != "python-ast":
+        try:
+            rel, path = _workspace_path(ctx.ws.sb.path, record["file"])
+        except ValueError as exc:
+            return ToolResult(False, f"invalid symbol path: {exc}", mutated=False)
+        if not path.is_file() or is_sensitive_path(rel, ctx.ws.con.sensitive_excludes):
+            return ToolResult(False, f"symbol source is unavailable: {rel}", mutated=False)
+        lines = read_text(path).split("\n")
+        start = max(1, int(record["lineno"]))
+        end = max(start, int(record.get("end_lineno") or start))
+        end = min(len(lines), end)
+        if end - start + 1 > PART_LINES:
+            end = start + PART_LINES - 1
+        body = "\n".join(f"{number:>5}  {lines[number - 1]}"
+                           for number in range(start, end + 1))
+        label = f'{record["language"]} {record["kind"]} {record["qualified_name"]}'
+        return ToolResult(
+            True, f"# {rel}:{start}-{end} [{label}]\n{body}",
+            [(f"{label} at {rel}:{start}-{end}", [rel])],
+            reads=[(rel, start, end)],
+        )
+    s, err, note = _need(ctx, symbol_ref)
     if err:
         return err
     lines = ctx.ws.index.source(s).split("\n")
@@ -138,9 +161,24 @@ def read_symbol(a, ctx):
 
 
 def list_symbols(a, ctx):
-    ids, total = ctx.ws.book.list(str(a.get("path", "") or ""), str(a.get("query", "") or ""), min(int(a.get("limit", 60) or 60), 200))
+    path_filter = str(a.get("path", "") or "").replace("\\", "/").strip()
+    query = str(a.get("query", "") or "").strip().lower()
+    limit = min(max(1, int(a.get("limit", 60) or 60)), 200)
+    catalog = getattr(ctx.ws.index, "symbol_catalog", {})
+    matches = []
+    for record in catalog.values():
+        file_path = record["file"]
+        if path_filter and not (file_path == path_filter or file_path.startswith(path_filter.rstrip("/") + "/")):
+            continue
+        searchable = (record["name"] + " " + record["qualified_name"]).lower()
+        if query and query not in searchable:
+            continue
+        matches.append(record)
+    matches.sort(key=lambda item: (item["file"], item["lineno"], item["qualified_name"].lower()))
+    ids = [item["id"] for item in matches[:limit]]
+    total = len(matches)
     if not ids:
-        return ToolResult(True, f"no valid symbols match (repo has {len(ctx.ws.book)} symbols). Try a shorter query or a directory path.")
+        return ToolResult(True, f"no valid symbols match (repo has {len(catalog)} indexed symbols). Try a shorter query or a directory path.")
     more = f"\n…{total - len(ids)} more: narrow with path= or query=" if total > len(ids) else ""
     return ToolResult(True, f"{len(ids)} of {total} valid symbol ids:\n" + "\n".join(ids) + more)
 
@@ -1103,7 +1141,7 @@ T = Tool
 BUILTIN = [
     T("search_code", "hybrid search over Python AST symbols (names, docs, params); use language_symbols for polyglot files", {"query": (S, True, "keywords"), "k": (I, False, "max results"), "tests": ("boolean", False, "include tests")}, search_code),
     T("read_symbol", "full source of ONE function/class/method. Argument is a symbol id like pkg/core.py::Calculator.total or a bare name; NOT a module or import path. Long symbols come in parts (part=N)", {"symbol": (S, True, "symbol reference"), "part": (I, False, "page of a long symbol, default 1")}, read_symbol),
-    T("list_symbols", "list Python AST symbol ids; use language_symbols for JavaScript, TypeScript, C, C++, MATLAB and notebook cells", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
+    T("list_symbols", "list indexed symbol ids across Python and all registered language adapters", {"path": (S, False, "dir or file prefix"), "query": (S, False, "keywords"), "limit": (I, False, "max ids, default 60")}, list_symbols),
     T("read_file", "numbered lines of a text source file; use read_notebook for .ipynb files", {"path": (S, True, "relative path"), "start": (I, False, "first line"), "end": (I, False, "last line")}, read_file),
     T("read_notebook", "first call lists a compact inventory of explicitly delimited cells. Each cell includes CELL_INDEX and copyable CELL_SELECTOR_JSON; copy that selector into edit_notebook_cell. Select cell_id OR cell_index to read complete source; use start_cell/max_cells to page through larger notebooks", {"path": (S, True, "relative .ipynb path"), "cell_index": (I, False, "optional zero-based cell index for complete source"), "cell_id": (S, False, "optional stable cell ID for complete source; do not combine with cell_index"), "start_cell": (I, False, "inventory page start index, default 0"), "max_cells": (I, False, "inventory page size, 1-40, default 10")}, read_notebook),
     T("grep", "regex search across text source files; .ipynb files are excluded, use read_notebook to search within cell structure", {"pattern": (S, True, "python regex"), "glob": (S, False, "path glob, default * across supported text files")}, grep),
