@@ -83,7 +83,11 @@ end
 
 
 def test_read_and_list_symbols_work_for_non_python_catalog_entries(tmp_path):
-    source = "local M = {}\\nfunction M.setup(opts)\\n    return opts\\nend\\n"
+    source = """local M = {}
+function M.setup(opts)
+    return opts
+end
+"""
     path = tmp_path / "init.lua"
     path.write_text(source, encoding="utf-8")
     index = Index(tmp_path, tmp_path / ".nsoh-index.sqlite3")
