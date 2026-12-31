@@ -126,8 +126,8 @@ class TreeSitterAdapter(LanguageAdapter):
                 "error_count": error_count}
         symbols.sort(key=lambda symbol: (symbol.lineno, symbol.end_lineno, symbol.name))
         return AdapterResult(
-            error_count == 0, f"Tree-sitter parsed {self.grammar}",
-            symbols=symbols, diagnostics=diagnostics, data=data,
+            True, f"Tree-sitter parsed {self.grammar}",
+            symbols=symbols, diagnostics=diagnostics, data=data, best_effort=bool(error_count),
         )
 
 
