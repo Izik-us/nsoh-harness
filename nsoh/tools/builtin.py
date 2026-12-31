@@ -32,7 +32,7 @@ from ..web.tools import WEB_TOOLS
 from .registry import Registry, Tool, ToolContext, ToolResult, recall_page_chars
 from .registry import page_bounds as _page_bounds
 
-TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".md", ".toml", ".json", ".yml", ".yaml", ".txt", ".cfg")
+TEXT_EXT = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".m", ".lua", ".rs", ".go", ".java", ".cs", ".kt", ".kts", ".swift", ".rb", ".php", ".r", ".jl", ".sql", ".sh", ".bash", ".zsh", ".ex", ".exs", ".hs", ".ml", ".mli", ".scala", ".sc", ".dart", ".zig", ".html", ".htm", ".css", ".scss", ".md", ".mdx", ".markdown", ".rst", ".tex", ".toml", ".json", ".jsonc", ".yml", ".yaml", ".xml", ".ini", ".cfg", ".properties", ".csv", ".tsv", ".proto", ".graphql", ".gql", ".hcl", ".tf", ".nix", ".vue", ".svelte", ".dockerfile", ".mk", ".cmake", ".txt")
 
 
 def _sym(ctx: ToolContext, ref: str):
