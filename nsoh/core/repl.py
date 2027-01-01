@@ -20,6 +20,7 @@ from ..utilities.permissions import Permissions, is_readonly
 from ..utilities.shell import run_shell
 from ..utilities.telemetry import Telemetry, context_window, fmt_k, model_state
 from ..utilities.textio import SafeOut, child_env, read_text, write_text
+from ..index.store import index_counts
 from .agent import AgentLoop
 from .models import ModelManager
 from .session import Session
@@ -110,8 +111,10 @@ class Repl:
 
     def banner(self):
         st = self.ws.index.stats if self.ws else {}
+        files, symbols = index_counts(st)
         self.ui.banner(__version__, self.llm.model, self.cfg.num_ctx, self.cfg.pack_budget, Path(self.cfg.repo).name,
-                       st.get("files", "?"), st.get("symbols", "?"), len(self.reg.tools), self.perms.mode, self.session.id, self.mem.tiers())
+                       files if self.ws else "?", symbols if self.ws else "?", len(self.reg.tools),
+                       self.perms.mode, self.session.id, self.mem.tiers())
         if self.session.turns:
             self.p(self.c("90", f"  resumed session: {len(self.session.turns)} earlier turn(s), {len(self.session.steps)} steps — the agent remembers them"))
 
@@ -336,7 +339,8 @@ class Repl:
         info = self.models.show(self.llm.model) if hasattr(self.llm, "url") else {}
         if info and "error" not in info:
             self.p(f"model {self.llm.model}: {info.get('params')} {info.get('quant')} · family {info.get('family')} · max ctx {info.get('max_ctx')} · {info.get('capabilities')}")
-        self.p(f"index: {self.ws.index.stats['files']} files / {self.ws.index.stats['symbols']} symbols · sandbox commits {len(self.ws.commits)} · memory {self.mem.tiers()}")
+        files, symbols = index_counts(self.ws.index.stats)
+        self.p(f"index: {files} files / {symbols} symbols · sandbox commits {len(self.ws.commits)} · memory {self.mem.tiers()}")
 
     def cmd_metrics(self, a, r): self.p(self.tel.render())
     cmd_usage = cmd_metrics

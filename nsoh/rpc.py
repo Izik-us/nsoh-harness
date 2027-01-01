@@ -9,6 +9,7 @@ from .core.agent import AgentLoop
 from .core.models import ModelManager
 from .core.session import Session
 from .core.workspace import Workspace
+from .index.store import index_counts
 from .llm import providers as llm_providers
 from .memory.manager import MemoryManager
 from .patches import PatchStore
@@ -145,7 +146,8 @@ class RpcServer:
             mcp = detect_mcp_servers(self.cfg.repo)
             ollama_state = (model_state(self.cfg.ollama_url, self.llm.model)
                             if self.provider == "ollama" and hasattr(self.llm, "url") else None)
-            return {"model": self.llm.model, "repo": str(self.cfg.repo), "files": ws.index.stats["files"], "symbols": ws.index.stats["symbols"],
+            files, symbols = index_counts(ws.index.stats)
+            return {"model": self.llm.model, "repo": str(self.cfg.repo), "files": files, "symbols": symbols,
                     "provider": self.provider, "provider_name": self.provider_name, "url": self.active_url,
                     "ollama_url": self.cfg.ollama_url, "model_state": ollama_state,
                     "metrics": self.tel.render(), "memory": self.mem.tiers(), "commits": len(ws.commits),

@@ -276,6 +276,13 @@ class ThoughtGraph:
             return ["graph batch rejected atomically: " + "; ".join(schema_errors[:3])]
         before = self.to_json()
         original_nodes = dict(self.nodes)
+
+        def resolve(ref: str) -> str:
+            if ref != "FOCUS":
+                return ref
+            focus = self.focus()
+            return focus.id if focus is not None else self.root.id
+
         for op in ops:
             try:
                 if not isinstance(op, dict):
@@ -288,7 +295,7 @@ class ThoughtGraph:
                     if "parent" in op and not isinstance(parent, str):
                         raise TypeError("parent must be a node id string")
                     score = op.get("score", 0.5)
-                    self.add(op["kind"], op["text"], [parent] if parent else None, score, step)
+                    self.add(op["kind"], op["text"], [resolve(parent)] if parent else None, score, step)
                 elif k == "status":
                     if set(op) - {"op", "id", "status"}:
                         raise ValueError("status contains unsupported fields")
@@ -297,11 +304,12 @@ class ThoughtGraph:
                             for n in self.nodes.values()):
                         raise ValueError(f"{op['status']} is derived from attached evidence: attach evidence "
                                          f"to {op['id']} first (status may set open, done or blocked)")
-                    self.set_status(op["id"], op["status"])
+                    self.set_status(resolve(op["id"]), op["status"])
                 elif k == "evidence":
                     if set(op) - {"op", "id", "stance", "text", "source"}:
                         raise ValueError("evidence contains unsupported fields")
-                    self.evidence(op["id"], op.get("stance", ""), op.get("text", ""), step, op.get("source"))
+                    self.evidence(resolve(op["id"]), op.get("stance", ""), op.get("text", ""), step,
+                                  op.get("source"))
                 else:
                     raise ValueError(f"unknown graph op {k!r}")
             except (KeyError, ValueError, TypeError, AttributeError, OverflowError) as e:

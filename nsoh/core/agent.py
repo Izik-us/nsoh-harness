@@ -55,8 +55,8 @@ VIEW_CEILING = 6000                          # full output remains available via
 FINISH_GATE_LIMIT = 2                        # consecutive finish-gate refusals before an answer is accepted as unverified
 RETRIEVAL_TOOLS = {
     "find_callers", "find_callees", "grep", "impact", "list_dir", "list_symbols",
-    "overview", "reach", "read_file", "read_symbol", "read_notebook", "repo_map", "retrieve",
-    "search_code", "spec_check",
+    "language_dependencies", "language_symbols", "overview", "reach", "read_file",
+    "read_symbol", "read_notebook", "repo_map", "retrieve", "search_code", "spec_check",
 }
 
 

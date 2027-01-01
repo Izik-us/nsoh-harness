@@ -14,7 +14,7 @@ from ..core.apcm import EvidenceStore, fit_feedback
 from ..core.input_broker import InputBroker
 from ..core.schemas import EDIT_SCHEMA, localize_schema
 from ..index.graph import CodeGraph
-from ..index.store import Index
+from ..index.store import Index, index_counts
 from ..index.summaries import Summarizer
 from ..index.symbols import is_test_file
 from ..llm.client import LLM
@@ -103,7 +103,8 @@ class Orchestrator:
             self.index = Index(self.sb.path, self.cfg.state_dir / "index.db", self.con.ignore, {self.cfg.state_dirname},
                                self.con.sensitive_excludes)
             self._reindex()
-            self.log(f"indexed {self.index.stats['files']} files / {self.index.stats['symbols']} symbols")
+            files, symbols = index_counts(self.index.stats)
+            self.log(f"indexed {files} files / {symbols} symbols")
             subs = subtasks or self.decomposer.plan(goal)
             self.log(f"plan: {len(subs)} subtask(s): " + "; ".join(s.title for s in subs))
             report.ok = True

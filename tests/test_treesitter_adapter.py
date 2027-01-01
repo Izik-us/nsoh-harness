@@ -6,7 +6,7 @@ import pytest
 
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.adapters.treesitter import TreeSitterAdapter, _pack
-from nsoh.tools.builtin import language_symbols
+from nsoh.tools.builtin import language_symbols, read_symbol
 
 
 class FakeFeature:
@@ -161,6 +161,44 @@ def test_symbol_search_explains_when_optional_parser_is_not_available():
     assert result.ok
     assert "NOT RUN - parser unavailable" in result.output
     assert "nsoh-ts-install rust" in result.output
+
+
+def test_language_symbol_output_contains_exact_cross_language_id():
+    ctx = SimpleNamespace(ws=SimpleNamespace(index=SimpleNamespace(
+        symbol_catalog={
+            "lib.rs::rust_visible": {
+                "id": "lib.rs::rust_visible", "file": "lib.rs", "language": "rust",
+                "name": "rust_visible", "qualified_name": "rust_visible", "kind": "function",
+                "lineno": 1, "end_lineno": 1, "source": "adapter",
+            },
+        },
+        language_files={},
+    )))
+    result = language_symbols({"query": "rust_visible"}, ctx)
+    assert result.ok
+    assert "lib.rs::rust_visible [rust function] lib.rs:1" in result.output
+
+
+def test_read_symbol_resolves_bare_cross_language_name(tmp_path):
+    source = tmp_path / "lib.rs"
+    source.write_text("pub fn rust_visible(x: i32) -> i32 { x + 1 }\n", encoding="utf-8")
+    ctx = SimpleNamespace(
+        ws=SimpleNamespace(
+            sb=SimpleNamespace(path=tmp_path),
+            con=SimpleNamespace(sensitive_excludes=()),
+            index=SimpleNamespace(symbol_catalog={
+                "lib.rs::rust_visible": {
+                    "id": "lib.rs::rust_visible", "file": "lib.rs", "language": "rust",
+                    "name": "rust_visible", "qualified_name": "rust_visible", "kind": "function",
+                    "lineno": 1, "end_lineno": 1, "source": "adapter",
+                },
+            }),
+        ),
+    )
+    result = read_symbol({"symbol": "rust_visible"}, ctx)
+    assert result.ok
+    assert "# lib.rs:1-1 [rust function rust_visible]" in result.output
+    assert "pub fn rust_visible" in result.output
 
 
 def test_real_cached_tree_sitter_parser_extracts_rust_declarations():

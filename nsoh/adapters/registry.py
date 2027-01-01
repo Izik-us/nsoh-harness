@@ -12,6 +12,7 @@ from .polyglot import (
     JavaScriptAdapter,
     MatlabAdapter,
     TypeScriptAdapter,
+    detect_c_family_header,
 )
 from .python_adapter import PythonAdapter
 
@@ -78,5 +79,10 @@ def default_adapters():
 
 def detect_adapter(path: str | Path, adapters=None):
     adapters = adapters or default_adapters()
+    if Path(path).suffix.lower() == ".h":
+        c_adapter = next((adapter for adapter in adapters if adapter.language == "c"), None)
+        cpp_adapter = next((adapter for adapter in adapters if adapter.language == "cpp"), None)
+        if c_adapter is not None and cpp_adapter is not None:
+            return cpp_adapter if detect_c_family_header(Path(path)) == "cpp" else c_adapter
     matches = [adapter for adapter in adapters if adapter.detects(path)]
     return matches[0] if len(matches) == 1 else None

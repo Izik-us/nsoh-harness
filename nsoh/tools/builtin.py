@@ -114,7 +114,17 @@ def _related(ctx, s) -> str:
 
 def read_symbol(a, ctx):
     symbol_ref = str(a["symbol"])
-    record = getattr(ctx.ws.index, "symbol_catalog", {}).get(symbol_ref)
+    catalog = getattr(ctx.ws.index, "symbol_catalog", {})
+    record = catalog.get(symbol_ref)
+    if record is None:
+        candidates = [item for item in catalog.values()
+                      if item.get("source") != "python-ast" and item["name"] == symbol_ref]
+        if len(candidates) == 1:
+            record = candidates[0]
+        elif len(candidates) > 1:
+            ids = ", ".join(sorted(item["id"] for item in candidates[:8]))
+            return ToolResult(False, f"ambiguous cross-language symbol {symbol_ref!r}; use one of: {ids}",
+                              mutated=False)
     if record and record.get("source") != "python-ast":
         try:
             rel, path = _workspace_path(ctx.ws.sb.path, record["file"])
@@ -815,8 +825,8 @@ def language_symbols(a, ctx):
         if name_filter and name_filter not in searchable:
             continue
         rows.append(
-            f'{symbol["file"]}:{symbol["lineno"]} '
-            f'[{symbol["language"]} {symbol["kind"]}] {symbol["qualified_name"]}'
+            f'{symbol["id"]} [{symbol["language"]} {symbol["kind"]}] '
+            f'{symbol["file"]}:{symbol["lineno"]}'
         )
     rows.sort(key=str.lower)
     if rows:

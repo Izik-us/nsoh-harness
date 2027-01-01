@@ -51,6 +51,20 @@ def test_graph_batch_rejects_bad_parent_without_partial_mutation():
     assert g.apply_ops([{"op": "remove", "id": "h1"}], 1)[0].find("unknown graph op") >= 0
 
 
+def test_graph_focus_placeholder_resolves_for_add_evidence_and_status():
+    g = ThoughtGraph("goal")
+    focus = g.add("hypothesis", "focus hypothesis", score=0.9, step=1)
+    assert g.apply_ops([{"op": "add", "kind": "action", "text": "work on focus",
+                         "parent": "FOCUS"}], 1) == []
+    child = next(node for node in g.nodes.values() if node.text == "work on focus")
+    assert child.parents == [focus.id]
+    assert g.apply_ops([{"op": "evidence", "id": "FOCUS", "stance": "supports",
+                         "text": "focus evidence", "source": 1}], 1) == []
+    assert g.apply_ops([{"op": "status", "id": "FOCUS", "status": "done"}], 1) == []
+    assert focus.status == "supported"
+    assert child.status == "done"
+
+
 def test_ledger_staleness_and_semantic(toy):
     idx = Index(toy, toy / ".nsoh" / "i.db")
     idx.update()

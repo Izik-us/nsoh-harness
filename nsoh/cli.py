@@ -11,7 +11,7 @@ from pathlib import Path
 from .index.graph import CodeGraph
 from .index.repomap import render_repo_map
 from .index.spec import check_readme
-from .index.store import Index
+from .index.store import Index, index_counts
 from .llm.client import OllamaLLM
 from .memory.constitution import Constitution
 from .retrieval.hybrid import Searcher
@@ -91,8 +91,9 @@ def _ignore_state_dir(cfg):
 
 def cmd_index(a):
     _, _, _, g, st = _load(a)
+    files, symbols = index_counts(st)
     print(
-        f"{st['files']} files, {st['symbols']} symbols, {sum(len(v) for v in g.out.values())} edges, reindexed {st['reindexed']}"
+        f"{files} files, {symbols} symbols, {sum(len(v) for v in g.out.values())} edges, reindexed {st['reindexed']}"
     )
     for e in st["parse_errors"][:10]:
         print("  parse error:", e)

@@ -21,7 +21,7 @@ from nsoh.adapters.polyglot import (
 from nsoh.adapters.registry import default_adapters, detect_adapter
 from nsoh.core.session import Session
 from nsoh.core.workspace import Workspace
-from nsoh.index.store import Index
+from nsoh.index.store import Index, index_counts
 from nsoh.llm.client import ScriptedLLM
 from nsoh.reasoning.got import ThoughtGraph
 from nsoh.tools.builtin import default_registry
@@ -245,6 +245,36 @@ def test_index_discovers_non_python_adapter_symbols(tmp_path):
         assert any(s.name == "total" for s in index.language_symbols["app.js"])
     finally:
         index.close()
+
+
+def test_generic_h_header_uses_cpp_detection_and_catalog(tmp_path):
+    header = tmp_path / "api.h"
+    header.write_text(
+        "#pragma once\nclass ApiHeader { public: int cppVisible(int x); };\n",
+        encoding="utf-8",
+    )
+    adapter = detect_adapter(header)
+    assert adapter is not None
+    assert adapter.language == "cpp"
+    result = adapter.parse(header, header.read_text(encoding="utf-8"))
+    assert any(symbol.name == "ApiHeader" and symbol.kind == "class"
+               for symbol in result.symbols)
+    index = Index(tmp_path, tmp_path / ".nsoh-index.db")
+    try:
+        index.update()
+        assert index.language_files["api.h"]["language"] == "cpp"
+        assert any(symbol.name == "ApiHeader" and symbol.kind == "class"
+                   for symbol in index.language_symbols["api.h"])
+        assert "api.h::ApiHeader" in index.symbol_catalog
+    finally:
+        index.close()
+
+
+def test_index_counts_include_adapter_files_and_symbols():
+    assert index_counts({
+        "files": 2, "symbols": 5,
+        "language_files": 3, "language_symbols": 7,
+    }) == (5, 12)
 
 
 def test_c_and_cpp_format_capability_matches_implemented_formatter(monkeypatch, tmp_path):

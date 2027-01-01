@@ -21,6 +21,14 @@ MAX_FILE_BYTES = 1_500_000
 SCHEMA_VERSION = "3"   # bump whenever FileIndex/Symbol content changes; a mismatching cache is rebuilt
 
 
+def index_counts(stats: dict) -> tuple[int, int]:
+    """Return combined Python + adapter file and symbol counts."""
+    return (
+        int(stats.get("files", 0) or 0) + int(stats.get("language_files", 0) or 0),
+        int(stats.get("symbols", 0) or 0) + int(stats.get("language_symbols", 0) or 0),
+    )
+
+
 class Index:
     def __init__(self, root, db_path, ignore=(), skip_dirs=(), sensitive_excludes=None):
         self.root, self.ignore, self.skip_dirs = Path(root), list(ignore), set(skip_dirs)

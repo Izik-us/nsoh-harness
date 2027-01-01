@@ -156,6 +156,17 @@ def _header_is_cpp(path: Path, text: str, entry: dict | None) -> bool:
     return cpp_count > c_count
 
 
+def detect_c_family_header(path: Path) -> str:
+    """Classify a generic .h file as C or C++ using project/neighbor evidence."""
+    path = Path(path)
+    try:
+        text = decode_bytes(path.read_bytes())[0]
+    except OSError:
+        return "c"
+    entry, _exact = _compile_database_entry(path)
+    return "cpp" if _header_is_cpp(path, text, entry) else "c"
+
+
 _GCC_DIAGNOSTIC = re.compile(
     r"^(?P<file>.+?):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<severity>fatal error|error):\s*(?P<message>.*)$")
 _TSC_DIAGNOSTIC = re.compile(r"^(?P<file>.+?)\((?P<line>\d+),(?P<col>\d+)\):\s*error\s+(?P<message>.*)$")
@@ -913,6 +924,10 @@ class CAdapter(LanguageAdapter):
         return _clang_format([formatter, f"--assume-filename={path}"], text)
 
     def parse(self, path: Path, text: str) -> AdapterResult:
+        if Path(path).suffix.lower() == ".h":
+            entry, _exact = _compile_database_entry(Path(path))
+            if _header_is_cpp(Path(path), text, entry):
+                return CppAdapter().parse(Path(path), text)
         return AdapterResult(True, symbols=_c_family_function_symbols(path, text, cpp=False))
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:
