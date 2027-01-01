@@ -62,7 +62,7 @@ def _approve_remote_url(repo: Path, url: str, confirm=None) -> bool:
 @dataclass
 class HarnessConfig:
     repo: Path
-    model: str = "qwen3.5:9b"
+    model: str = "qwopus-coder-abliterated-9B"
     ollama_url: str = "http://localhost:11434"
     embed_model: str = "nomic-embed-text"
     temperature: float = 0.2        # interactive agent/chat sampling temperature
