@@ -1,6 +1,5 @@
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-import importlib
 import sys
 
 import pytest

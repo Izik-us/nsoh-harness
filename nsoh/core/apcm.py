@@ -26,7 +26,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 from ..utilities.textio import read_file, scrub
 from ..utilities.util import est_tokens, sha1, split_ident
