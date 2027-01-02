@@ -58,7 +58,8 @@ def _entry(name: str, spec: dict, source: Path, scope: str) -> dict:
     transport = spec.get("type") or spec.get("transport")
     if not isinstance(transport, str) or not transport.strip():
         transport = "stdio" if command else "http" if url else "unknown"
-    env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
+    env_value = spec.get("env")
+    env = env_value if isinstance(env_value, dict) else {}
     cmdline = " ".join([str(command or ""), *args])
     is_nsoh = "nsoh" in name.lower() or ("nsoh" in cmdline.lower() and "mcp" in cmdline.lower())
     return {

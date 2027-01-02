@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import tempfile
 import uuid
+from typing import Any, cast
 
 from ..index.graph import CodeGraph
 from ..index.store import Index
@@ -55,7 +56,7 @@ class Workspace:
         self.search = Searcher(self.index, self.llm, self.cfg.use_embeddings, self.cfg.state_dir / "emb.db")
         self.srag = StructuredRAG(self.index, self.graph, self.search)
         self.book = SymbolBook(self.index, self.cfg.state_dir / "symbolbook.json")   # persistent valid-symbol memory
-        self.book.graph = self.graph
+        self.book.graph = cast(Any, self.graph)
 
     def _rejection_guidance(self, files, verdicts) -> str:
         """Tell the model what became of its rolled-back edit, why, and what to do; escalate when it repeats."""

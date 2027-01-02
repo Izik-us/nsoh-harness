@@ -160,7 +160,8 @@ class CodeGraph:
 
     def build(self):
         idx = self.index
-        self.out.clear(), self.inn.clear()
+        self.out.clear()
+        self.inn.clear()
         self.warnings: list[str] = []
         self.mod_file = {module_name(f): f for f in idx.files}
         self.source_roots = detect_source_roots(idx)

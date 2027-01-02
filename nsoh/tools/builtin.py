@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, cast
 
 from ..core.apcm import shown_source_lines
 from ..core.input_broker import InputBroker, run_interactive_python
@@ -158,6 +159,7 @@ def read_symbol(a, ctx):
     s, err, note = _need(ctx, symbol_ref)
     if err:
         return err
+    assert s is not None
     lines = ctx.ws.index.source(s).split("\n")
     total = len(lines)
     part = int(a.get("part", 0) or 0)
@@ -256,7 +258,9 @@ def read_notebook(a, ctx):
     # to reconstruct expected_source from terminal-rendered text (which may add
     # presentation newlines that are not part of the notebook cell).
     output = result.output
-    cell_refs = result.data.get("cell_refs", [])
+    data = cast(dict[str, Any], result.data)
+    assert data is not None
+    cell_refs = cast(list[dict[str, Any]], data.get("cell_refs", []))
     if cell_refs and ctx.session is None:
         return ToolResult(False, "complete notebook cell reads require session state to issue a safe edit receipt",
                           mutated=False)
@@ -275,7 +279,7 @@ def read_notebook(a, ctx):
                 return ToolResult(False, "notebook read output did not contain its cell selector; no edit receipt issued",
                                   mutated=False)
             output = output.replace(marker, marker + "\nCELL_READ_RECEIPT: " + receipt, 1)
-    return ToolResult(True, output, [(f"read notebook {rel} cells {result.data['indices']}", [rel])], reads=[(rel, None, None)])
+    return ToolResult(True, output, [(f"read notebook {rel} cells {data['indices']}", [rel])], reads=[(rel, None, None)])
 
 
 GREP_MAX_PATTERN = 500        # characters
@@ -334,6 +338,7 @@ def _rel(kind):
         s, err, note = _need(ctx, a["symbol"])
         if err:
             return err
+        assert s is not None
         ids = sorted((ctx.ws.graph.callers if kind == "callers" else ctx.ws.graph.callees)(s.id))
         ids = [i for i in ids if i in ctx.ws.index.symbols and ctx.ws.index.symbols[i].kind != "module"]
         out = "\n".join(f"{ctx.ws.index.symbols[i].file}:{ctx.ws.index.symbols[i].lineno} {ctx.ws.index.symbols[i].qualname}" for i in ids)
@@ -351,6 +356,7 @@ def impact(a, ctx):
     s, err, note = _need(ctx, a["symbol"])
     if err:
         return err
+    assert s is not None
     imp = ctx.ws.graph.impact([s.id], int(a.get("depth", 3))) - {s.id}
     tests = ctx.ws.graph.tests_for([s.id])
     return _noted(note, ToolResult(True, f"{len(imp)} dependent symbols; impacted test files: {tests[:6] or 'none found'}"))
@@ -360,6 +366,7 @@ def reach(a, ctx):
     s, err, note = _need(ctx, a["symbol"])
     if err:
         return err
+    assert s is not None
     rows = ctx.ws.graph.reach_report(s.id, ctx.ws.con.entry_points)
     if not rows:
         return ToolResult(False, "no such symbol")

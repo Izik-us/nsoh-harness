@@ -34,6 +34,7 @@ class RpcServer:
         tel.listener = self._metrics
         pid = str(getattr(llm, "provider", "ollama") or "ollama")
         spec = llm_providers.get_provider(pid) or llm_providers.get_provider("ollama")
+        assert spec is not None
         self.provider = spec["id"]
         self.provider_name = spec["name"]
         self.api_key = str(getattr(llm, "api_key", "") or "")
@@ -353,7 +354,7 @@ class RpcServer:
             e = st.agent()
             if e is None:
                 return {"ok": False, "message": "no pending sandbox edits to apply", "applied": False,
-                        "id": "agent", "commits": len(self.ws.commits)}
+                        "id": "agent", "commits": len(self._ws().commits)}
             return self._apply_entry(st, e)
         if method == "undo":
             self._ws().undo_all()

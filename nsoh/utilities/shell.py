@@ -13,6 +13,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 from .isolation import wrap_command
 from .textio import child_env, decode_line, scrub
@@ -242,7 +243,7 @@ def run_shell(cmd: str | list[str], cwd, timeout: int = 1800, env: dict | None =
         shell_required = False if argv else _requires_shell(command)
         tokens = list(cmd) if argv else shlex.split(command, posix=True) if not shell_required else []
         if isolated and isinstance(wrapped, list):
-            p = subprocess.Popen(wrapped, shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
+            p = subprocess.Popen(cast(Any, wrapped), shell=False, cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  start_new_session=(os.name == "posix"))
         elif not argv and os.name == "nt":
@@ -251,20 +252,21 @@ def run_shell(cmd: str | list[str], cwd, timeout: int = 1800, env: dict | None =
                 raise OSError("Windows PowerShell was not found on PATH")
             shell_name, shell_path = selected
             if shell_name == "bash":
-                p = subprocess.Popen([shell_path, "--noprofile", "--norc", "-c", command], shell=False,
+                p = subprocess.Popen(cast(Any, [shell_path, "--noprofile", "--norc", "-c", command]), shell=False,
                                      cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      start_new_session=False)
             elif shell_name == "cmd":
-                p = subprocess.Popen([shell_path, "/d", "/s", "/c", command], shell=False,
+                p = subprocess.Popen(cast(Any, [shell_path, "/d", "/s", "/c", command]), shell=False,
                                      cwd=str(cwd), env=e, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      start_new_session=False)
             else:
                 powershell_command = _powershell_command(command)
                 if shell_required and _requires_windows_shell_expansion(command):
+                    command_text = command if isinstance(command, str) else " ".join(command)
                     names = {a or b for a, b in re.findall(
-                        r"\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}", command
+                        r"\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}", command_text
                     )}
                     bindings = []
                     for name in sorted(names):
@@ -341,10 +343,12 @@ def run_shell(cmd: str | list[str], cwd, timeout: int = 1800, env: dict | None =
 
     try:
         if input_handler is None:
+            stdout = p.stdout
+            assert stdout is not None
             partial = bytearray()
             while True:
                 # Bounded reads: a single huge line never sits in memory beyond the cap plus one chunk.
-                raw = p.stdout.readline(_READ_CHUNK)
+                raw = stdout.readline(_READ_CHUNK)
                 if not raw:
                     break
                 partial.extend(raw)
@@ -360,7 +364,7 @@ def run_shell(cmd: str | list[str], cwd, timeout: int = 1800, env: dict | None =
                 # Stop reading. A process that already wrote everything exits normally; one that keeps
                 # writing gets a broken pipe, and anything still running after the grace period is killed.
                 try:
-                    p.stdout.close()
+                    stdout.close()
                 except OSError:
                     pass
         else:
@@ -370,7 +374,9 @@ def run_shell(cmd: str | list[str], cwd, timeout: int = 1800, env: dict | None =
             def reader():
                 try:
                     while not stop_reading.is_set():
-                        chunk = os.read(p.stdout.fileno(), 1)
+                        stdout = p.stdout
+                        assert stdout is not None
+                        chunk = os.read(stdout.fileno(), 1)
                         if not chunk:
                             break
                         events.put(chunk)

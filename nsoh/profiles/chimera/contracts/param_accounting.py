@@ -1,4 +1,7 @@
 """CHIMERA contract: tiny canonical model builds; freeze_pretrained()/count_frozen() agree with the parameter table."""
+import importlib
+from typing import Any, cast
+
 from nsoh.utilities.contracts import (
     assert_finite_params,
     fail,
@@ -8,7 +11,7 @@ from nsoh.utilities.contracts import (
 
 torch = require("torch")
 try:
-    from chimera import CHIMERAv2
+    CHIMERAv2 = getattr(cast(Any, importlib.import_module("chimera")), "CHIMERAv2")
 except Exception as e:  # import failure is itself a violation
     fail(f"`from chimera import CHIMERAv2` failed: {type(e).__name__}: {e}")
 

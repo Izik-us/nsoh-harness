@@ -26,6 +26,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Callable
 
 from ..utilities.textio import read_file, scrub
 from ..utilities.util import est_tokens, sha1, split_ident
@@ -299,7 +300,7 @@ _READ_FILE_HEAD = re.compile(r"^# .+ lines (\d+)-(\d+) of \d+$", re.MULTILINE)
 _READ_SYMBOL_HEAD = re.compile(r"^# \S+?:(\d+)-(\d+) \[[^\n]*?\](?:  \[PART \d+ of \d+, lines (\d+)-(\d+)\])?$", re.MULTILINE)
 
 
-def shown_source_lines(tool: str, text: str, lo: int = 0, hi: int | None = None) -> tuple[int, int] | None:
+def shown_source_lines(tool: str, text: str, lo: int = 0, hi: int | None = None) -> tuple[int, int | None] | None:
     """Source line range (first, last) of a read_file / read_symbol result whose lines lie COMPLETELY inside
     text[lo:hi], i.e. what a reader of only that slice actually saw. None when no complete source line is inside."""
     hi = len(text) if hi is None else min(hi, len(text))
@@ -528,7 +529,7 @@ class Sufficiency:
         self.change_results: list[str] = []
         # changed file -> impacted test files (None = unknown) still awaiting a passing verification
         self.pending: dict[str, list[str] | None] = {}
-        self.impacted = None          # optional callable(files) -> impacted test files, supplied by the agent
+        self.impacted: Callable[[list[str]], list[str]] | None = None
         self.weak = False             # finished with a change that no existing test covers
 
     @staticmethod

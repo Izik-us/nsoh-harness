@@ -201,6 +201,7 @@ class Orchestrator:
         return added
 
     def _propose(self, state: TaskState, depth: int):
+        assert self.sb is not None
         st, cfg = state.subtask, self.cfg
         allowed = sorted(state.allowed_files | (state.pack.files if state.widen else set()))
         msgs = (repair_messages(st.goal, state.pack.text, allowed, state.feedback) if state.feedback
@@ -240,6 +241,7 @@ class Orchestrator:
 
     def _evaluate(self, state: TaskState, prop: Proposal, n: int) -> Attempt:
         sb = self.sb
+        assert sb is not None
         sb.reset()
         changes: dict = {}
         try:
@@ -248,7 +250,7 @@ class Orchestrator:
             verdicts, diff = [Verdict("apply", False, summary=str(e)[:700])], ""
         else:
             changes = sb.changes()
-            diff = sb.diff() if changes else ""
+            diff = sb.diff() or "" if changes else ""
             if not changes or not diff.strip():     # a no-op must never pass vacuously (nothing to verify)
                 verdicts, changes = [Verdict("noop", False, summary="the edit changes nothing (no file differs)")], {}
             else:
@@ -264,6 +266,7 @@ class Orchestrator:
                             for q in (lambda d: d["modified"] + d["added"] + d["removed"])(diff_symbols(f, o, nw)))
         lines = sum(changed_line_count(o, nw) for o, nw in changes.values())
         sb.reset()
+        assert verdicts is not None
         failing = next((v for v in verdicts if v.failed and v.blocking), None)
         ok = all_blocking_ok(verdicts) and bool(prop.edits) and bool(changes)
         total = len(self.pipeline.verifiers) + (1 if verdicts and verdicts[0].name in ("apply", "noop") else 0)
@@ -277,7 +280,8 @@ class Orchestrator:
             # never remember it as a dead end
             self.episodes.record(state.subtask.goal, state.targets, prop.ehash, a.failure_kind or "pass", a.error_sig, ok,
                                  prop.analysis or f"edit {', '.join(sorted({e.file for e in prop.edits}))}")
-        self.log(f"    attempt {n}: " + ("PASS" if ok else f"FAIL[{a.failure_kind}] {clip(failing.summary, 110)}")
+        failure_summary = failing.summary if failing else "no failure"
+        self.log(f"    attempt {n}: " + ("PASS" if ok else f"FAIL[{a.failure_kind}] {clip(failure_summary, 110)}")
                  + f"  conf={a.verify_confidence:.2f} (ran: {','.join(a.ran)})")
         return a
 
@@ -304,6 +308,7 @@ class Orchestrator:
                     status=failing.status if failing else "", confidence=state.last_confidence)
 
     def _accept(self, state: TaskState, a: Attempt):
+        assert self.sb is not None
         self.sb.reset()
         apply_edits(self.sb.path, a.proposal.edits)
         self.sb.commit(f"nsoh: {state.subtask.title}")

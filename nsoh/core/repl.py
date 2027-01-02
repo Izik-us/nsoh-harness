@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any, cast
 
 from .. import __version__
 from ..memory.manager import MemoryManager
@@ -80,7 +81,7 @@ class Repl:
         return self.c(col, "█" * n) + self.c("90", "░" * (width - n))
 
     def _state(self) -> dict | None:
-        return model_state(self.cfg.ollama_url, self.llm.model) if hasattr(self.llm, "url") else None
+        return model_state(str(self.cfg.ollama_url), str(self.llm.model)) if hasattr(self.llm, "url") else None
 
     def store(self) -> PatchStore:
         return PatchStore(self.cfg, self.ws)
@@ -124,13 +125,18 @@ class Repl:
             import readline
             hf = self.cfg.state_dir / "history"
             if hf.exists():
-                readline.read_history_file(str(hf))
-            atexit.register(lambda: readline.write_history_file(str(hf)))
+                read_history = getattr(readline, "read_history_file", None)
+                if callable(read_history):
+                    read_history(str(hf))
+            write_history = getattr(readline, "write_history_file", None)
+            if callable(write_history):
+                atexit.register(lambda: write_history(str(hf)))
             cmds = sorted("/" + n[4:].replace("_", "-") for n in dir(self) if n.startswith("cmd_"))
 
             def complete(text, state):
-                buf = readline.get_line_buffer()
-                if text.startswith("/") and " " not in buf.strip():
+                get_line_buffer = getattr(readline, "get_line_buffer", None)
+                buf = get_line_buffer() if callable(get_line_buffer) else ""
+                if text.startswith("/") and " " not in cast(str, buf).strip():
                     opts = [c for c in cmds if c.startswith(text)]
                 elif text.startswith("@"):
                     pre = text[1:]
@@ -145,9 +151,15 @@ class Repl:
                 else:
                     opts = []
                 return opts[state] if state < len(opts) else None
-            readline.set_completer_delims(" \t\n")
-            readline.set_completer(complete)
-            readline.parse_and_bind("tab: complete")
+            set_completer_delims = getattr(readline, "set_completer_delims", None)
+            set_completer = getattr(readline, "set_completer", None)
+            parse_and_bind = getattr(readline, "parse_and_bind", None)
+            if callable(set_completer_delims):
+                set_completer_delims(" \t\n")
+            if callable(set_completer):
+                set_completer(complete)
+            if callable(parse_and_bind):
+                parse_and_bind("tab: complete")
         except Exception:
             pass
 
@@ -272,6 +284,8 @@ class Repl:
     # ---------------------------------------------------------------- agent turn
     def ask(self, text: str):
         self.ensure_ws()
+        assert self.ws is not None
+        assert self.agent is not None
         text, attach = self.expand_mentions(text)
         t0, g0, c0 = time.time(), self.tel.summary()["gen_tokens"], len(self.ws.commits)
         try:
@@ -335,6 +349,8 @@ class Repl:
         self.p(f"repo     {self.cfg.repo}\nsandbox  {self.ws.sb.path if self.ws else '(not created yet)'}\nstate    {self.cfg.state_dir}\nsession  {self.session.path}")
 
     def cmd_status(self, a, r):
+        self.ensure_ws()
+        assert self.ws is not None
         self.footer()
         info = self.models.show(self.llm.model) if hasattr(self.llm, "url") else {}
         if info and "error" not in info:
@@ -366,11 +382,15 @@ class Repl:
     cmd_context = cmd_ctx
 
     def cmd_playbook(self, a, r):
+        self.ensure_ws()
+        assert self.ws is not None
         self.p(self.ws.toolbook.block(4000) or "nothing learned yet: the playbook fills up as tools are used (or run `nsoh learn`)")
         if self.agent is not None and self.agent.skills is not None:
             self.p(self.agent.skills.block(r or "", self.agent.policy.name, 3000) or "")
 
     def cmd_evidence(self, a, r):
+        self.ensure_ws()
+        assert self.ws is not None
         if not a:
             return self.p(f"{self.ws.evidence.count()} evidence item(s) stored (immutable). usage: /evidence <E-id> [page]")
         got = self.ws.evidence.page(a[0], int(a[1]) if len(a) > 1 and a[1].isdigit() else 1)
@@ -379,10 +399,14 @@ class Repl:
         self.p(f"{got[0]}\n" + self.c("90", f"[page of {got[1]}; source status={self.ws.evidence.status(a[0], self.ws.index)}]"))
 
     def cmd_symbols(self, a, r):
+        self.ensure_ws()
+        assert self.ws is not None
         ids, total = self.ws.book.list(a[0] if a else "", " ".join(a[1:]), 60)
         self.p(f"{len(ids)} of {total} valid symbol ids ({len(self.ws.book)} in the repo; persisted in .nsoh/symbolbook.json)\n" + "\n".join(ids))
 
     def cmd_learn(self, a, r):
+        self.ensure_ws()
+        assert self.ws is not None
         from .learn import learn
         res = learn(self.cfg, self.mem)
         self.ws.toolbook = type(self.ws.toolbook)(self.cfg.state_dir / "toolbook.json")
@@ -690,6 +714,8 @@ class Repl:
                 self.p(self.c("33", f"  destination was updated, but sandbox refresh failed: {type(exc).__name__}: {exc}"))
 
     def cmd_undo(self, a, r):
+        self.ensure_ws()
+        assert self.ws is not None
         self.ws.undo_all()
         self.session.mark_edits("lost")
         self.p("sandbox reset to the original repo state (verified /run patches are untouched)")
@@ -725,6 +751,8 @@ class Repl:
         self.cmd_apply([e.id], e.id)
 
     def cmd_sync(self, a, r):
+        self.ensure_ws()
+        assert self.ws is not None
         dropped = self.ws.resync()
         if dropped:
             self.session.mark_edits("lost")
@@ -734,6 +762,8 @@ class Repl:
 
     # ---- editor context / models / settings
     def cmd_focus(self, a, r):
+        self.ensure_ws()
+        assert self.ws is not None
         if not r:
             self.editor = ""
             return self.p("editor context cleared")
@@ -867,7 +897,7 @@ class Repl:
             self.llm.embed_model = val
         elif key == "ollama_url":
             if hasattr(self.llm, "url"):
-                self.llm.url = val.rstrip("/")
-            self.models = ModelManager(val)
+                self.llm.url = cast(str, val).rstrip("/")
+            self.models = ModelManager(str(val))
         self.agent = None                                   # settings captured by the agent are rebuilt on the next message
         self.p(f"{key} = {val}")

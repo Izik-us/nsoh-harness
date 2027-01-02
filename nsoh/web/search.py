@@ -49,10 +49,12 @@ def _normalize_results(results, provider: str, *, url_key="url", snippet_keys=("
             clean_url = normalize_url(url)
         except ValueError:
             continue
-        snippet = next(
-            (item.get(key) for key in snippet_keys if isinstance(item.get(key), str)),
-            "",
-        )
+        snippet = ""
+        for key in snippet_keys:
+            value = item.get(key)
+            if isinstance(value, str):
+                snippet = value
+                break
         normalized.append(
             {
                 "title": title.strip() or clean_url,
@@ -109,7 +111,8 @@ class _DuckDuckGoParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        classes = attrs.get("class", "").split()
+        class_value = attrs.get("class")
+        classes = class_value.split() if isinstance(class_value, str) else []
         if tag == "a" and "result__a" in classes:
             self._active = {"url": attrs.get("href", ""), "title": ""}
         elif tag == "a" and "result__snippet" in classes and self.results:

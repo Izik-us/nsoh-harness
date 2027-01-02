@@ -385,6 +385,8 @@ class TestVerifier(Verifier):
                         "-p", "no:cacheprovider", "-rfE", *args]
         command = shlex.join(command_args)
         broker = getattr(ctx, "input_broker", None)
+        broker_resolve = broker.resolve if broker is not None else None
+        assert broker_resolve is not None or broker is None
         result = run_shell(
             command, ctx.root, ctx.cfg.test_timeout,
             env={"PYTHONPATH": os.pathsep.join([str(ctx.root), *_source_root_paths(ctx)]), "PYTHONDONTWRITEBYTECODE": "1"},
@@ -460,11 +462,12 @@ class ContractVerifier(Verifier):
             cmd = [str(ctx.cfg.state_dir / t[len(".nsoh/"):]) if t.startswith(".nsoh/") else t for t in cmd]
             command = shlex.join([str(part).replace("\\", "/") for part in cmd])
             broker = getattr(ctx, "input_broker", None)
+            broker_resolve = broker.resolve if broker is not None else None
             execution = run_shell(
                 command, ctx.root, c.get("timeout", ctx.cfg.contract_timeout),
                 env={"PYTHONPATH": os.pathsep.join([str(ctx.root), *_source_root_paths(ctx), nsoh_root]),
                      "NSOH_ROOT": str(ctx.root), "PYTHONDONTWRITEBYTECODE": "1"},
-                input_handler=(lambda prompt: broker.resolve(prompt, source=f"contract {c['name']}")) if broker else None,
+                input_handler=(lambda prompt: broker_resolve(prompt, source=f"contract {c['name']}")) if broker_resolve is not None else None,
                 isolate=False,
             )
             rc, out = execution.rc, execution.output

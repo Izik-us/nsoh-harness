@@ -1,7 +1,9 @@
 """Helpers for project contract scripts (run inside the sandbox). Exit code 77 = skipped."""
 from __future__ import annotations
 
+import importlib
 import sys
+from typing import Any, cast
 
 SKIP = 77
 
@@ -38,7 +40,7 @@ def group_accounting(model, prefixes: list[str]) -> dict[str, dict]:
 
 
 def assert_finite_params(model):
-    import torch
+    torch = cast(Any, importlib.import_module("torch"))
     bad = [n for n, p in model.named_parameters() if not torch.isfinite(p).all()]
     if bad:
         fail(f"non-finite parameters: {bad[:5]}")
@@ -46,7 +48,7 @@ def assert_finite_params(model):
 
 def meta_forward(build, *shape_args):
     """Best-effort shape dry-run on the meta device (no memory, no GPU): returns the output or fails the contract."""
-    import torch
+    torch = cast(Any, importlib.import_module("torch"))
     try:
         with torch.device("meta"):
             model = build()

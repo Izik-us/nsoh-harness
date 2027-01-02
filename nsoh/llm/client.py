@@ -259,8 +259,8 @@ class OllamaLLM:
                 "max_tokens": max_tokens, "model": self.model,
                 "thinking": thinking[:4000], "thinking_truncated": len(thinking) > 4000,
                 "prompt_eval_count": resp.get("prompt_eval_count"), "eval_count": resp.get("eval_count")}
-        lps = [x.get("logprob") for x in resp.get("logprobs", []) or []
-               if isinstance(x, dict) and x.get("logprob") is not None]
+        lps = [float(x["logprob"]) for x in resp.get("logprobs", []) or []
+               if isinstance(x, dict) and isinstance(x.get("logprob"), (int, float))]
         res = LLMResult(text=text, mean_logprob=(sum(lps) / len(lps)) if lps else None, response_meta=meta)
         from ..utilities.telemetry import from_ollama
         res.stats = from_ollama(resp, purpose or _purpose(schema), self.model, self.num_ctx)
@@ -387,8 +387,9 @@ class OpenAICompatLLM:
                             err = err.get("message") or err.get("type") or err
                         server_error = str(err)
                         break
-                    if isinstance(d.get("usage"), dict):
-                        usage = d["usage"]
+                    usage_value = d.get("usage")
+                    if isinstance(usage_value, dict):
+                        usage = usage_value
                     for choice in d.get("choices") or []:
                         if not isinstance(choice, dict):
                             continue
@@ -469,7 +470,8 @@ class OpenAICompatLLM:
         if "_stream_text" in resp:
             text = str(resp.get("_stream_text") or "")
             finish_reason = str(resp.get("_finish_reason") or "")
-            usage = resp.get("_usage") if isinstance(resp.get("_usage"), dict) else {}
+            usage_value = resp.get("_usage")
+            usage = usage_value if isinstance(usage_value, dict) else {}
         else:
             choices = resp.get("choices")
             if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -481,7 +483,8 @@ class OpenAICompatLLM:
                                  kind="transport", response_meta=base_meta)
             text = _content_text(msg.get("content"))
             finish_reason = str(choices[0].get("finish_reason") or "")
-            usage = resp.get("usage") if isinstance(resp.get("usage"), dict) else {}
+            usage_value = resp.get("usage")
+            usage = usage_value if isinstance(usage_value, dict) else {}
         prompt_tokens = usage.get("prompt_tokens", usage.get("input_tokens"))
         comp_tokens = usage.get("completion_tokens", usage.get("output_tokens"))
         estimated = False
@@ -595,7 +598,8 @@ class AnthropicLLM:
                         break
                     if dtype == "message_start":
                         msg = d.get("message") if isinstance(d.get("message"), dict) else {}
-                        u = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+                        usage_value = msg.get("usage")
+                        u = usage_value if isinstance(usage_value, dict) else {}
                         if isinstance(u.get("input_tokens"), int):
                             usage["input_tokens"] = u["input_tokens"]
                     elif dtype == "content_block_delta":
@@ -608,7 +612,8 @@ class AnthropicLLM:
                         delta = d.get("delta") if isinstance(d.get("delta"), dict) else {}
                         if delta.get("stop_reason"):
                             stop_reason = str(delta["stop_reason"])
-                        u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+                        usage_value = d.get("usage")
+                        u = usage_value if isinstance(usage_value, dict) else {}
                         if isinstance(u.get("output_tokens"), int):
                             usage["output_tokens"] = u["output_tokens"]
                 else:
@@ -687,7 +692,8 @@ class AnthropicLLM:
         if "_stream_text" in resp:
             text = str(resp.get("_stream_text") or "")
             stop_reason = str(resp.get("_stop_reason") or "")
-            usage = resp.get("_usage") if isinstance(resp.get("_usage"), dict) else {}
+            usage_value = resp.get("_usage")
+            usage = usage_value if isinstance(usage_value, dict) else {}
         else:
             blocks = resp.get("content")
             if not isinstance(blocks, list):
@@ -695,7 +701,8 @@ class AnthropicLLM:
                                  response_meta=base_meta)
             text = "".join(_content_text(b.get("text")) if isinstance(b, dict) else "" for b in blocks)
             stop_reason = str(resp.get("stop_reason") or "")
-            usage = resp.get("usage") if isinstance(resp.get("usage"), dict) else {}
+            usage_value = resp.get("usage")
+            usage = usage_value if isinstance(usage_value, dict) else {}
         prompt_tokens = usage.get("input_tokens")
         comp_tokens = usage.get("output_tokens")
         estimated = False

@@ -1,0 +1,54 @@
+
+<--- Last few GCs --->
+
+[21972:000001303AF80000]    57319 ms: Scavenge (during sweeping) 292.3 (330.9) -> 262.3 (332.1) MB, pooled: 0.0 MB, 24.41 / 0.00 ms (average mu = 0.895, current mu = 0.881) allocation failure; 
+[21972:000001303AF80000]    58047 ms: Scavenge (during sweeping) 294.1 (332.4) -> 264.3 (333.6) MB, pooled: 0.0 MB, 100.47 / 0.00 ms (average mu = 0.895, current mu = 0.881) allocation failure; 
+
+
+<--- Last few GCs --->
+
+[21972:000001303AF80000]    57319 ms: Scavenge (during sweeping) 292.3 (330.9) -> 262.3 (332.1) MB, pooled: 0.0 MB, 24.41 / 0.00 ms (average mu = 0.895, current mu = 0.881) allocation failure; 
+[21972:000001303AF80000]    58047 ms: Scavenge (during sweeping) 294.1 (332.4) -> 264.3 (333.6) MB, pooled: 0.0 MB, 100.47 / 0.00 ms (average mu = 0.895, current mu = 0.881) allocation failure; 
+
+
+<--- Last few GCs --->
+
+[21972:000001303AF80000]    57319 ms: Scavenge (during sweeping) 292.3 (330.9) -> 262.3 (332.1) MB, pooled: 0.0 MB, 24.41 / 0.00 ms (average mu = 0.895, current mu = 0.881) allocation failure; 
+[21972:000001303AF80000]    58047 ms: Scavenge (during sweeping) 294.1 (332.4) -> 264.3 (333.6) MB, pooled: 0.0 MB, 100.47 / 0.00 ms (average mu = 0.895, current mu = 0.881) allocation failure; 
+
+FATAL ERROR: Zone Allocation failed - process out of memory
+FATAL ERROR: Zone Allocation failed - process out of memory
+FATAL ERROR: Zone Allocation failed - process out of memory
+----- Native stack trace -----
+
+----- Native stack trace -----
+
+----- Native stack trace -----
+
+ 1: 00007FF7930337B6 
+ 2: 00007FF793033BD2 
+ 3: 00007FF7936F40B7 
+ 4: 00007FF7936F404A 
+ 5: 00007FF7929C98C1 
+ 6: 00007FF7924FFF57 
+ 7: 00007FF7924FFF32 
+ 8: 00007FF7924FFF32 
+ 9: 00007FF7924FFF32 
+10: 00007FF7924FFF32 
+11: 00007FF7924FFF32 
+12: 00007FF7925C78CB 
+13: 00007FF7924950F4 
+14: 00007FF792472228 
+15: 00007FF7924C2B6B 
+16: 00007FF79247121F 
+17: 00007FF791CD7887 
+18: 00007FF79246066E 
+19: 00007FF791CD1056 
+20: 00007FF791F1A6FB 
+21: 00007FF791F19EDA 
+22: 00007FF791D8E8FA 
+23: 00007FF792263BE9 
+24: 00007FF79228634D 
+25: 00007FF792D4EDB3 
+26: 00007FFE2973DDA7 
+27: 00007FFE2ABF9C6C 

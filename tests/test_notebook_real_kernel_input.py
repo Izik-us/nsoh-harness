@@ -2,8 +2,10 @@
 
 ipykernel re-installs kernel.raw_input as builtins.input before every cell, so patching builtins.input once in a
 bootstrap cell is silently undone. The earlier mocked test could not see that; these tests start a real kernel."""
+import importlib
 import importlib.util
 import json
+from typing import Any, cast
 
 import pytest
 
@@ -16,7 +18,7 @@ needs_kernel = pytest.mark.skipif(
 
 def _kernel_available() -> bool:
     try:
-        from jupyter_client.kernelspec import find_kernel_specs
+        find_kernel_specs = cast(Any, importlib.import_module("jupyter_client.kernelspec")).find_kernel_specs
         return "python3" in find_kernel_specs()
     except Exception:
         return False

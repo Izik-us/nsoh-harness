@@ -38,7 +38,8 @@ def main():
             if not res.ok:
                 raise SystemExit(f"model call failed: {res.error}")
             got = book.resolve(res.data["symbol"], allow_fuzzy=False)
-            key = "ambiguous" if got.how == "ambiguous" else "right" if got.ok and got.symbol.id == sid else "wrong"
+            key = ("ambiguous" if got.how == "ambiguous" else
+                   "right" if got.ok and got.symbol is not None and got.symbol.id == sid else "wrong")
             score[key] += 1
             if key != "right":
                 print(f"{key}: wanted {sid}  model wrote {res.data['symbol']!r}")

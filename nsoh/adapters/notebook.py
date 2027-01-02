@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import importlib.util
 import json
 import re
@@ -10,6 +11,7 @@ import tempfile
 import uuid
 from copy import deepcopy
 from pathlib import Path
+from typing import Any, cast
 
 from ..utilities.shell import run_shell
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
@@ -204,10 +206,16 @@ def build_notebook(path: Path, cells: list[dict] | None = None,
         if unknown:
             return AdapterResult(False, diagnostics=[f"cell {index} has unsupported field(s): {', '.join(sorted(unknown))}"])
         try:
-            cell = _new_cell(spec.get("cell_type"), spec.get("source"), spec.get("metadata"), used_ids)
+            cell_type = spec.get("cell_type")
+            source = spec.get("source")
+            if not isinstance(cell_type, str):
+                raise ValueError("cell_type must be a string")
+            if not isinstance(source, str):
+                raise ValueError("source must be a string")
+            cell = _new_cell(cell_type, source, spec.get("metadata"), used_ids)
         except ValueError as exc:
             return AdapterResult(False, diagnostics=[f"invalid cell {index}: {exc}"])
-        used_ids.add(cell["id"])
+        used_ids.add(cast(dict[str, Any], cell)["id"])
         built_cells.append(cell)
 
     document = {
@@ -232,7 +240,7 @@ def insert_notebook_cell(path: Path, text: str, cell_type: str, source: str,
     parsed = parse_notebook(path, text)
     if not parsed.ok:
         return parsed
-    document = deepcopy(parsed.data["document"])
+    document = cast(dict, deepcopy(parsed.data["document"]))
     cells = document["cells"]
     if position is None:
         position = len(cells)
@@ -240,7 +248,8 @@ def insert_notebook_cell(path: Path, text: str, cell_type: str, source: str,
         return AdapterResult(False, diagnostics=["position must be a zero-based integer"])
     if position < 0 or position > len(cells):
         return AdapterResult(False, diagnostics=[f"position out of range: expected 0-{len(cells)}, got {position}"])
-    used_ids = {cell["id"] for cell in cells if isinstance(cell.get("id"), str)}
+    used_ids = {cast(str, cell.get("id")) for cell in cells
+                if isinstance(cell, dict) and isinstance(cell.get("id"), str)}
     style = _detect_style(text)
     try:
         # Cell ids exist from nbformat 4.5; adding one to an older notebook makes it invalid.
@@ -265,17 +274,20 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
     parsed = parse_notebook(path, text)
     if not parsed.ok:
         return AdapterResult(False, diagnostics=parsed.diagnostics)
-    doc = parsed.data["document"]
+    doc = cast(dict, parsed.data["document"])
     cells = doc["cells"]
     id_counts: dict[str, int] = {}
     for cell in cells:
+        if not isinstance(cell, dict):
+            continue
         candidate_id = cell.get("id")
         if isinstance(candidate_id, str) and candidate_id:
             id_counts[candidate_id] = id_counts.get(candidate_id, 0) + 1
     if cell_index is not None and cell_id:
         return AdapterResult(False, diagnostics=["select a cell by index OR id, not both"])
     if cell_id:
-        matches = [i for i, cell in enumerate(cells) if cell.get("id") == cell_id]
+        matches = [i for i, cell in enumerate(cells)
+                   if isinstance(cell, dict) and cast(dict[str, Any], cell).get("id") == cell_id]
         if len(matches) != 1:
             return AdapterResult(False, diagnostics=[
                 f"cell id {cell_id!r} matched {len(matches)} cells; use a unique cell id or cell index"
@@ -311,7 +323,7 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
         "",
     ]
     for index in selected:
-        cell = cells[index]
+        cell = cast(dict, cells[index])
         source = _cell_source(cell)
         cell_meta = cell.get("metadata") if isinstance(cell.get("metadata"), dict) else {}
         source_end = f"<<<CELL_SOURCE_END_{index}>>>"
@@ -349,11 +361,11 @@ def render_notebook(path: Path, text: str, cell_index: int | None = None,
     cell_refs = []
     if full_source:
         for index in selected:
-            cell = cells[index]
+            cell = cast(dict, cells[index])
             cell_refs.append({
                 "index": index,
                 "id": cell.get("id") if isinstance(cell.get("id"), str)
-                      and id_counts.get(cell.get("id")) == 1 else None,
+                      and id_counts.get(cast(str, cell.get("id"))) == 1 else None,
                 "source_sha256": _sha256(_cell_source(cell)),
             })
     return AdapterResult(True, output="\n".join(rows), data={
@@ -367,9 +379,10 @@ def replace_cell(path: Path, text: str, index: int | None, source: str,
     parsed = parse_notebook(path, text)
     if not parsed.ok:
         return parsed
-    doc = deepcopy(parsed.data["document"])
+    doc = cast(dict, deepcopy(parsed.data["document"]))
     if cell_id:
-        matches = [i for i, cell in enumerate(doc["cells"]) if cell.get("id") == cell_id]
+        matches = [i for i, cell in enumerate(doc["cells"])
+                   if isinstance(cell, dict) and cast(dict[str, Any], cell).get("id") == cell_id]
         if len(matches) != 1:
             return AdapterResult(False, diagnostics=[
                 f"cell id {cell_id!r} matched {len(matches)} cells; use a unique cell id or index"
@@ -472,10 +485,13 @@ def _execute_notebook_live(path: Path, cwd: Path, timeout: int, input_handler, o
         import asyncio
         from asyncio import FIRST_COMPLETED
 
-        import nbformat
-        from nbclient.client import NotebookClient
-        from nbclient.exceptions import CellExecutionComplete
-        from nbclient.util import ensure_async
+        nbformat = cast(Any, importlib.import_module("nbformat"))
+        client_module = cast(Any, importlib.import_module("nbclient.client"))
+        exceptions_module = cast(Any, importlib.import_module("nbclient.exceptions"))
+        util_module = cast(Any, importlib.import_module("nbclient.util"))
+        NotebookClient = client_module.NotebookClient
+        CellExecutionComplete = exceptions_module.CellExecutionComplete
+        ensure_async = util_module.ensure_async
     except ImportError as exc:
         return AdapterResult(False, "NOT RUN - live notebook input requires nbclient and nbformat",
                              diagnostics=[str(exc)])
@@ -523,11 +539,13 @@ def _execute_notebook_live(path: Path, cwd: Path, timeout: int, input_handler, o
     secrets: list[str] = []
     user_handler = input_handler
 
-    def input_handler(prompt, secret=False):
+    def handler(prompt, secret=False):
         answer = user_handler(prompt, secret=secret)
         if secret and answer is not None:
             secrets.append(str(answer))
         return answer
+
+    input_handler = handler
 
     # The kernel runs in the notebook's own directory so relative data paths and sibling imports work.
     kernel_dir = str(path.parent)
@@ -589,9 +607,11 @@ def _summarize_outputs(document: dict, cap: int = _CELL_OUTPUT_CAP) -> str:
             if kind == "stream":
                 parts.append(_joined(out.get("text")))
             elif kind in ("execute_result", "display_data"):
-                data = out.get("data") if isinstance(out.get("data"), dict) else {}
-                if "text/plain" in data:
-                    parts.append(_joined(data["text/plain"]) + "\n")
+                data_value = out.get("data")
+                data = data_value if isinstance(data_value, dict) else {}
+                text_plain = data.get("text/plain")
+                if text_plain is not None:
+                    parts.append(_joined(text_plain) + "\n")
                 elif data:
                     parts.append(f"[{', '.join(sorted(data))}]\n")
             elif kind == "error":
@@ -624,9 +644,11 @@ def _sanitized_json(document: dict, values) -> str:
 
 def _kernel_language(document) -> str:
     metadata = document.get("metadata") if isinstance(document, dict) else None
-    metadata = metadata if isinstance(metadata, dict) else {}
-    kernel = metadata.get("kernelspec") if isinstance(metadata.get("kernelspec"), dict) else {}
-    info = metadata.get("language_info") if isinstance(metadata.get("language_info"), dict) else {}
+    metadata_dict = metadata if isinstance(metadata, dict) else {}
+    kernel_value = metadata_dict.get("kernelspec")
+    kernel = kernel_value if isinstance(kernel_value, dict) else {}
+    info_value = metadata_dict.get("language_info")
+    info = info_value if isinstance(info_value, dict) else {}
     # A notebook without any kernel metadata runs in the default (Python) kernel.
     return str(kernel.get("language") or info.get("name") or "python").strip().lower()
 
@@ -832,9 +854,12 @@ class NotebookAdapter(LanguageAdapter):
         if not parsed.ok:
             return []
         out = []
-        for cell in parsed.data["summary"]:
-            if cell["cell_type"] != "code":
+        for cell in cast(list[Any], parsed.data["summary"]):
+            if not isinstance(cell, dict):
                 continue
+            if cast(dict[str, Any], cell)["cell_type"] != "code":
+                continue
+            cell = cast(dict, cell)
             out.append(SymbolMetadata(f"cell:{cell['index']}", "notebook-cell",
                                       str(path), cell["index"] + 1, cell["index"] + 1,
                                       metadata={"id": cell["id"], "execution_count": cell["execution_count"]}))

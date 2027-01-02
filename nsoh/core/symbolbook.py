@@ -16,11 +16,13 @@ It also renders a compact prompt block (reference grammar + the symbols most rel
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 import difflib
 import json
 import re
 import time
 from dataclasses import dataclass, field
+from typing import Any, cast
 
 from ..utilities.textio import file_lock, read_json, write_json
 from ..utilities.util import split_ident
@@ -104,7 +106,7 @@ class SymbolBook:
         self.learned: dict[str, str] = {}          # reference text -> canonical id (only corrections that worked)
         self.rejected: dict[str, int] = {}         # reference text -> times it matched nothing
         self.fingerprint = ""
-        self.graph = None                          # set by Workspace: used to rank homonyms by how much calls them
+        self.graph: Any = None                     # set by Workspace: used to rank homonyms by how much calls them
         self._names: dict[str, str] = {}
         self._dropped: set[str] = set()            # corrections removed on purpose (a save must not merge them back)
         data = read_json(path, {}) if path else {}
@@ -279,18 +281,23 @@ class SymbolBook:
         txt = "\n".join(lines)
         return txt if len(txt) <= budget_chars else txt[:budget_chars].rsplit(",", 1)[0]
 
-    def task_symbols(self, task: str, used: list[str] = (), limit: int = 3) -> list[str]:
+    def task_symbols(self, task: str, used: Sequence[str] = (), limit: int = 3) -> list[str]:
         """Code symbols this task is about: the ones the model has used (newest first), then ones the task names."""
-        named = []
+        named: list[str] = []
         for tick, full, word, call in _REF.findall(task):
             ref = tick or full or word
+            if not isinstance(ref, str):
+                continue
             if tick or full or call or "_" in ref or "." in ref or ref[1:] != ref[1:].lower():
                 named.append(ref.removesuffix("()"))
         found: list[str] = []
-        for ref in [*reversed(list(used)), *named]:
+        used_list = [str(x) for x in used]
+        for ref in [*reversed(used_list), *named]:
             r = self.resolve(ref, allow_fuzzy=False)
-            if r.ok and not r.unclear and not r.symbol.is_test and r.symbol.kind != "module" and r.symbol.id not in found:
-                found.append(r.symbol.id)
+            symbol = cast(Any, r.symbol)
+            if (r.ok and symbol is not None and not r.unclear and not symbol.is_test
+                    and symbol.kind != "module" and symbol.id not in found):
+                found.append(symbol.id)
         return found[:limit]
 
     def tests_block(self, ids: list[str], per_symbol: int = 5, depth: int = 3) -> str:
@@ -299,9 +306,10 @@ class SymbolBook:
             return ""
         out = []
         for sid in ids:
-            seen, frontier = {sid}, [sid]
+            seen: set[str] = {sid}
+            frontier: list[str] = [sid]
             for hop in range(1, depth + 1):
-                frontier = sorted({c for n in frontier for c in self.graph.inn.get(n, ())} - seen)
+                frontier = sorted({c for n in frontier for c in (self.graph.inn.get(n, ()) or ())} - seen)
                 seen.update(frontier)
                 cases = [c for c in frontier if c in self.index.symbols and is_test_case(self.index.symbols[c])]
                 if cases:   # tests in the file named after the module come first

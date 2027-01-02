@@ -475,6 +475,7 @@ class file_lock:
                 else:
                     import fcntl
                     fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert self.f is not None
                 return self
             except OSError:
                 if time.monotonic() > deadline:       # never deadlock on a stuck holder: proceed unlocked
@@ -482,6 +483,7 @@ class file_lock:
                 time.sleep(0.01)
 
     def __exit__(self, *exc):
+        assert self.f is not None
         try:
             if os.name == "nt":
                 import msvcrt

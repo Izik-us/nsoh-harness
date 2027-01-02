@@ -55,6 +55,8 @@ class Searcher:
             self._ensure_embeddings()
 
     def _ensure_embeddings(self):
+        assert self.db is not None
+        assert self.llm is not None
         model = str(getattr(self.llm, "embed_model", "") or "")
         key = lambda s: f"{model}:{s.body_hash}" if model else s.body_hash   # cached vectors are per embedding model
         have = {r[0]: r[1] for r in self.db.execute("SELECT id, sha FROM emb")}

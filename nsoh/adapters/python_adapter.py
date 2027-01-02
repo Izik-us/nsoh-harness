@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 from collections import deque
 from pathlib import Path
+from typing import Any, cast
 
 from ..core.input_broker import InputBroker, run_interactive_python
 from ..utilities.pysafe import parse_python
@@ -38,7 +39,7 @@ class PythonAdapter(LanguageAdapter):
                                               getattr(node, "lineno", 1),
                                               getattr(node, "end_lineno", getattr(node, "lineno", 1)),
                                               parent))
-            queue.extend((child, node) for child in ast.iter_child_nodes(node))
+            queue.extend(cast(Any, ((child, node) for child in ast.iter_child_nodes(node))))
         return AdapterResult(True, data=tree, symbols=symbols)
 
     def diagnostics(self, path: Path, text: str) -> AdapterResult:

@@ -176,7 +176,7 @@ def _index_source(rel: str, src: str) -> FileIndex:
                 s = Symbol(
                     id=f"{rel}::{qual}", file=rel, kind="method" if in_cls else "function", name=node.name,
                     qualname=qual, parent=parent.id if parent and parent.kind != "module" else None,
-                    lineno=start(node), end_lineno=node.end_lineno, signature=sig, doc=_first_line(ast.get_docstring(node)),
+                    lineno=start(node), end_lineno=node.end_lineno or node.lineno, signature=sig, doc=_first_line(ast.get_docstring(node)),
                     refs=_collect(list(node.decorator_list) + [node.args, node.returns] + node.body),
                     decorators=[ast.unparse(d)[:60] for d in node.decorator_list], params=_params(node, in_cls),
                     body_hash=seg_hash(node), is_test=test_file,
@@ -192,7 +192,7 @@ def _index_source(rel: str, src: str) -> FileIndex:
                 s = Symbol(
                     id=f"{rel}::{qual}", file=rel, kind="class", name=node.name, qualname=qual,
                     parent=parent.id if parent and parent.kind != "module" else None,
-                    lineno=start(node), end_lineno=node.end_lineno,
+                    lineno=start(node), end_lineno=node.end_lineno or node.lineno,
                     signature=f"class {node.name}({', '.join(bases)})" if bases else f"class {node.name}",
                     doc=_first_line(ast.get_docstring(node)),
                     refs=_collect(list(node.bases) + list(node.decorator_list) + [k.value for k in node.keywords] + non_def),
@@ -208,7 +208,7 @@ def _index_source(rel: str, src: str) -> FileIndex:
                 if ch and ch.split(".")[0] != nm:   # `x = x.attr` refers to itself: not an alias
                     symbols.append(Symbol(
                         id=f"{rel}::{nm}", file=rel, kind="alias", name=nm, qualname=nm, parent=None,
-                        lineno=node.lineno, end_lineno=node.end_lineno, signature=f"{nm} = {ch}", doc="",
+                        lineno=node.lineno, end_lineno=node.end_lineno or node.lineno, signature=f"{nm} = {ch}", doc="",
                         refs=[ch], body_hash=sha1(f"{nm}={ch}"), is_test=test_file, is_public=not nm.startswith("_")))
             elif isinstance(node, (ast.If, ast.Try, ast.With)) and parent is None:
                 for blk in (node.body, getattr(node, "orelse", []), *[h.body for h in getattr(node, "handlers", [])]):

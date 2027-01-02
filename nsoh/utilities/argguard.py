@@ -13,6 +13,7 @@ validator enforces) and conservative: when two candidates fit, nothing is guesse
 """
 from __future__ import annotations
 
+from typing import Any, cast
 import difflib
 import json
 import re
@@ -257,7 +258,8 @@ def repair_reply(data, reg, repair_arguments: bool = True) -> tuple[object, list
 # ----------------------------------------------------------------------------------------------- diagnostics
 def _type_label(spec, key: str) -> str:
     typ, _, desc = spec.params[key]
-    enum = (spec.param_schemas.get(key) or {}).get("enum")
+    param_schema = spec.param_schemas.get(key)
+    enum = cast(dict[str, Any], param_schema).get("enum") if isinstance(param_schema, dict) else None
     return ("one of " + ", ".join(map(str, enum))) if enum else typ
 
 
@@ -269,7 +271,8 @@ def _placeholder(schema: dict):
 
 def _example_args(spec, args: dict, renames: dict) -> dict:
     schema = spec.json_schema(for_model=True)
-    props, ex = schema.get("properties", {}), {}
+    props_value = schema.get("properties")
+    props, ex = (props_value if isinstance(props_value, dict) else {}), {}
     given = {renames.get(k, k): v for k, v in args.items()}
     for k in props:
         if k in given and k in spec.params:

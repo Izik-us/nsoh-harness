@@ -13,6 +13,8 @@ TEACH      render a small TOOL PLAYBOOK block (success rate, a proven argument e
 """
 from __future__ import annotations
 
+from typing import Any, cast
+
 import json
 import re
 import time
@@ -141,12 +143,15 @@ class ToolBook:
         with file_lock(self.path):
             d = read_json(self.path, {})
             d = d if isinstance(d, dict) else {}
-            stats = d.get("tools") if isinstance(d.get("tools"), dict) else {}
-            ingested = [x for x in d["ingested"] if isinstance(x, str)] if isinstance(d.get("ingested"), list) else []
-            marks = d.get("marks") if isinstance(d.get("marks"), dict) else {}
+            stats_value = d.get("tools")
+            stats = stats_value if isinstance(stats_value, dict) else {}
+            ingested_value = d.get("ingested")
+            ingested = [x for x in ingested_value if isinstance(x, str)] if isinstance(ingested_value, list) else []
+            marks_value = d.get("marks")
+            marks = marks_value if isinstance(marks_value, dict) else {}
             for op in self._ops:
                 self._apply(op, stats, ingested, marks)
-            self.stats, self.ingested, self.marks = stats, ingested[-200:], dict(list(marks.items())[-200:])
+            self.stats, self.ingested, self.marks = cast(Any, stats), ingested[-200:], dict(list(marks.items())[-200:])
             write_json(self.path, {"version": 1, "updated": time.time(), "tools": self.stats, "ingested": self.ingested,
                                    "marks": self.marks})
         self._ops.clear()

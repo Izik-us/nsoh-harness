@@ -236,15 +236,21 @@ def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None =
                 answer = broker.resolve(prompt, secret=secret, source="Python")
                 task_deadline += time.monotonic() - wait_started
                 if answer is None:
-                    proc.stdin.close()
+                    stdin = proc.stdin
+                    if stdin is None:
+                        raise RuntimeError("stdin pipe unavailable")
+                    stdin.close()
                     _kill_tree(proc)
                     reason = ("no interactive user channel is available" if broker.ask is None
                               else "the input request was cancelled or unanswered")
                     output.append(f"\nINPUT REQUIRED ({reason}): {prompt}")
                     returncode = 125
                     break
-                proc.stdin.write((answer + "\n").encode("utf-8"))
-                proc.stdin.flush()
+                stdin = proc.stdin
+                if stdin is None:
+                    raise RuntimeError("stdin pipe unavailable")
+                stdin.write((answer + "\n").encode("utf-8"))
+                stdin.flush()
             else:
                 output.append(line)
                 if emit:
@@ -263,6 +269,8 @@ def run_interactive_python(code: str, cwd, timeout: int = 60, env: dict | None =
         except subprocess.TimeoutExpired:
             pass
         for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is None:
+                continue
             try:
                 stream.close()
             except Exception:

@@ -19,6 +19,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
+from typing import Any, cast
 
 from ..llm.client import extract_json, validate
 from ..memory.manager import MemoryManager
@@ -366,14 +367,14 @@ class AgentLoop:
         """Run argument alias normalisation BEFORE schema validation, so a known alias is repaired, not rejected."""
         if not isinstance(data, dict):
             return data, {}
-        data = copy.deepcopy(data)
+        data = cast(dict[str, Any], copy.deepcopy(data))
         try:
             data, shape_notes = argguard.repair_reply(data, self.reg, repair_arguments=False)
         except Exception:                                   # a repair helper must never take the agent loop down
             shape_notes = []
         fixes = {0: shape_notes} if shape_notes else {}
         calls = [data.get("action")] + (list(data.get("also")) if isinstance(data.get("also"), list) else [])
-        for i, call in enumerate(calls):
+        for i, call in enumerate(cast(list[Any], calls)):
             if isinstance(call, dict) and isinstance(call.get("args"), str) and isinstance(call.get("tool"), str):
                 call["args"], parsed = self._safe_repair(self.reg.tools.get(call["tool"]), call["args"])   # args sent as a JSON string
                 if parsed:
@@ -590,12 +591,18 @@ class AgentLoop:
         tests = self.ws.book.tests_block(self.ws.book.task_symbols(task, used))
         if tests:
             S.append(Section("tests", [tests, ""], 3, labels=["", "linked test names not shown (use impact)"]))
-        focus = got.focus()
-        q = task + " " + (focus.text if focus else "")
+        if got is None:
+            q = task
+            graph = []
+        else:
+            focus = got.focus()
+            q = task + " " + (focus.text if focus else "")
+            graph = ["# REASONING GRAPH\n" + got.render(m) for m in (1500, 700, 300)]
         S.append(Section("memory", [self.mem.block(q, max_chars=m) for m in (2400, 900)] + [""], 5,
                          labels=["", "memory notes/facts shortened (recall tool)", "memory notes/facts not shown (recall tool)"]))
-        S.append(Section("graph", ["# REASONING GRAPH\n" + got.render(m) for m in (1500, 700, 300)], 6,
-                         labels=["", "reasoning graph shortened (/graph shows all)", "reasoning graph reduced to its focus"]))
+        if graph:
+            S.append(Section("graph", graph, 6,
+                             labels=["", "reasoning graph shortened (/graph shows all)", "reasoning graph reduced to its focus"]))
         return S
 
     # Stable and append-only sections come first and per-step ones last, so the server can reuse its prompt cache.
@@ -695,7 +702,7 @@ class AgentLoop:
             self.policy = Policy(self.policy.name + "+plan", True, ("map", "read"),
                                  "Read-only planning: inspect the target and return an actionable plan without changing files.")
         self.suff = Sufficiency(self.policy)
-        self.suff.impacted = self._impacted_tests
+        self.suff.impacted = cast(Any, self._impacted_tests)
         # Attached/active files count as read only after prompt fitting, for the lines actually included (see _fit).
         emit("task_plan", {"task": task, "items": self.suff.plan()})
         system = self._system(task)
@@ -846,12 +853,17 @@ class AgentLoop:
                 self._last_problem = ""
                 temp, note = 0.2, ""
                 d = res.data
+                assert isinstance(d, dict)
                 thought = str(d.get("thought", ""))
                 graph_errs = got.apply_ops(d.get("graph", []), sess.step_no)     # evidence may only cite EXECUTED steps
                 if got.changes or graph_errs:
                     emit("graph", {"changes": list(got.changes), "errors": graph_errs})
-                tool = d["action"]["tool"]
-                args = d["action"].get("args") or {}
+                action = d.get("action")
+                assert isinstance(action, dict)
+                tool = action.get("tool")
+                if not isinstance(tool, str):
+                    continue
+                args = action.get("args") or {}
                 if tool == "final":
                     ans = str(args.get("answer") or thought) if isinstance(args, dict) else thought
                     gate = (self.suff.finish_gate() if not (self.perms is not None and self.perms.mode == "plan") else "")
@@ -873,7 +885,12 @@ class AgentLoop:
                     emit("final", {"answer": ans})
                     return finish(ans, True, "final", verification)
                 gate_refusals = 0
-                calls = [(tool, args, False)] + [(str(c.get("tool")), c.get("args") or {}, True) for c in (d.get("also") or [])[:cfg.max_also]]
+                also_value = d.get("also")
+                also = also_value if isinstance(also_value, list) else []
+                calls = [(tool, args, False)] + [
+                    (str(c.get("tool")), c.get("args") or {}, True)
+                    for c in also[:cfg.max_also] if isinstance(c, dict)
+                ]
                 skipped = []
                 runnable = []
                 for idx, (tool, args, is_also) in enumerate(calls):

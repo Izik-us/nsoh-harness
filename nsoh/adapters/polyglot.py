@@ -12,6 +12,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from ..utilities.textio import decode_bytes
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
@@ -622,7 +623,7 @@ class _JsScanner:
         masked = self.masked
         out = []
         for match in _JS_FUNCTION.finditer(masked):
-            extra = {"generator": True} if match.group("star") else {}
+            extra: dict[str, Any] = {"generator": True} if match.group("star") else {}
             out.append(self.symbol(match.group("name"), "function", match.start(),
                                    self.body_after_params(match.end()), **extra))
         for match in _JS_VARIABLE_FUNCTION.finditer(masked):
@@ -631,14 +632,14 @@ class _JsScanner:
                 brace = body.end() - 1 if body else None
             else:
                 brace = self.body_after_params(match.end())
-            extra = {"generator": True} if match.group("star") else {}
+            extra: dict[str, Any] = {"generator": True} if match.group("star") else {}
             out.append(self.symbol(match.group("name"), "function", match.start(), brace, **extra))
         for match in _JS_CLASS.finditer(masked):
             header = _JS_BODY_AFTER_HEADER.match(masked, match.end())
             brace = header.end() - 1 if header else None
             out.append(self.symbol(match.group("name"), "class", match.start(), brace))
             closing = self.pairs.get(brace) if brace is not None else None
-            if closing is not None:
+            if brace is not None and closing is not None:
                 out.extend(self.methods(match.group("name"), brace, closing))
         if typescript:
             for match in _TS_INTERFACE.finditer(masked):
@@ -657,7 +658,7 @@ class _JsScanner:
             name = match.group("name")
             if name in _JS_NOT_METHODS or self.depth_at(match.start("name")) != member_depth:
                 continue
-            extra = {"generator": True} if match.group("star") else {}
+            extra: dict[str, Any] = {"generator": True} if match.group("star") else {}
             found[match.start("name")] = self.symbol(name, "method", match.start("name"),
                                                      match.end() - 1, owner, **extra)
         for match in _JS_FIELD_ARROW.finditer(self.masked, opening + 1, closing):

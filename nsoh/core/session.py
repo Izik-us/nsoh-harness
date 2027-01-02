@@ -125,8 +125,11 @@ class Session:
         d = read_json(path)
         if not isinstance(d, dict):
             return None
-        steps = d.get("steps") if isinstance(d.get("steps"), list) else []
-        return {**d, "steps": steps + _read_log(_log_path(Path(path)))[0]}
+        steps_value = d.get("steps")
+        steps = steps_value if isinstance(steps_value, list) else []
+        log_steps = _read_log(_log_path(Path(path)))[0]
+        log_steps = log_steps if isinstance(log_steps, list) else []
+        return {**d, "steps": steps + log_steps}
 
     @staticmethod
     def list(state_dir: Path) -> list[dict]:

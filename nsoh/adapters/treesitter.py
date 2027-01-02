@@ -6,16 +6,19 @@ install/cache grammars with the nsoh-ts-install command.
 from __future__ import annotations
 
 import argparse
+import importlib
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, cast
 
 from .base import AdapterResult, LanguageAdapter, SymbolMetadata
 
 
 @lru_cache(maxsize=1)
 def _pack():
-    from tree_sitter_language_pack import Pack
+    pack_module = cast(Any, importlib.import_module("tree_sitter_language_pack"))
+    Pack = pack_module.Pack
     return Pack.new()
 
 
@@ -40,7 +43,9 @@ class TreeSitterAdapter(LanguageAdapter):
 
     def _runtime(self):
         try:
-            from tree_sitter_language_pack import Feature, ProcessConfig
+            pack_module = cast(Any, importlib.import_module("tree_sitter_language_pack"))
+            Feature = pack_module.Feature
+            ProcessConfig = pack_module.ProcessConfig
         except ImportError:
             return None, None, None
         try:
@@ -82,6 +87,7 @@ class TreeSitterAdapter(LanguageAdapter):
                 diagnostics=[f"Run nsoh-ts-install {self.grammar} to install this grammar"],
                 unsupported=["parse", "symbols"], best_effort=True,
             )
+        assert feature is not None and config_type is not None
         try:
             config = config_type(
                 language=self.grammar,

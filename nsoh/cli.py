@@ -188,10 +188,8 @@ def cmd_summarize(a):
 def cmd_doctor(a):
     cfg = HarnessConfig.load(a.repo, model=getattr(a, "model", None))
     ok = lambda b: "ok " if b else "MISSING"
-    (
-        print(ok(shutil.which("git")), "git"),
-        print(ok(shutil.which("ruff")), "ruff (optional lint verifier)"),
-    )
+    print(ok(shutil.which("git")), "git")
+    print(ok(shutil.which("ruff")), "ruff (optional lint verifier)")
     try:
         import pytest  # noqa: F401
 
